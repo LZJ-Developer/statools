@@ -1,233 +1,247 @@
 # statools
 
-The group's spatial-transcriptomics models, reimplemented as kernels that run on
-the GPU **without CUDA and without torch**. `pip install statools` pulls six
-distributions — this package, numpy, `wgpu` (a ~12 MB wheel that reaches the card
-through Vulkan), and the three `wgpu` itself needs (`cffi`, `pycparser`,
-`rendercanvas`). No torch, no CUDA runtime, no compiler.
+**将课题组空间组学算法沉淀为一套可验证的 torch-free 移植方法：共享 WGSL 执行层、统一数据契约、四级验证体系，以及可供研究者和 Agent 调用的接口。**
 
-Every module is checked against a second, independently written float64
-implementation of the same formulae. Each check sets its own bar from that
-reference — 32× the floor a float32 evaluation of it measures, never below
-2e-6, or a fixed value the file states (check_stage's gradient block uses 5e-3).
-That shows **arithmetic agreement** — the port computes the same function to
-float32 accuracy. A stronger bar sits at the same level of effort:
-`tools/torch_diff_<tool>.py` compares against torch's own model from identical
-weights, one optimizer step, parameter deltas included. Neither shows that a
-result means what the paper's result meant; that requires reproducing each
-tool's tutorial, and `docs/acceptance.md` is the ladder for all four levels.
+项目预计覆盖 14 个算法，SEAREG 纳入其中；每个算法都是这套方法的实例。项目的长期资产，是新算法也能沿用的计算、封装与验证流程。
+基础运行依赖为 NumPy 与 wgpu，GPU 路径无需 PyTorch、CUDA runtime 或 nvcc。
+当前版本为 `0.1.0`（Alpha）；14 条算法线已有不同范围的引擎实现，其中 3 个已有公开入口；SEAREG 当前覆盖部分计算路径。
 
-```bash
-python -m tests.check_all          # every check, 900 s each, PASS/FAIL per line
-python -m tests.check_epoch        # one check, verbose
+```text
+可验证的 torch-free 移植方法
+├── 约束：NumPy 主机侧 + WGSL GPU 计算，wgpu 访问设备
+├── 复用：core 共享执行机制，prep 逐步统一预处理
+├── 证据：unit → L0 → L0t → L2，分别回答不同问题
+└── 契约：类型化签名、自动 schema、可修复错误、两种输入形式
 ```
 
-Run it from the repository root with the environment that has this package
-installed (`python -m tests.…` resolves `statools.kernels` and `tests` together).
-`check_all` runs each check in a child process with a deadline: a kernel whose
-grid stride is zero does not fail validation, it stops the queue, and a check
-run by hand then looks slow rather than broken.
+## 为什么做
 
-## Install
+课题组的空间组学算法来自彼此独立的上游仓库，模型环境、预处理和调用方式各不相同。
+部署需要处理 torch/CUDA 依赖；重复编写的预处理容易产生不同的数据语义；训练能运行，
+也不足以证明公式和科学结论正确。
+
+本项目要回答：**如何摆脱 torch/CUDA 运行依赖，同时保留算法语义，并让调用方能够判断结果是否可信？**
+答案包含四个部分：显式重写计算、复用共同机制、分级验证、约束输入输出与失败行为。
+
+## 快速开始
+
+需要 Python ≥ 3.11。模型计算需要可用的 GPU 后端与驱动；本项目主要验证 Vulkan 路径。
+纯主机函数和 unit 测试无需设备。安装 Python 包不会替你安装系统显卡驱动；
+本包可安装也不代表所有操作系统和显卡组合均已验证。
+
+以下从本仓库安装，不以 PyPI 上已存在同名发行版为前提。
+
+### 使用 pip
 
 ```bash
-uv venv --python 3.11 && uv pip install -e .
-# the evidence, as it was produced -- from this checkout:
-pip install -e ".[check]"          # the 21 L0 checks: scikit-learn, pandas, scipy, networkx, anndata, h5py, lightgbm
-pip install -e ".[lgbm]"           # STAVAG's boosted-tree statistic (LightGBM)
-pip install -e ".[keras]"          # the real Keras VGG16 weights (check_stascan's last section)
-pip install -e ".[prep]"           # scanpy's LOESS HVG path (hvg_flavor="seurat_v3")
-pip install -e ".[knn]"            # STAligner's MNN search (scikit-learn's NearestNeighbors)
-pip install "statools[check]"      # the same extras from a published wheel
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[prep,cluster]'
+python -m statools doctor
+python -m statools schema
 ```
 
-Python 3.11 is the floor because `wgpu` 0.33 declares it; numpy resolves to the
-newest build available for your interpreter.
+### 使用 uv
 
-Vulkan needs a driver, not a toolkit: with the NVIDIA driver installed,
-`nvidia_icd.json` is already in `/etc/vulkan/icd.d/` and `wgpu` picks the
-discrete card. No CUDA runtime, no nvcc, no `LD_LIBRARY_PATH` surgery.
+只需要安装到虚拟环境时：
 
-`python -m tests.quick` needs no extra: that is the point of the first rung.
+```bash
+uv venv --python 3.11
+uv pip install -e '.[prep,cluster]'
+.venv/bin/python -m statools doctor
+.venv/bin/python -m statools schema
+```
 
-## Versioning
+在自己的 uv 项目中使用本地库：
 
-The package is 0.x, and that is a working surface rather than a stability
-promise: a minor release may rename, remove or change the behaviour of a public
-function with no deprecation window and no migration path. A changelog entry for
-that minor release is the only notice owed.
+```bash
+uv add '/absolute/path/to/statools[prep,cluster]'
+uv run python -m statools doctor
+```
 
-The rule changes the first time something is used — in a paper, in the product,
-or in someone's pipeline. From the release in which a function is used, its next
-removal or signature change follows NEP 23:
+上述两条路径安装的是同一个标准 Python 包。发布后可分别使用
+`python -m pip install 'statools[prep,cluster]'` 或 `uv add 'statools[prep,cluster]'`。
 
-- it emits a `DeprecationWarning` for two minor releases before it goes;
-- `stacklevel` is set so the warning points at the caller's line, not at this
-  package's internals;
-- both releases list the deprecation in their release notes.
-
-"Used" is established by the citing paper or the release notes, not by the
-function being public.
-
-## The four test rungs
-
-Each rung answers a different question. Only the first one runs without a
-device, and that is an architectural property rather than a budget: a host
-function that constructs a `Device` cannot be tested anywhere else.
-
-| Rung | What | Runs on | Command | State |
-| --- | --- | --- | --- | --- |
-| unit | pure functions, no device, seconds | any machine, no Vulkan | `python -m tests.quick` | 63 tests, 1.9 s |
-| L0 | a second, independently written float64 implementation per module | a device | `python -m tests.check_<tool>` / `python -m tests.check_all` | 26 checks, green |
-| L0t | torch's own model from identical weights, one optimizer step | two interpreters, one with torch | `python tools/torch_diff_<tool>.py` | 13 |
-| L2 | the tool's own tutorial, same data and seed | the data and the upstream environment | `tools/run_l2_<tool>.py` | stagate (T1, T9), stalocator (T2 via the public entry point), and the rest in `spatia/docs/l2-tutorials.md` |
-
-The unit tier covers what is genuinely pure: `kernels/mnn.py` (kNN, mutual
-pairs, the batch-pair dictionaries, the triplet index arrays), STAMO's host half
-(`anneal_at`, `resolve_hyperparams`, `normalize_edges`, `Guidance`, both
-datasets, and `fit` driven by a stub trainer), `ToolError`, `_schema.describe`,
-and stagate's radius derivation and radius graph. Its invariant test runs the
-host imports in a fresh subprocess and fails if `wgpu` is in `sys.modules`, so a
-host helper that starts needing the card breaks the tier by name instead of
-turning it into a GPU test.
-
-## Public surface
-
-Two consumers, one library.
-
-An **agent** reads the tool's card — `id`, parameters with defaults and the
-basis for each default, preconditions, output names, failure modes, and the
-tutorial recipe with line numbers. Those cards live in the `spatia` product
-(`config/tools/*.json`); this repository is where the engines they call come
-from.
-
-A **person** calls one function per tool:
+### 调用公开工具
 
 ```python
 import statools
-ad = statools.stagate(adata, spatial_key="spatial", n_domains=7, n_epochs=1000, seed=42)
-ad.obs["domain"], ad.obsm["STAGATE"]
+
+# adata 由调用方加载，包含表达矩阵及 obsm['spatial'] 坐标。
+ad = statools.stagate(
+    adata, spatial_key="spatial", n_domains=7, n_epochs=1000, seed=42,
+)
+embedding = ad.obsm["STAGATE"]
+domains = ad.obs["domain"]
 ```
 
-Before it runs anything, an agent can ask what this machine and this version can
-do — the answers are JSON:
+当前公开函数：`statools.stagate`、`statools.stalocator`、`statools.stacame`。
+参数与默认值以 `python -m statools schema <tool>` 为准。
+
+## 算法能力版图
+
+下表按主要用途归类，部分算法跨多个任务。引擎覆盖不等于端到端工具已交付。
+
+| 能力方向 | 算法 | 实现范围或主要用途 |
+| --- | --- | --- |
+| 空间表征与区域识别 | STAGATE、STAX、STAMarker | 图自编码、双头 VAE、分类与显著图 |
+| 数据整合与映射 | STAligner、STACAME、STAMapper、STALocator、STAMO | 跨切片、跨物种、参考映射及多模态整合 |
+| 生成与表达重建 | STAGE、STADiffuser | 编解码、Wasserstein 项、扩散采样与自编码器 |
+| 图像辅助分析 | STASCAN | VGG16 分类链及其训练计算 |
+| 动态与变异基因 | STAVelo、STAVAG | 速率与 cosine 项；空间变异基因和基因模块 |
+| spot–peak 图表征 | SEAREG | 两层 LightGCN、分组采样 BPR、反向传播及 Adam 更新；当前覆盖无 motif 的单切片路径 |
+
+`kernels/` 中的实现范围因算法而异：有完整训练回合，也有模型步骤或采样链。
+教程驱动位于 `tools/run_l2_<tool>.py`，算法与验收细节见 [验收记录](docs/acceptance.md)。
+
+## 约束：torch-free 如何落地
+
+- 主机侧使用 NumPy；模型 GPU 计算以 WGSL 编写，通过 wgpu 调度，主要经 Vulkan 访问 GPU。
+- 前向、反向和优化器更新显式实现，没有 autograd 后备，因此必须逐项验证梯度与参数更新。
+- 基础直接依赖只有 `numpy` 与 `wgpu`；包括传递依赖的安装体积随版本、平台而变。
+- buffer 常驻设备、bind group 缓存和分块矩阵乘法用于降低调度与计算成本。
+  **部署简化与算术一致是目标，性能需要逐任务测量。**
+
+### 依赖边界
+
+| 安装项 | 用途 |
+| --- | --- |
+| 基础安装 | `numpy`、`wgpu` |
+| `[prep]` | scanpy、scikit-misc；例如 `seurat_v3` HVG |
+| `[knn]` | scikit-learn；MNN 的近邻搜索 |
+| `[cluster]` | pymclustR；mclust 聚类 |
+| `[lgbm]` | LightGBM；STAVAG 的提升树统计量 |
+| `[keras]` | h5py；读取 Keras VGG16 权重 |
+| `[check]` | 复现检查使用的外部参考依赖，部分检查还需上游源码或数据 |
+
+可选依赖在使用点惰性导入。STAVAG 保留 LightGBM，因为其统计量本身由提升树定义。
+OT 求解器及模型损失由项目实现；绘图交给调用方，不引入 matplotlib/seaborn、
+numba、Cython 或自定义编译扩展。AnnData-like 通过鸭子类型接入，库不直接导入 anndata。
+
+## 复用：执行机制与数据契约
+
+| 层 | 位置 | 职责 |
+| --- | --- | --- |
+| 入口层 | `src/statools/<tool>.py` | 参数、数据检查、预处理、构图、训练编排、结果写回与溯源 |
+| 引擎层 | `src/statools/kernels/<tool>.py` | WGSL shader 与 Python 驱动类；实现算法特有计算 |
+| 共享层 | `src/statools/kernels/core.py` | Device、Graph、GEMM、卷积、规约、优化器与绑定缓存 |
+| 数据契约 | `src/statools/prep.py` | 归一化、HVG、PCA，以及 `Prep` 数据和状态 |
+
+`prep` 固定三条不变式：spot 行序保持输入顺序；选中基因的列序保持输入基因顺序；
+HVG 方法改变选中集合，不能隐式改变输出排列。
+
+STACAME T4 的排查说明，归一化顺序、物种输入块与矩阵行序都可能让正确内核得到错误结果。
+共享实现减少同类错误的重复入口；其自身仍需测试。当前 `stagate`、`stacame` 已使用共享
+预处理，`stalocator` 仍保留方法特有的预处理实现，迁移时必须保留上游语义。
+
+抽取纪律是：**第二个工具出现相同需求时再提取公共部件。**
+统一契约不要求所有算法采用相同的预处理参数与顺序。
+
+## 证据：分级验证，逐项声明完成度
+
+| 阶梯 | 回答的问题 | 参照物 | 当前证据 |
+| --- | --- | --- | --- |
+| unit | 纯主机逻辑是否正确，导入是否不建设备？ | 手写断言、隔离进程检查 | 本次核验 69/69 通过，约 1.9 s |
+| L0 | 是否计算同一个函数？ | 独立编写的 float64 实现 | 历史 README 记录 26 项全绿；新增检查后应重新统计 |
+| L0t | 是否与作者模型同权重、同输入单步一致？ | 上游 torch 前向、反向及参数更新 | 有逐算法脚本；判定及例外见验收记录 |
+| L2 | 是否复现真实教程的分析效果？ | 同数据、参数与种子的教程/上游结果 | STAGATE 有结果记录；其他工具有驱动，须逐项核实验收 |
+
+L0/L0t 的部分判据取自 float32 噪声底的 32 倍，另有检查采用明确声明的固定阈值。
+STASCAN 的 maxpool/ReLU 存在不连续点，需结合风险条目计数解释梯度差异。
+
+L0t 曾发现 L0 参考与移植共同误读的五类缺陷：STAX 的 KL 梯度、STAVelo 的两层传播行为、
+triplet anchor 梯度、STACAME 判别器梯度贡献，以及 STAMO 的损失权重与梯度路由。
+这说明独立参考和作者实现对拍互相补充，不能省略其中一层。
+
+已知边界包括：部分参考沿用移植初值；相同公式误读可能出现在对拍两侧；
+下游任务指标尚未系统比较；随机数流也不保证与 torch 逐位一致。
+
+### 已记录的教程结果
+
+| STAGATE 数据 | 本实现 ARI | 对照 | 范围 |
+| --- | ---: | --- | --- |
+| DLPFC 151673 | 0.5814 | 上游 torch pyG：0.5147 | 同一切片及指定设置 |
+| DLPFC 151676 | 0.6163 | Tutorial 1 公布值：约 0.60 | 3,431 个有标签 spot、1,000 epochs |
+
+这些是既有记录，本次文档整理未重跑。两个切片的标注与参数不同，不能平均，
+也不能据此认定其他算法通过 L2。**三个公开入口不等于三个已完成的 L2 验收。**
+
+### 运行检查
+
+在仓库根目录、安装本包的环境中执行：
 
 ```bash
-python -m statools doctor          # adapter, driver, optional engines; exit 1 with a fix if not
-python -m statools schema          # every tool's parameters, emitted from the signatures
-python -m statools schema stagate  # one tool
+python -m tests.quick                 # 无设备、无额外检查依赖
+python -m tests.check_epoch           # 一个 GPU 数值检查
+python -m tests.check_all             # 逐子进程运行，默认每项 900 s
+./scripts/ci_local.sh                 # lint + unit + 三个接口契约
+./scripts/ci_local.sh --full          # 另跑全部 check_*.py
 ```
 
-Failures are `statools.ToolError`, carrying a stable code (the 52 slugs the tool
-cards already publish), a `fix`, and `retry_with` — the parameter values that
-would be admissible given what was measured. A traceback is never a tool result.
+`ci_local.sh` 的 GPU 检查需要相应 extras、上游参考与驱动环境。
+L0t 使用独立的 torch 参考环境，不能把 torch 加回库的运行依赖。
+L2 使用机器本地配置的数据路径；`tools/` 不进入 wheel，但部分 checkout 检查依赖它。
 
-Today two of the thirteen have an entry point — `statools.stagate` and
-`statools.stalocator`; the rest exist as engines under `statools.kernels` and
-are the next layer. They are named after the tools, so
-`statools.stage` (the function a user calls) and `statools.kernels.stage` (the
-engine it drives) coexist without a clash.
+## 契约：让调用和失败都可解释
 
-## Layout
+- `@tool` 注册类型化函数，`describe()` 从签名及 `Annotated[..., Param(...)]` 生成 schema。
+- `ToolError(code, message, fix, retry_with)` 使用 52 个已定义失败码；未知码在构造时拒绝。
+- AnnData-like 输入就地写回并返回对象；数组字典输入返回工具自己的 `Result`。
+  两种输入共享结果语义，各工具的输出字段以 schema 与 docstring 为准。
+- `doctor` 返回设备及可选能力信息，`schema` 返回当前版本支持的工具与参数。
+- provenance 用于记录参数、输入形状和版本等运行信息。
 
-| Path | What |
-| --- | --- |
-| `src/statools/stagate.py` | the reference public entry point: typed signature, numpy host prep, radius graph (G + I), `Epoch` on the device, mclust, provenance — the template the other twelve copy |
-| `src/statools/stalocator.py` | the second public entry point, and the first with a *pair* of inputs: gene join by name, per-block scale, arpack PCA, `JointStep` + `SiteStep`, the keep filter and the landmark distance readout |
-| `src/statools/errors.py` | `ToolError(code, message, fix, retry_with)` over the 52 failure slugs the tool cards publish; unknown codes are rejected at construction |
-| `src/statools/_schema.py` | `Param(...)` metadata for `Annotated` and `describe(fn)` — the schema is emitted from the signature, never hand-written |
-| `src/statools/_registry.py` | the `@tool` decorator; `python -m statools schema` reads this |
-| `src/statools/__main__.py` | `doctor` (adapter, driver, optional engines) and `schema` |
-| `src/statools/__init__.py` | the package root; the thirteen tool entry points land here |
-| `src/statools/kernels/core.py` | shared machinery: strided matmul (incl. a vec4 NN path), convolution (implicit GEMM, tiled) and its backward, per-edge passes, reductions, Adam, SGD, bind-group cache |
-| `src/statools/kernels/stagate_epoch.py` | a whole epoch in 4 submits, no host sync inside it; `target=` switches it to the untied decoder shape `STACAME_Decoder` uses |
-| `src/statools/kernels/stax.py` | dual-head VAE with batch norm |
-| `src/statools/kernels/stage.py` | STAGE's product step: encoder, sliced-Wasserstein term, decoder, two Adams |
-| `src/statools/kernels/stascan_net.py` | STASCAN's VGG16 classifier end to end |
-| `src/statools/kernels/stamarker.py` | classifier and saliency map |
-| `src/statools/kernels/staligner.py` | cross-section triplet term at the embedding |
-| `src/statools/kernels/mnn.py` | STAligner's MNN construction on the host: the kNN search (sklearn's `NearestNeighbors`, the `[knn]` extra — the same estimator upstream calls), the mutual pairs, the per-batch-pair dictionary and the triplet index arrays; no WGSL |
-| `src/statools/kernels/stavelo.py` | rate head, two cosine terms |
-| `src/statools/kernels/stacame.py` | multi-band RBF MMD and the multi-class discriminator |
-| `src/statools/kernels/stacame_step.py` | STACAME's joint round: the decoder over the pretrain latent plus the auxiliary autoencoder (upstream's asymmetric pair), three triplets, four MMD blocks, one joint clip |
-| `src/statools/kernels/stamapper.py` | 12-head attention classifier with label-smoothed weighted CE |
-| `src/statools/kernels/stalocator.py` | STALOCATOR's discriminator half, both GAN modes |
-| `src/statools/kernels/stadiffuser.py` | DDPM reverse chain with the 17-in/1-out denoiser; the GAT autoencoder (`SpaAE` forward, one `train_autoencoder` step, `decode`, `get_recon`) |
-| `src/statools/kernels/stamo.py` | STAMO, both halves: `Step` is one training step on the device (two modalities, discriminator, both optimisers); `Guidance`, `AnnDataset`, `GraphDataset`, `Trainer` and `fit` are the host side — the guidance graph, the minibatch collate, and a trainer that carries the parameters and both RMSprop moments across minibatches. `Step` encodes the *whole* guidance graph and scores only the fetched edges, as upstream does (`stamo.py:401`, `:405`) |
-| `src/statools/kernels/gw.py` | POT-compatible semi-relaxed fused Gromov-Wasserstein solver, resident on the device |
-| `src/statools/kernels/stavag.py` | STAVAG's DVGs/TVGs: one boosted-tree model per axis, LightGBM's gain importance, then upstream's SPS / percentile / empirical-null tests (no WGSL: no gradients; `lightgbm` is the optional `[lgbm]` extra) |
-| `src/statools/_hcvvv.py` | the exact closed-form VVV start for mclust, ported from the product; without it clustering a 3,611-spot embedding takes minutes instead of about a second |
-| `tests/check_*.py` | 26 acceptance checks: one per port (`check_epoch` is STAGATE's), plus one for convolution and one for its backward; `stacame` has two (heads, joint round); `stamo` has three — `check_gw` its OT solver, `check_stamo` its model step, `check_stamo_loop` its guidance graph, minibatch collate, `Trainer` and epoch loop, run against upstream's own pandas/networkx code; `check_mnn` runs upstream's own `create_dictionary_mnn` against the MNN construction and compares the dictionaries in order (it needs scikit-learn, dev-only); `check_stavag` runs upstream's own `DVG_detection` / `TVG_detection` / `gene_modules` against the port with a pinned seed (it needs `lightgbm` and the STAVAG checkout); `check_stagate_api` checks the public entry point rather than the arithmetic, and `check_stalocator_api` does the same for the two-input one (schema, both input forms, and the six failure paths with the repair each carries); `check_hcvvv` runs `mclust_py`'s own VVV linkage (both of its paths) against the fast start in `_hcvvv.py`, and measures where the two trees part when the input has exact ties |
-| `tests/quick/` | the device-free unit tier: pure host functions (MNN, STAMO's guidance graph/collate/schedule, `ToolError`, `describe`, stagate's radius graph) plus the subprocess check that the host modules import without `wgpu`; `python -m tests.quick` |
-| `tools/` | benchmarks and probes (per-kernel timing, dispatch floor, epoch shapes); `torch_diff_<tool>.py` — the torch-side differential for each port, which needs a second interpreter and so is not part of `check_all` (STAVAG no longer needs one: `check_stavag` runs upstream in-process, since `lightgbm` installs here); and two mutation harnesses that break the code on purpose to show a check can go red: `mutate_stamo_loop.py` (STAMO's host side, five pieces) and `mutate_hcvvv.py` (`_hcvvv.py`'s criterion, four pieces — the failure modes there are fractional, so a check that cannot see a 1e-9 scale error is not measuring it). Four checks import `tools.run_stagate.graph` for their synthetic graph, so this directory is part of the checkout the suite needs — not part of the wheel |
+公开工具需同时具备：类型化签名、注册、结构化失败、包含使用边界与输出的 docstring，
+以及 API 契约检查。详细设计见 [API 文档](docs/api.md)。
+后续 API 设计与实现里程碑见 [ADR-0001](docs/adr/0001-human-and-agent-friendly-api.md)（拟采纳，尚未全部实现）。
 
-Shapes follow each tool's golden run, so a module's cost is the cost of that
-step at the size the paper ran it, not a toy size.
+## 现状与下一步
 
-## What is deliberately *not* a dependency
+| 维度 | 已有 | 待补齐 |
+| --- | --- | --- |
+| 算法 | 14 条算法线的引擎，含 SEAREG 部分路径 | 按教程核实每条线的端到端覆盖范围；补齐 SEAREG 其余路径 |
+| 公开面 | stagate、stalocator、stacame | 其余 11 个公开工具及接口契约 |
+| 预处理 | `prep` 与两个入口的委托 | 其余入口、教程驱动逐项迁移；保留方法差异 |
+| 验证 | unit、数值对拍、上游对拍和部分教程证据 | 每工具版本化的 L2 结果与下游指标 |
+| 打包 | src 布局、Hatchling、extras、dev 组、本地 CI 脚本 | 干净环境产物验收、CHANGELOG、锁文件与发布记录 |
 
-A dependency is earned by "it is part of what the method *is*", never by "it is
-one line of maths we would rather not write":
+SEAREG 已纳入 14 个算法的项目范围，现有 `kernels/seareg.py` 与 `tests/check_seareg.py`。
+当前实现与数值检查覆盖无 motif 单切片路径的传播、BPR、梯度、加权 ego L2 和单步 Adam；
+尚未覆盖空间/DNA 项、多切片 motif 与 streamed/checkpointed loss 后端，
+也未接公开入口。本次仅核对实现与检查范围，未重跑 SEAREG 的 GPU 验收。
+文档中的旧计数和状态需按实际运行持续更新；脚本存在只表明有验证入口。
 
-- **No OT solver package.** `gw.py` is the semi-relaxed FGW loop POT implements
-  (same iteration, same stopping criterion); `check_gw.py` transcribes POT's
-  own float64 code path bit-for-bit, so the claim is checked against the
-  original rather than asserted. POT would be 176 MB and a compiled extension
-  for one function of one tool.
-- **scanpy and scikit-learn are optional engines, not dependencies** (`[prep]`,
-  `[knn]`), each reached at exactly one call site and imported inside the
-  function that needs it. The test is what the method *is*: STAligner's object
-  is the MNN pairing, not the nearest-neighbour search, and upstream calls
-  `NearestNeighbors` — so this does too. The hand-written search that used to
-  sit there was 28x slower at 3,600 spots and 87x at 8,000. HVG is the same
-  story at one site (`hvg_flavor="seurat_v3"`). The graph, the models and the
-  OT solvers are written out, because re-deriving *those* is the port — and
-  each has a check against the original.
-- **No matplotlib / seaborn.** Preprocessing as a whole belongs to the caller:
-  these modules eat arrays and return arrays, labels or scalars. Figures are
-  the caller's business — a model that draws its own plot cannot be composed
-  into a figure someone else is laying out.
-- **No numba, no Cython, no compiled helpers.** The GPU path is WGSL; the host
-  side is numpy.
-- **h5py is optional** (`pip install -e ".[keras]"`) and used only by the last
-  section of `check_stascan.py`, which loads the real Keras VGG16 weights. The
-  module itself imports it lazily inside the function that needs it, so a
-  plain install still runs everything else.
-- **lightgbm is optional** (`pip install -e ".[lgbm]"`, 9.3 MB installed, of
-  which 8.9 MB is the compiled `lib_lightgbm.so`) and used only by
-  `kernels/stavag.py`. Unlike every other model here it is not re-implemented:
-  STAVAG's statistic *is* a LightGBM boost, and writing our own
-  gradient-boosted trees would answer a different question. The module imports
-  it lazily; without it the tool raises `hvg_failed` with the install line as
-  the fix.
+下一步优先迁移预处理与封装，每完成一个工具就运行对应 L2，再固化输入数据摘要、
+上游版本、参数、指标与设备环境。GPU 性能另行测量，不替代正确性验收。
 
-Anndata — the file format, as opposed to any analysis package — is the natural
-boundary for the thin front-ends that call these kernels; it is not a
-dependency *here*, because no kernel in this repository reads a file.
+## 打包与分发
 
-## Provenance
+**pip 和 uv 使用同一份 wheel/sdist，不需要制作两种包。**
+本项目保留现有 Hatchling + `pyproject.toml`；开发环境可由 uv 管理。
+推荐流程是构建标准产物，再在仓库外验证安装与导入，最后发布。
+官方依据与适合本项目的完整操作见 [pip / uv 打包最佳实践](docs/packaging-best-practices.md)。
 
-Extracted from the `spatia` checkout's `algorithms/wgpu/`, where each number was
-compared to the corresponding upstream model in `algorithms/packages/`, which
-are copies of the lab's repositories under <https://github.com/zhanglabtools>
-(STAGATE, STALIGNER, STAMARKER, STAGE, STASCAN, STALOCATOR, STAMAPPER, STAVELO,
-STACAME, STAMO, STAX, STAVAG, STADIFFUSER). The float64 references in `tests/`
-are written from those sources (`STASCAN/model.py`, `STACAME/…`, `STALOCATOR/…`,
-…), not from the port: an error copied into both sides of a diff test passes.
+```bash
+# 在有构建依赖可用的环境中运行；仅生成本地产物
+uv build --no-sources
+# 不使用 uv 的等价构建流程：python -m build
+```
 
-Three things that provenance does not yet cover, stated here rather than left to
-be discovered:
+库的依赖范围用于下游兼容；`uv.lock` 用于维护者开发与复现实验。
+目前仓库尚未提供锁文件，相关建议与发布命令均见打包文档。
 
-- the upstream trees are **patched working copies**; the patch and the commit
-  each reference was read at live in the `spatia` checkout's
-  `algorithms/MANIFEST.json`, not in this repository;
-- a few references are seeded from the port's own initial weights
-  (`check_epoch.py`, `check_stacame_step.py`), so a wrong initialisation would
-  not be caught by them — the axis that is not covered is the initialisation,
-  not the arithmetic;
-- no check runs a downstream comparison (clustering, ARI, label agreement), so
-  value-level agreement is all that is demonstrated. `docs/acceptance.md` is the
-  ladder for closing that gap, tool by tool.
+## 版本与来源
 
-Design decisions and the measured cost of each step are recorded in the `spatia`
-checkout's `docs/gpu-port-survey.md`.
+项目处于 0.x：尚未被使用的公开函数可以在 minor 版本调整，需记录变更。
+某个函数一旦被论文、产品或下游流程使用，其后删除或签名变更遵循项目采用的
+NEP 23 策略：跨两个 minor 版本发出指向调用方的 `DeprecationWarning`，并记录 release notes。
+包版本从安装元数据读取；未经安装的 checkout 返回 `0+unknown`。
+
+代码从 `spatia/algorithms/wgpu/` 抽出，上游来源为
+[zhanglabtools](https://github.com/zhanglabtools) 的对应算法仓库。
+上游参考是打过补丁的工作副本，提交和补丁清单位于另一仓库的
+`algorithms/MANIFEST.json`；发布前应将可追溯摘要随版本归档。
+算法取舍与历史性能测量在 `spatia/docs/gpu-port-survey.md`，更完整的教程状态在
+`spatia/docs/l2-tutorials.md`。这些外部记录不能视为本仓库自带的验证产物。
+
+许可见 [LICENSE](LICENSE)。
