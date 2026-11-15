@@ -9,6 +9,15 @@ dist/
 .mypy_cache/
 *.png
 
+# local-only artifacts
+.env
+.env.*
+!.env.example
+*.log
+.coverage
+htmlcov/
+.codebase-memory/
+
 # machine-local paths (never committed)
 tools/.data_root
 tools/.spatia_root
