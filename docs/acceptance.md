@@ -1,0 +1,367 @@
+# The acceptance ladder
+
+Four levels, each answering a different question. A tool is "ported" at the
+highest level it has reached and no higher; the L2 table below says where each
+of the thirteen stands.
+
+| Level | Question it answers | Where it lives |
+| --- | --- | --- |
+| **L0 — arithmetic** | Does this implementation compute the same function as a second, independently written float64 implementation of the same formulae? | `tests/check_*.py` (20 checks) |
+| **L0t — torch** | Does it compute what the authors' own torch model computes, from identical weights, through one optimizer step? | `tools/torch_diff_<tool>.py` |
+| **L1 — module** | Can each kernel be tested on its own, in seconds, without the model it belongs to? | `tests/` quick tier |
+| **L2 — tutorial** | Given the same data and seed as the tool's own tutorial, does this reproduce the result the paper reports? | `docs/tutorials/<tool>.md` + one driver per tool |
+
+L0 is a strong test of the arithmetic — a wrong backward, a transposed operand,
+a clip applied to the wrong quantity all fail it — but it cannot see three
+classes of error:
+
+1. **initialisation** — a reference seeded from the port's own weights agrees
+   with the port whatever those weights are;
+2. **a formula copied into both sides** — the port and its transcription share
+   a derivation in a few places (documented in the check that does it);
+3. **the task itself** — a model that computes the right loss for the wrong
+   problem still passes.
+
+L0t closes (2) and most of (1): the reference is the vendored torch code, which
+nobody in this repository wrote. Both sides start from the same float32 bytes,
+take one optimizer step, and the *parameter deltas* are compared, so forward,
+backward, clipping and optimizer are covered by one number per tensor. The bar
+is 32× torch's own float32-versus-float64 disagreement for that same quantity —
+the backend's rounding, not a tolerance chosen to pass.
+
+Two things it still cannot see. A weight shared wrongly between two layers (or a
+transposed view read in the wrong place) passes if both implementations alias it
+the same way — and one of them does alias it deliberately, because upstream
+does. And it says nothing about whether the objective is the paper's objective;
+that is L2's question.
+
+It also has one instrument limit, and STASCAN is where it shows. A max pool
+and a ReLU are both discontinuous: when a window's two largest values are close,
+or an activation sits near zero, the argmax or the mask can land differently on
+the two sides and one whole gradient entry moves — a quantity a relative-error
+bar cannot gate. `tools/torch_diff_stascan.py` therefore runs two cases and
+**counts at-risk entries before judging**: a window is at risk when its top-two
+gap is within 2× the sides' measured disagreement on that window, an activation
+when `|torch| <= |torch - port|` (the only way its mask can flip).
+
+- **224² — undecidable, reported as a witness.** Upstream's `STASCANNet`
+  verbatim: 11 pooling windows at risk with 2 argmax differences, 4 pre-ReLU
+  activations at risk with 2 masks differing. Those rows read up to 20.4x their
+  bar and are printed, not counted.
+- **32² — decidable, and the verdict.** Upstream's `keras_vgg16_features` (the
+  exact function `STASCANNet` calls) verbatim, plus a head rebuilt with the
+  fan-in the smaller map produces instead of the hard-coded 512·7·7 — so the
+  conv stack, which is what these rows test, is still the authors' code. Zero
+  at-risk windows, zero at-risk activations; all eight counted rows pass, worst
+  `0.47x` its bar (conv kernels 0.15x).
+
+The port's own conv backward, checked against an f64 recombination of its own
+f32 activations, is 2.6–5.6e-7. What the 224 case shows is that the port's conv
+stack carries ~5× torch's float32 noise — enough to move a window whose top two
+values differ by 3e-8 relative — not that a formula is wrong.
+
+**What it has already caught — five real defects**, each of which the float64
+checks could not see because the reference transcribed the same reading:
+
+1. **STAX, the KL term.** The port's `PG` shader regularised the
+log-variance with `dKL/dvar = 0.5(1 - 1/var)` where the network emits
+`mv = log var`, so the term needed its factor `var`: `0.5(var - 1)`. Every
+parameter upstream of the `v` heads then took the wrong sign under Adam
+(`e1_W` at one element: port +1.0e-3, torch -1.0e-3 — Adam normalises any
+non-zero gradient to ±lr, so a sign error is a full-lr flip). `check_stax.py`
+passed because its float64 reference transcribed the same expression, which is
+exactly the failure class L0t exists for. After the fix the torch diff reads
+`0.0746x its bar` (was `3.8e+05x`, FAIL) and `check_stax.py` — whose reference
+now carries the corrected term — still passes at `8.47e-07`.
+
+2. **STAVelo, two layers that do not propagate.** `GATConv.forward` returns
+`x[0].mean(dim=1)` *before* `propagate` when `attention=False`
+(`gat_conv.py:155-156`), and STAVelo calls conv2 and conv4 that way. The port
+summed each node's neighbours at both layers — `h2` off by 4.7× the array's own
+scale, the objective 24.6% off. `check_stavelo.py` had transcribed the sum.
+Fix: a copy instead of a message pass, and the same in its transpose. Diff
+`5.33e+06x` FAIL -> `0.0392x` PASS; the check passes at `5.29e-07`.
+
+3. **The triplet anchor gradient.** `TripletMarginLoss`'s `dL/da` is
+`w(ea/dap - en/dan)`; the `TRI` kernel and `staligner.reference` both kept only
+`w·ea/dap`, understating it by the negative-distance term (a central difference
+on the same `z` reads 0.576 where the port had 0.0856). Fix: both terms.
+STAligner's diff `4.27e+04x` FAIL -> `0.0622x` PASS.
+
+4. **STACAME's joint step dropped the discriminator's contribution.** Upstream
+backwards each discriminator's cross-entropy through the live `z` with
+`retain_graph`, so those gradients also land on the generator and the epoch's
+single clip+step applies them (`STACAME_trainer.py:721-733`, whose comment says
+the separation was measured and reverted). The port only applied the final
+adversarial term. Fix: the step's `dz` now accumulates into a separate buffer
+and the backward takes `dz_total` — so the parameter gradient is the one of the
+sum while the objective's own `dz` — the quantity a diff test compares — stays
+what it was. Diff `5.48e+03x` FAIL -> `0.0727x` PASS.
+
+5. **STAMO, two deviations at once.** The discriminator's backward was missing
+its `lam_align` — upstream multiplies the adversarial loss itself
+(`stamo.py:375-376`), so the port's `dugrad` was exactly `1/lam_align = 20x`
+small and the generator side carried the wrong sign, leaving the
+discriminator's RMSprop to step on a 20x-too-small, inverted gradient. And the
+adversarial gradient was routed to the sample `z`, while upstream's
+discriminator reads `u[k].mean` — the posterior mean `loc` (`stamo.py:364`), with
+no `std` dependence; through `dstd = dz*eps` it leaked into the std head and
+every layer before it. Fix: the `lam_align` factor and sign on the
+discriminator's backward, and the term added to `dloc` after `dloc = dz` but
+before the loc attention backward. `51/164` rows over the bar -> `1`, and that
+one (seed 7, `grad.k0_a1s`, 1.58x) is the instrument: its absolute difference is
+2.3e-8 against a reference of 2e-3, while torch's own f32-vs-f64 floor at that
+seed is a fiftieth of what it is at the other four, which is what tightens the
+bar to 7.3e-6. Four other seeds report zero rows over.
+
+L0t needs torch, which the port exists to avoid, so it is not part of
+`check_all`. It runs the two sides in two interpreters, because no environment
+holds both stacks (the port needs `wgpu`, python ≥ 3.11; upstream needs torch):
+
+```bash
+.venv/bin/python -m tools.torch_diff_stagate --side port --out /tmp/p.npz
+STAGATE_SRC=<...>/STAGATE_pyG <torch-env>/bin/python \
+    tools/torch_diff_stagate.py --side torch --out /tmp/t.npz --in /tmp/p.npz
+.venv/bin/python -m tools.torch_diff_stagate --side compare --out /tmp/p.npz --b /tmp/t.npz
+```
+
+L2 is the level that closes (3), and it is the level a reader of the paper
+actually cares about.
+
+**The host side has its own version of this ruler, and it is not a transcription.**
+STAMO's guidance graph, its minibatch collate and its epoch loop are pandas and
+networkx code, so `check_stamo_loop` runs **upstream's own functions and
+classes** — `rna_anchored_guidance_graph`, `AnnDataset`, `GraphDataset`, the
+`fit` plugin state machines — inside this interpreter, with stand-ins only for
+`pybedtools`' interval stream and the handful of tensor calls
+`k_hop_subgraph` makes. The port's `Trainer` then drives the port's `Step`
+through the port's `fit` for two epochs, and the parameter trajectory is
+compared to a float64 reference driven by the port's own batches. Three rows
+keep that section from being vacuous: the fetched edges are a strict subset of
+the encoder's graph with every negative absent from it; zeroing the RMSprop
+moments between two otherwise identical steps moves the weights by 2.0e-2; and
+a reference that feeds the fetch to *both* halves — the single-edge-set
+behaviour `Step` had before — misses the bar by 7e4x on step 0. The section
+reads 255 quantities, worst 0.11x its bar. From outside,
+`tools/mutate_stamo_loop.py` breaks one piece at a time — the neighbour
+expansion, the anneal schedule, the edge normalisation, the seed, the graph
+loader's order — and each of the five turns a named row red, so the check is
+measuring the port rather than agreeing with it. `tools/mutate_hcvvv.py` does
+the same for `check_hcvvv` with four perturbations of the criterion (alpha off
+by 1e-9, beta 0.999, heights scaled by 1+1e-9, merge sizes off by one); a
+mutation counts as caught only when a *claim* goes red, not when the driver
+merely exits nonzero.
+
+STAligner's MNN construction gets the same treatment in `check_mnn`: upstream's
+`create_dictionary_mnn` runs with a stand-in only for the AnnData container (and
+for sklearn's keyword-only `n_neighbors` call), and the comparison is by
+**ordered** contents -- pair keys, anchor order, partner-list order -- because
+that order decides which partner the triplet loss calls positive. The reference
+interpreter has no hnswlib, so it takes upstream's exact branch; the product's
+default is the HNSW branch, and the check measures the gap (at 200×200 spots
+and k=20, 21 of 2,217 exact mutual pairs do not survive) rather than equating
+the two. Its triplet rows run `train_STAligner.py:194-226` on upstream's
+dictionary with a seeded stream.
+
+## L1 — module tests
+
+Two different things sit under this level, and only one of them exists.
+
+**The device-free tier exists**: `python -m tests.quick`, 56 tests in 0.24 s, no
+Vulkan, no pandas/sklearn/scanpy/networkx. It covers the logic that does not need
+a card — MNN pairing, STAMO's schedule, datasets, guidance graph and `fit` driven
+by a stub trainer, the error taxonomy, the schema emitter, and STAGATE's radius
+derivation (values derived by hand from the code, not compared against a second
+copy of it). It is possible because `kernels/core.py` imports `wgpu` lazily, and
+`tests/quick/test_import_invariant.py` asserts that property in a fresh
+interpreter: a helper that starts constructing a `Device` fails there instead of
+turning every unit test into a GPU test.
+
+**The remainder is still to write**: the numeric kernels themselves — the pieces
+that are only exercised inside a whole tool — at one small shape each, on the
+device. The 21 L0 checks are one process per module and the whole suite is
+several minutes (`check_gw` alone is ~300 s at the real 5000×5000 shape), so
+these are worth having for the inner loop:
+
+| Piece | Now tested by | Quick test to add |
+| --- | --- | --- |
+| `core.gemm` (strided, vec4 NN path) | inside every tool check | shape sweep vs float64, one call each |
+| `core` Adam / SGD | inside `check_epoch` | one step vs the closed form `lr·sign(g)` |
+| batch norm | inside `check_stax` | forward/backward at one shape |
+| reductions (MSE, sums) | inside `check_epoch` | `sum`, `dot`, `max` at a grid-stride boundary |
+| per-edge passes | inside `stacame`/`stalocator` | a synthetic graph with 1 edge, 1 node, and > 65 535 edges |
+
+`STATOOLS_QUICK=1` skips the real-shape cases; `slow` marks anything that takes
+more than ~10 s. Both are for the developer loop, not for the acceptance claim.
+
+## L2 — tutorial reproduction, tool by tool
+
+Method: take the tool's own tutorial (its repository's notebook or README demo),
+same input data, same seed, same parameters; run upstream and this package; then
+compare the **output the paper reports**, not the tensors. For clustering tools
+that is the embedding plus an ARI against the tutorial's own labels; for
+imputation that is a correlation on held-out spots; for gene tools that is the
+ranked gene list.
+
+Two rules that make the comparison meaningful:
+
+- the tutorial's parameters and seed are recorded in `docs/tutorials/<tool>.md`
+  before the run, so the comparison is not tuned into agreement;
+- the reference result is the **tutorial's committed output** (or a rerun of the
+  upstream code at a named commit), never a rerun of this package.
+
+| Tool | Upstream entry point | Blocking input | Port | L2 status |
+| --- | --- | --- | --- | --- |
+| STAGATE | `Train_STAGATE.py` | h5ad + spatial graph | whole epoch | **done**: ARI 0.5814 vs upstream 0.5147 |
+| STAligner | `train_STAligner.py` | two sections + MNN pairs (MNN construction is now `kernels/mnn.py`) | whole epoch + triplet | MNN construction ported (`check_mnn`); L2 needs the tutorial's two-section data |
+| STACAME | `train_STACAME.py` | two species/modalities + MNN triples (MNN construction is now `kernels/mnn.py`) | joint round | MNN construction ported (`check_mnn`); L2 needs the tutorial's multi-species data |
+| STAGE | `model.py` | h5ad + HVG + coords | whole step | needs `get_data` |
+| STAX | `trainer.py` | h5ad + LSI | whole epoch | needs LSI |
+| STAMarker | `pipeline.py` | h5ad + config | classifier + saliency | needs clustering (mclust) |
+| STASCAN | `run_STASCAN.py` | Space Ranger positions + H&E image | VGG16 stack | needs image tiling (PIL/skimage) |
+| STAMapper | `pipeline.py` | scRNA + ST pair | whole step, 5 relations + 12 heads | needs the scRNA + ST pair |
+| STALocator | `model.py` | scRNA + ST pair | whole GAN round, 9 losses, OT plan | needs the pair and `preprocess` |
+| STADiffuser | `cli.py` | h5ad + spatial net | sampler + one denoiser step + autoencoder (forward, one `train_autoencoder` step, `decode`) | needs the host data pipeline (`prepare_dataset`, `NeighborLoader`) and the per-epoch LR schedule |
+| STAVelo | `Train_STAVelo.py` | spliced/unspliced layers | rate head + two cosines | needs scVelo moments |
+| STAMO | `stamo.py` | two modalities + guidance graph | the whole step and the host side: guidance graph, minibatch collate, `Trainer`, epoch loop — the whole graph encodes, the fetched edges score | needs the tutorial's two-modality data and guidance graph |
+| STAVAG | `STAVAG.py` | AnnData + coordinates | the whole fit: LightGBM's gain importance per axis, the shuffled baseline, the empirical null, modules | the statistic is upstream's own (gain, not a rank proxy), and `check_stavag` compares it against upstream's `DVG_detection` / `TVG_detection` / `gene_modules` in-process at a pinned seed; L2 still needs the tutorial's expression matrix |
+
+Every row's port runs and is checked. What the last column names is what L2
+still needs to *feed* it — data preparation and the pieces listed as not ported,
+not port work.
+
+## The final criterion: same effect, not same bits
+
+L0 compares tensors; that is the developer's fast inner loop and it stays,
+because it catches a wrong backward in seconds. It is not the final test.
+The final test is **the tool's own tutorial, reproduced**: same data, same
+seed, same parameters as the published tutorial, and the result compared to
+what the upstream GPU implementation produced — at the level of the
+**conclusion the tutorial draws**, not the digits.
+
+"Basically the same" has to be a number or it is not a test. Proposed
+thresholds, to be checked against each tool's actual tutorial run:
+
+| Family | Compared | Proposed bar |
+| --- | --- | --- |
+| domain partitioning (STAGATE, STAX, STAGE, STAMarker) | partition vs upstream's, same seed | ARI >= 0.8 |
+| marker / gene ranking (STAMarker, STAVELO, STAVAG) | top-100 gene overlap | >= 0.6 of the upstream list |
+| embedding (all) | Procrustes-aligned correlation | >= 0.9 |
+| alignment (STAligner, STACAME, STAMapper, STAMO) | cross-slice/species mixing | no worse than upstream, and >= 0.85 cell-type agreement |
+| generation / imputation (STAGE, STADiffuser, STAX) | held-out correlation | within 5% of upstream |
+
+These are proposals, not measurements: each is set before the comparison runs
+and the measured value is recorded next to it. A tool whose tutorial we cannot
+re-run (external weights, private data) is reported as *not demonstrated* —
+never as passing.
+
+### First measurement at model level: STAGATE vs upstream pyG
+
+Not yet a tutorial reproduction — the same synthetic matrix fed to both
+implementations, same hyperparameters (512/30, 150 epochs, lr 1e-3, seed 7),
+same radius:
+
+| | port (wgpu) | upstream (torch pyG) |
+| --- | --- | --- |
+| centroid distances between the 3 blobs | 10.19 / 13.83 / 3.90 | 10.97 / 14.64 / 3.95 |
+| within-blob spread | 5.37 / 4.56 / 3.76 | 5.38 / 4.49 / 3.73 |
+| mclust partition (spots) | 290 / 15 / 145 | 276 / 24 / 150 |
+| graph edges | 2272 | 1822 stored + 450 self-loops |
+
+Both implementations merge the same two blobs, because that synthetic matrix
+does not separate them — the port reproduces upstream's *conclusion*, including
+its failure. Two facts this measurement established and that are easy to
+re-derive wrongly:
+
+- **the model's graph is G + I.** PyG adds the self-loops inside message
+  passing; upstream's `Cal_Spatial_Net` stores only the radius edges. A port
+  that builds the radius graph and forgets the loops halves the embedding's
+  within-blob spread (measured: 5.37 -> 10.16) while still passing a diff test
+  written against its own convention.
+- **the clustering is not the model.** The partition depends on mclust's tied
+  covariance; comparing only partitions can hide an embedding difference that
+  the geometry would show.
+
+Reproduce with `tools/upstream_diff_stagate.py` (three sides: port / upstream /
+compare — no single environment holds both wgpu and torch).
+
+### Tensor-level: one Adam step against torch's own model
+
+`tools/torch_diff_stagate.py` takes the same Parameters, the same edge list
+(6,836 radius edges + 900 self-loops at n = 900), and one step each side:
+forward, mse, backward, `clip_grad_norm_(5)`, Adam(lr 1e-3, wd 1e-4). The
+parameters are compared *after* the step, so each number covers forward,
+backward, clipping and the optimizer together.
+
+| quantity | port vs torch | bar | torch f32 vs f64 |
+| --- | ---: | ---: | ---: |
+| embedding z | 6.86e-07 | 2.31e-05 | 7.2e-07 |
+| reconstruction | 7.57e-07 | 2.65e-05 | 8.3e-07 |
+| param w1 | 9.29e-06 | 3.90e-04 | 1.2e-05 |
+| param a1s | 5.08e-08 | 2.00e-06 | 2.6e-08 |
+| param a1d | 1.60e-08 | 2.00e-06 | 3.1e-08 |
+| param w2 | 1.13e-05 | 1.12e-04 | 3.5e-06 |
+
+`WORST OVERALL 0.101x its bar`. The embedding agrees with torch more closely
+than torch's own float32 run agrees with its float64 run — the port is inside
+the reference's rounding, not merely near it. Three data seeds (`--seed 11 23
+37`) give 0.101×, 0.062×, 0.063×, so the pass is not one draw's luck.
+
+### Tutorial-level: DLPFC 151673, the paper's own section
+
+The first measurement at the level the user actually cares about — the tool's
+tutorial data, scored against the annotation the tutorial is judged by:
+
+| | ARI against the manual layers |
+| --- | ---: |
+| this port (wgpu) | **0.5814** |
+| upstream STAGATE (torch pyG) | 0.5147 |
+| the published result | ~0.6 |
+
+Identical settings on both sides: 3,611 spots x 33,538 genes
+(sha256 5770726366905546…, the same file the product's run recorded), 7
+domains, radius 150 coordinate units, 3,000 HVG by `seurat_v3`, 1,000 epochs,
+seed 42. Truth is the product's `bench/truth/dlpfc_q05.h5ad` (7 classes: L1-L6
+and WM). The port is not worse than upstream on this run; the gap between the
+two is the initialisation RNG, not the model.
+
+Two things this run established that are easy to get wrong:
+
+- **the exact VVV initialisation is mandatory, not an optimisation.** At
+  n = 3,611 the unfixed mclust path does not finish and does not fail cleanly:
+  it materialises n^2 p-by-p scatters (~100 GB) and dies. `_hcvvv.py` fits the
+  same model in ~27 s and was verified to return an identical partition at
+  n = 900 (0 of 900 rows differ).
+- **epochs are not free.** Upstream did 1,000 epochs in 40 s on CPU; the port's
+  per-epoch cost on the same shape is tens of times that. The port exists for
+  the dependency, not the speed, and this is where it shows.
+
+This is one section and one seed. It is a measurement, not a generalisation.
+
+### Tutorial-level, second slice: DLPFC 151676, the one Tutorial 1 actually uses
+
+151673 above is the paper's section; Tutorial 1 is 151676, and that slice ships
+with an annotation file (`151676_truth.txt`, barcode → Layer_1…WM; 29 of 3,460
+spots blank). Same entry point, the tutorial's knobs, scored against those
+labels:
+
+| | ARI |
+| --- | ---: |
+| Tutorial 1 as published (tf1) | 0.60 |
+| this port (wgpu) | **0.6163** (3,431 labelled spots, 1,000 epochs, 16.9 s) |
+
+    python tools/run_l2_stagate.py 1000
+
+3,460 spots x 33,538 genes → 3,000 HVG (`seurat`), 7 mclust domains, seed 42,
+radius at the default. The two slices are not a series and must not be
+averaged: 151673 was scored against `bench/truth/dlpfc_q05.h5ad` with radius
+150, 151676 against the authors' txt with the default radius. Each stands alone.
+
+## What is deliberately not on this ladder
+
+- **Reproducing a figure pixel for pixel.** The paper's figures are the
+  upstream tools' plotting, which this package does not own.
+- **A GPU CI matrix.** One maintainer run per release, recorded in
+  `results/` (adapter, driver, package versions, per-check worst ratio), is
+  enough for this audience; a self-hosted runner buys nothing until someone
+  outside the group needs to verify a published number.

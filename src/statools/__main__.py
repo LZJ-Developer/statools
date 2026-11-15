@@ -1,0 +1,89 @@
+"""``python -m statools``: what an agent runs before it runs anything else.
+
+    python -m statools doctor          # can this machine run the tools at all?
+    python -m statools schema          # every registered tool, as JSON
+    python -m statools schema stagate  # one tool
+
+JSON on stdout, exit 0 only when the answer is "yes" / the schema was emitted.
+``doctor`` is the first-run check: the usual way a fresh install fails is a
+missing Vulkan ICD driver, which surfaces as an empty adapter list rather than
+an error, so it is reported as a named failure with a fix.
+"""
+from __future__ import annotations
+
+import json
+import sys
+
+from statools import __version__
+from statools._registry import TOOLS, schema
+
+
+def _importable(name: str) -> bool:
+    from importlib.util import find_spec
+
+    try:
+        return find_spec(name) is not None
+    except (ImportError, ValueError):  # a broken or half-installed package
+        return False
+
+
+def doctor() -> tuple[dict, int]:
+    import numpy
+    import wgpu
+
+    report = {"version": __version__, "numpy": numpy.__version__,
+              "wgpu": wgpu.__version__, "registry": len(TOOLS),
+              # Optional engines, one per extra in pyproject: a tool that needs
+              # one says so in its failure code and fix, so a missing engine is
+              # not a broken install -- but the reader should be able to see
+              # which ones are here without running a tool to find out.
+              "optional": {"mclust_py": _importable("mclust_py"),   # [cluster]
+                           "scanpy": _importable("scanpy"),         # [prep]
+                           "sklearn": _importable("sklearn"),       # [knn]
+                           "lightgbm": _importable("lightgbm"),     # [lgbm]
+                           "h5py": _importable("h5py")}}            # [keras]
+    try:
+        adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
+    # Any exception here is the driver, not this package's bug: wgpu raises its
+    # own error type, a missing ICD raises OSError, and a broken loader raises
+    # ImportError -- the one answer that matters is "tell the user to install
+    # the driver", so none of them may escape as a traceback.
+    except Exception as exc:  # noqa: BLE001
+        report.update(adapter=None, ok=False,
+                      fix="install the GPU vendor's Vulkan driver "
+                          "(on NVIDIA: the driver package provides "
+                          "/etc/vulkan/icd.d/nvidia_icd.json)",
+                      error=f"{type(exc).__name__}: {exc}")
+        return report, 1
+    if adapter is None:
+        report.update(adapter=None, ok=False,
+                      fix="no Vulkan adapter found; check `vulkaninfo` and the "
+                          "ICD files in /etc/vulkan/icd.d/")
+        return report, 1
+    info = adapter.info
+    report.update(ok=True, adapter={
+        "device": info.get("device"),
+        "vendor": info.get("vendor"),
+        "driver": info.get("description"),   # the driver version string
+        "type": info.get("adapter_type"),
+        "backend": info.get("backend_type"),
+    })
+    return report, 0
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[0] if argv else "schema"
+    if cmd == "doctor":
+        report, code = doctor()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return code
+    if cmd == "schema":
+        which = argv[1] if len(argv) > 1 else None
+        print(json.dumps(schema(which), ensure_ascii=False, indent=2))
+        return 0
+    print(f"unknown command {cmd!r}; try: doctor | schema", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
