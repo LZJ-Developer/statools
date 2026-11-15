@@ -2252,10 +2252,20 @@ def _wgpu():
 class Device:
     """Adapter, pipelines, and the dispatch path. One per process."""
 
-    def __init__(self):
+    def __init__(self, index=None):
+        """The preferred adapter, or discrete card number ``index``.
+
+        On a box with several identical cards the preferred adapter is the
+        first, which may be running someone else's job; naming an index keeps
+        a timing run on a quiet card.
+        """
         wgpu = _wgpu()
-        self.adapter = wgpu.gpu.request_adapter_sync(
-            power_preference="high-performance")
+        if index is None:
+            self.adapter = wgpu.gpu.request_adapter_sync(
+                power_preference="high-performance")
+        else:
+            self.adapter = [a for a in wgpu.gpu.enumerate_adapters_sync()
+                            if a.info.get("adapter_type") == "DiscreteGPU"][index]
         self.dev = self.adapter.request_device_sync()
         self.pipe = {k: self.dev.create_compute_pipeline(
             layout="auto",
@@ -2285,6 +2295,20 @@ class Device:
         wgpu = _wgpu()
         return self.dev.create_buffer_with_data(
             data=np.ascontiguousarray(arr).tobytes(),
+            usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
+            | wgpu.BufferUsage.COPY_DST)
+
+    def buf_empty(self, n, dtype=np.float32):
+        """A scratch buffer with no host-side fill.
+
+        ``buf`` zeroes through the staging path, which for a resident batch's
+        ordering buffers (hundreds of MB at tutorial scale) costs more than the
+        work the buffers exist for. Only for buffers a pass writes in full
+        before anything reads them.
+        """
+        wgpu = _wgpu()
+        return self.dev.create_buffer(
+            size=int(n) * np.dtype(dtype).itemsize,
             usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
             | wgpu.BufferUsage.COPY_DST)
 
