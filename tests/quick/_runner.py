@@ -26,6 +26,7 @@ MODULES = (
     "test_stamo_fit",
     "test_stagate_host",
     "test_stalocator_host",
+    "test_prep",
     "test_dependency_surface",
     "test_import_invariant",   # last: it reads sys.modules after everything ran
 )

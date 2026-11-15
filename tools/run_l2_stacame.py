@@ -187,6 +187,31 @@ def main(argv):
         print(f"{s}: {x.shape[0]} spots x {x.shape[1]} genes, "
               f"{len(np.unique(truth))} annotations")
 
+    if "--api" in argv:
+        # The packaged entry point rather than this file's own wiring: same
+        # inputs and parameters, so the number has to survive being moved.
+        import statools
+
+        table = pd.DataFrame({"human": homo["Human gene name"].astype(str),
+                              "mouse": homo["Gene name"].astype(str)})
+        sections = {s: {"x": d[4], "coords": d[1], "genes": d[2]}
+                    for s, d in data.items()}
+        res = statools.stacame(
+            sections, homolog_map=table, n_domains=TUTORIAL_N_DOMAINS,
+            n_epochs=epochs, pretrain_epochs=T4["stagate_epoch"],
+            n_hvg=n_hvg, n_homo=n_homo, target_sum=T4["total_normalize"],
+            radius=T4["rad_cutoff"], hvg_flavor="seurat_v3",
+            concate_pca_dim=T4["concate_pca_dim"],
+            aux_pca_dim=T4["aux_pca_dim"],
+            mnn_k=T4["cross_species_neibors_K_mnn"], seed=T4["seed"])
+        for s in ("human", "mouse"):
+            truth = data[s][3]
+            print(f"  {s:>6s}  tutorial {TUTORIAL[s]:.3f}   "
+                  f"port mclust({TUTORIAL_N_DOMAINS}) "
+                  f"{adjusted_rand_score(truth, res.labels[s]):.4f}")
+        print(f"  homolog used: {res.provenance['homolog']}")
+        return 0
+
     human_at = {g: i for i, g in enumerate(data["human"][2])}
     mouse_at = {g: i for i, g in enumerate(data["mouse"][2])}
     shared = [(m, h) for m, h in pairs if m in mouse_at and h in human_at][:n_homo]

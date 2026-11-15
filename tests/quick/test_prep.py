@@ -1,0 +1,102 @@
+"""The shared data contract: normalise, select genes, reduce.
+
+Every tool in the package reads its matrix through ``statools.prep``. What that
+buys, and why it is a test rather than a convention:
+
+* **row order.** The stacame reproduction failed for three rounds on a
+  misalignment between two concatenations of the same three matrices (the
+  metric read the wrong species' rows), and the fix was to give every joint
+  tensor a single order. ``prepare`` therefore never reorders spots, and the
+  first test below pins that down.
+* **column order.** The HVG *set* varies with the flavour; the order must not.
+  Ascending indices mean a downstream "column i is gene i" assumption stays
+  true, which is what makes ``Prep.genes`` meaningful.
+* **provenance.** ``Prep.state`` carries the knobs that changed the matrix, so
+  a tool can copy them into its result instead of re-deriving them.
+
+The answers here are hand-checkable: a 4 x 3 non-negative matrix with a known
+row sum, and a variance ordering nobody has to run a model to compute.
+"""
+import numpy as np
+
+from statools.errors import ToolError
+from statools.prep import normalise, prepare, select_hvg
+
+# Rows sum to 4, 8, 12, 16; gene 1 has the widest range after normalisation.
+COUNTS = np.array([[0.0, 1.0, 3.0],
+                   [0.0, 2.0, 6.0],
+                   [0.0, 3.0, 9.0],
+                   [1.0, 0.0, 15.0]], np.float32)
+
+
+def test_normalise_is_library_size_then_log1p():
+    out = normalise(COUNTS, 4.0)          # divide by the row total, times 4
+    assert np.allclose(out[0], np.log1p([0.0, 1.0, 3.0]))
+    assert np.allclose(out[3], np.log1p([0.25, 0.0, 3.75]))
+    # an all-zero spot stays all-zero instead of turning into NaN
+    empty = normalise(np.array([[0.0, 0.0], [1.0, 3.0]], np.float32), 4.0)
+    assert np.isfinite(empty).all() and empty[0].sum() == 0.0
+
+
+def test_select_hvg_returns_ascending_indices():
+    idx = select_hvg(COUNTS, 2, "seurat")
+    assert idx.size == 2
+    assert list(idx) == sorted(idx), "column order must follow the input"
+    # log1p compresses the saturated third gene: after normalisation its four
+    # values are 0.56/0.56/0.56/0.66 (variance 0.006), while gene 1 is
+    # 0.69/0.69/0.69/0.00 (0.09) and gene 0 is the only other one that moves
+    assert set(idx.tolist()) == {0, 1}
+
+
+def test_prepare_keeps_row_order_and_reports_its_state():
+    coords = np.arange(8, dtype=np.float64).reshape(4, 2)
+    prep = prepare({"x": COUNTS, "coords": coords}, n_hvg=2, target_sum=4.0)
+    assert prep.n_spots == 4 and prep.n_genes == 2
+    # row 3 is the one with zero counts in the second selected gene and a lone
+    # count in the first: if anything had been sorted or regrouped, this row
+    # would move. The normalisation is over the **full** row (total 16), not
+    # over the two selected columns.
+    assert np.allclose(prep.x[3], np.log1p([1.0 / 16 * 4.0, 0.0]))
+    assert np.allclose(prep.coords[3], coords[3])
+    assert prep.state["row_order"] == "input"
+    assert prep.state["n_genes_in"] == 3 and prep.state["n_genes_used"] == 2
+
+
+def test_prepare_rejects_non_finite_and_negative_input():
+    bad = COUNTS.copy()
+    bad[0, 0] = np.nan
+    try:
+        prepare({"x": bad}, n_hvg=2)
+    except ToolError as exc:
+        assert exc.code == "invalid_data_type"
+    else:
+        raise AssertionError("a NaN matrix was accepted")
+
+    neg = COUNTS.copy()
+    neg[0, 0] = -1.0
+    try:
+        prepare({"x": neg}, n_hvg=2)
+    except ToolError as exc:
+        assert exc.code == "invalid_data_type"
+    else:
+        raise AssertionError("a negative matrix was accepted")
+
+
+def test_unknown_hvg_flavour_names_the_alternative():
+    try:
+        select_hvg(COUNTS, 2, "seurat_v4")
+    except ToolError as exc:
+        assert exc.code == "hvg_failed"
+        assert exc.retry_with["hvg_flavor"] == "seurat"
+    else:
+        raise AssertionError("an unknown flavour was accepted")
+
+
+def test_prepare_carries_counts_for_the_selected_columns():
+    prep = prepare({"x": COUNTS}, n_hvg=2)
+    # counts are the same columns before normalisation -- a decoder's target
+    assert prep.counts.shape == prep.x.shape
+    assert np.allclose(prep.counts, COUNTS[:, select_hvg(COUNTS, 2, "seurat")])
+    # and x is the full-row normalisation, not a renormalisation of the subset
+    full = normalise(COUNTS, 1e4)
+    assert np.allclose(prep.x, full[:, select_hvg(COUNTS, 2, "seurat")])

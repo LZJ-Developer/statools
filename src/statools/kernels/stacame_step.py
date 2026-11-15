@@ -70,7 +70,7 @@ class JointStep:
                  wd=1e-4, max_norm=5.0, tri_beta=5.0, species_beta=0.5,
                  within_beta=1.0, mmd_beta=5.0, gan_beta=5.0, gan_epoch=3,
                  margin=1.0, margin_species=1.0, mmd_batch=1024, dev=None,
-                 tgt_x=None, tgt_aux=None):
+                 tgt_x=None, tgt_aux=None, resample_mmd=False):
         self.dev = Device() if dev is None else dev
         self.lr, self.wd, self.max_norm = lr, wd, max_norm
         self.tri_beta, self.species_beta = tri_beta, species_beta
@@ -105,6 +105,14 @@ class JointStep:
                                         lr=1e-3, wd=1e-3)
         self.Da = stacame.Discriminator(self.dev, n, L, labels, seed=seed + 1,
                                         lr=1e-3, wd=1e-3)
+        # Upstream redraws these blocks *inside* the epoch loop
+        # (`random.sample` per species per epoch, `STACAME_trainer.py:626-634`);
+        # drawing once makes the same 986x986 contrast run for all 1,500
+        # epochs. `resample_mmd` restores the per-epoch draw, with a seeded
+        # generator so a run stays reproducible. Checks that pin the blocks
+        # pass `mmd_pairs` and leave it off.
+        self.labels_mmd, self.mmd_batch, self.resample_mmd = labels, mmd_batch, resample_mmd
+        self._mmd_rng = np.random.RandomState(seed + 7)
         if mmd_pairs is None:
             mmd_pairs = self.sample_blocks(labels, mmd_batch,
                                            np.random.RandomState(seed))
@@ -197,6 +205,11 @@ class JointStep:
             self.terms[key] = t.grad(v)
             self._wadd(f"{t.tag}_dz", dst, w, t._scope)
         # -- MMD blocks: one object per block shape, used for both latents
+        if self.resample_mmd:
+            self.mmd_pairs = [
+                (np.asarray(i1, np.uint32), np.asarray(i2, np.uint32))
+                for i1, i2 in self.sample_blocks(self.labels_mmd, self.mmd_batch,
+                                                 self._mmd_rng)]
         self.terms["mmd"] = 0.0
         for k, (i1, i2) in enumerate(self.mmd_pairs):
             m = self.mmd[(len(i1), len(i2))]

@@ -6,8 +6,8 @@
 
 | # | 部件 | 要求 | 现状 |
 | --- | --- | --- | --- |
-| 1 | **typed 函数** | 关键字参数、`Annotated[..., Param(ge=, le=, choices=, description=)]`、默认值与卡片一致 | `statools.stagate` 为模板 |
-| 2 | **`describe()`** | 由签名生成，不接受手写副本；`python -m statools schema --json` 可读 | 已实现 |
+| 1 | **typed 函数** | 关键字参数、`Annotated[..., Param(ge=, le=, choices=, description=)]`、默认值与卡片一致 | `stagate`（模板）/ `stalocator` / `stacame`，其余 10 个未包装 |
+| 2 | **`describe()`** | 由签名生成，不接受手写副本；`python -m statools schema --json` 可读 | 已实现，3 个工具在册 |
 | 3 | **`ToolError`** | 52 个既有 slug，带 `fix` 与 `retry_with`；未知码在构造时就报错 | 已实现 |
 | 4 | **叙述层** | docstring 首行是摘要；含 Use when / Not for / Writes | 随 1 一起 |
 | 5 | **可执行示例** | docstring 里的 doctest，秒级完成 | 随 1 一起 |
@@ -48,6 +48,6 @@ raise ToolError("empty_graph", f"median degree {deg} outside [2, 30]",
 
 ## 每工具的完成定义
 
-一个工具算"封装完"= 上面五件齐 + `tests/check_<tool>_api.py` 通过。后者至少验证：
+一个工具算"封装完"= 上面五件齐 + `tests/check_<tool>_api.py` 通过（现有 `check_stagate_api` 54 项、`check_stalocator_api` 79 项、`check_stacame_api` 64 项）。后者至少验证：
 schema 与签名一致、每类失败码按契约抛出、一次合成数据端到端跑通、provenance
 字段齐全。科学正确性另由 `acceptance.md` 的 L0/L2 保证——**接口测试不替代对拍**。

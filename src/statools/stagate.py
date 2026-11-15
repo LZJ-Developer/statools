@@ -28,6 +28,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
@@ -247,7 +248,7 @@ def _read_input(data, spatial_key):
                 retry_with={"spatial_key": available[0]} if available else None,
             )
         coords = np.asarray(data.obsm[spatial_key])
-        x = _dense(data.X)
+        x = _prep.dense(data.X)
         n_vars = int(getattr(data, "n_vars", 0))  # 0: take the matrix's width
         target = data
     else:
@@ -272,7 +273,7 @@ def _read_input(data, spatial_key):
                 "the array form needs data['coords'] (n x 2 coordinates)",
                 fix="pass the spot coordinates under 'coords'",
             )
-        x = _dense(x)
+        x = _prep.dense(x)
         coords = np.asarray(coords)
         n_vars = 0
         target = None
@@ -326,63 +327,29 @@ def _dense(x):
 
 
 # ---------------------------------------------------------------- prep
+# These three are the shared contract's steps (``statools.prep``), kept as
+# module-level names because eight L2 drivers and stalocator import them from
+# here. They delegate rather than reimplement: two copies of "normalise, take
+# HVGs" is exactly how stacame's T4 reproduction acquired three data bugs.
 def _normalise(x):
     """Library-size normalise to 1e4, then log1p -- the tutorial's order."""
-    x = np.asarray(x, np.float32)
-    total = x.sum(axis=1, keepdims=True)
-    total[total == 0] = 1.0  # an empty spot stays all zeros instead of NaN
-    return np.log1p(x / total * TARGET_SUM)
+    return _prep.normalise(x, TARGET_SUM)
 
 
 def _prepare(x, n_hvg, flavor):
     """``(matrix, gene_index)``: the model's input columns, in gene order."""
-    n_genes = x.shape[1]
-    if n_genes < 2:
-        raise ToolError(
-            "too_few_hvgs", f"the matrix has {n_genes} gene(s)",
-            fix="pass a matrix with at least two genes",
-        )
-    k = min(int(n_hvg), n_genes)
-    if flavor == "seurat_v3":
-        idx = _scanpy_hvg(x, k)
-        matrix = _normalise(x[:, idx])
-    else:
-        normalised = _normalise(x)
-        # descending variance, stable, then back to gene order so the selected
-        # columns and the written layer line up with the input's columns
-        idx = np.sort(np.argsort(-normalised.var(axis=0), kind="stable")[:k])
-        matrix = normalised[:, idx]
+    idx = _prep.select_hvg(x, int(n_hvg), flavor)
     if idx.size < 2:
         raise ToolError(
             "too_few_hvgs", f"only {idx.size} gene(s) were selected",
             fix="raise n_hvg or pass a matrix with more genes",
         )
-    return np.ascontiguousarray(matrix, np.float32), idx
+    return np.ascontiguousarray(_normalise(np.asarray(x, np.float32)[:, idx])), idx
 
 
 def _scanpy_hvg(x, k):
     """Top-``k`` genes by scanpy's seurat_v3 fit; the only LOESS dependency."""
-    try:
-        import scanpy as sc
-    except ImportError as exc:
-        raise ToolError(
-            "hvg_failed",
-            "hvg_flavor='seurat_v3' ranks raw counts with scanpy's "
-            "mean-variance LOESS fit, and scanpy is not installed",
-            fix="pip install statools[prep] (scanpy), or use hvg_flavor='seurat'",
-        ) from exc
-    try:
-        ad = sc.AnnData(X=x)
-        sc.pp.highly_variable_genes(ad, flavor="seurat_v3", n_top_genes=int(k))
-        mask = np.asarray(ad.var["highly_variable"], bool)
-    except Exception as exc:  # scanpy's LOESS can fail on a small gene panel
-        raise ToolError(
-            "hvg_failed",
-            f"scanpy's seurat_v3 fit failed: {type(exc).__name__}: {exc}",
-            fix="use hvg_flavor='seurat', which ranks normalised variance and "
-                "does not need LOESS",
-        ) from exc
-    return np.flatnonzero(mask)
+    return _prep._seurat_v3(np.asarray(x, np.float32), int(k))
 
 
 # ---------------------------------------------------------------- graph

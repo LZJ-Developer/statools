@@ -14,8 +14,9 @@ except PackageNotFoundError:  # a checkout that was never installed
 
 from statools._schema import Param, describe  # noqa: E402
 from statools.errors import CODES, ToolError  # noqa: E402
+from statools.stacame import StacameResult, stacame  # noqa: E402
 from statools.stagate import stagate  # noqa: E402
 from statools.stalocator import stalocator  # noqa: E402
 
-__all__ = ["CODES", "Param", "ToolError", "__version__", "describe",
-           "stagate", "stalocator"]
+__all__ = ["CODES", "Param", "StacameResult", "ToolError", "__version__",
+           "describe", "stacame", "stagate", "stalocator"]
