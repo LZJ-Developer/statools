@@ -89,7 +89,7 @@ domains = ad.obs["domain"]
 | 生成与表达重建 | STAGE、STADiffuser | 编解码、Wasserstein 项、扩散采样与自编码器 |
 | 图像辅助分析 | STASCAN | VGG16 分类链及其训练计算 |
 | 动态与变异基因 | STAVelo、STAVAG | 速率与 cosine 项；空间变异基因和基因模块 |
-| spot–peak 图表征 | SEAREG | 两层 LightGCN、分组采样 BPR、反向传播及 Adam 更新；当前覆盖无 motif 的单切片路径 |
+| spot–peak 图表征 | SEAREG | 两层 LightGCN、分组采样 BPR、反向传播、加权 ego L2、空间项与多切片 adaptive depth gate；单切片与 T6 多切片训练链已跑通，尚缺 motif 隐层与公开入口 |
 
 `kernels/` 中的实现范围因算法而异：有完整训练回合，也有模型步骤或采样链。
 教程驱动位于 `tools/run_l2_<tool>.py`，算法与验收细节见 [验收记录](docs/acceptance.md)。
@@ -205,10 +205,18 @@ L2 使用机器本地配置的数据路径；`tools/` 不进入 wheel，但部�
 | 验证 | unit、数值对拍、上游对拍和部分教程证据 | 每工具版本化的 L2 结果与下游指标 |
 | 打包 | src 布局、Hatchling、extras、dev 组、本地 CI 脚本 | 干净环境产物验收、CHANGELOG、锁文件与发布记录 |
 
-SEAREG 已纳入 14 个算法的项目范围，现有 `kernels/seareg.py` 与 `tests/check_seareg.py`。
-当前实现与数值检查覆盖无 motif 单切片路径的传播、BPR、梯度、加权 ego L2 和单步 Adam；
-尚未覆盖空间/DNA 项、多切片 motif 与 streamed/checkpointed loss 后端，
-也未接公开入口。本次仅核对实现与检查范围，未重跑 SEAREG 的 GPU 验收。
+SEAREG 已纳入 14 个算法的项目范围。实现分两处：`kernels/seareg.py` 承担传播、采样
+BPR、反向、加权 ego L2、空间项与 DNA/motif 块；`kernels/seareg_gate.py` 是 T6 的
+adaptive depth gate 几何与系数。三个检查分工：`tests/check_seareg.py` 对单切片目标与
+一步 Adam，`tests/check_seareg_gate.py` 对 gate 几何，`tests/check_seareg_gate_kernel.py`
+对带 gate 的前向与伴随式（链式法则对中心差分 2.61e-09，设备侧 ≤1.6e-07）。
+尚未接公开入口，streamed/checkpointed loss 后端未做。
+
+L2 已有实测，数字与口径见 [验收记录](docs/acceptance.md) 的 SEAREG 一节：T6 多切片
+500 轮 bpr 0.15536（作者记录 0.15345），T1 300 轮 0.46498（记录 0.44455，差异来自
+初值 RNG，同初值对拍 5.1e-04）。驱动为 `tools/seareg_graphs.py`（建图）、
+`tools/run_l2_seareg.py`（内核）、`tools/run_torch_seareg.py`（torch 基线）与
+`tools/seareg_domains.py`（作者自己的域读出）。
 文档中的旧计数和状态需按实际运行持续更新；脚本存在只表明有验证入口。
 
 下一步优先迁移预处理与封装，每完成一个工具就运行对应 L2，再固化输入数据摘要、

@@ -225,6 +225,7 @@ Two rules that make the comparison meaningful:
 | STAVelo | `Train_STAVelo.py` | spliced/unspliced layers | rate head + two cosines | needs scVelo moments |
 | STAMO | `stamo.py` | two modalities + guidance graph | the whole step and the host side: guidance graph, minibatch collate, `Trainer`, epoch loop — the whole graph encodes, the fetched edges score | needs the tutorial's two-modality data and guidance graph |
 | STAVAG | `STAVAG.py` | AnnData + coordinates | the whole fit: LightGBM's gain importance per axis, the shuffled baseline, the empirical null, modules | the statistic is upstream's own (gain, not a rank proxy), and `check_stavag` compares it against upstream's `DVG_detection` / `TVG_detection` / `gene_modules` in-process at a pinned seed; L2 still needs the tutorial's expression matrix |
+| SEAREG | `train.py`, `multislice/balanced.py` | counts + motifs → graph (`tools/seareg_graphs.py`) | whole epoch: single-slice group sampler, and T6's four-slice loop with the adaptive depth gate | **T6 measured** (500 epochs, bpr 0.15536 vs recorded 0.15345; domains inside the recipe's run-to-run envelope, below the proposed 0.8 bar — see below). T1 300 epochs 0.46498 vs 0.44455, the gap being initialization. T2–T5 run for timing; the motif hidden layer and the public entry point are not ported |
 
 Every row's port runs and is checked. What the last column names is what L2
 still needs to *feed* it — data preparation and the pieces listed as not ported,
@@ -356,6 +357,64 @@ labels:
 radius at the default. The two slices are not a series and must not be
 averaged: 151673 was scored against `bench/truth/dlpfc_q05.h5ad` with radius
 150, 151676 against the authors' txt with the default radius. Each stands alone.
+
+### Tutorial-level, six SEAREG tutorials: the T6 four-slice gate
+
+T6 is the tutorial that exercises everything: four embryo sections (E11, E13,
+E15, E18), 7 118 spots x 120 380 peaks, 53.0 M positives, 20 balanced updates
+per epoch over all four slices, and the adaptive depth gate refreshed every 50
+epochs. Its configuration is the authors' own `Embryo_multislice_
+adaptive_depth_gate.json`: seed 1234, lr 1e-3, decay 1e-3, pn_r 5, spatial
+weight 0.3, clip 0.5, negatives every 5 epochs, reshard every 100, 1000 null
+permutations, 500 epochs.
+
+Two controls make the comparison readable:
+
+- **the same batches.** All 2 000 shard selections (500 epochs x 4 slices) equal
+  `default_rng([seed, 0x5A17, epoch, code, pass]).permutation(n)`, which is what
+  the shipped `per_slice_epoch_diagnostics.tsv` recorded. The sampler is a
+  transcription, so the two runs see the same shards in the same order;
+- **the same readout.** `tools/seareg_domains.py` is the authors' own
+  row-L2 → PCA20 → 15-NN → exact-K Louvain procedure. On the *shipped*
+  embedding it returns K=16 and ARI 1.0000 against the shipped labels, so the
+  clusterer is not the variable in anything that follows.
+
+| | shipped | this port |
+| --- | ---: | ---: |
+| final bpr (epoch 500) | 0.153454 | **0.155355** (reseed: 0.155233) |
+| gate states | 11 | 11 |
+| last gate mean / coverage / receiver | 0.1047 / 0.8557 / 0.1047 | 0.1038 / 0.8557 / 0.1046 |
+| wall, 500 epochs | 2 659.8 s | 1 958.5 s |
+| domains, K=16 | — | ARI 0.5479 (reseed 0.6037) |
+
+The wall-clock ratio is **not** evidence about the port: the shipped run is an
+RTX 3090 and this one an RTX 5090. The same-card baseline is
+`tools/run_torch_seareg.py`, our transcription of the objective; on one card the
+kernel is 3.9-4.1x faster per optimizer step across T1-T5.
+
+**The domain number is a measurement against the proposed bar, and it does not
+pass it.** ARI 0.5479 against the shipped labels is below the 0.8 proposed for
+domain partitioning. The control that explains it: two runs of this recipe
+differ by ARI 0.5737 (the port against its own reseed), and the Gram-matrix
+correlation — the basis-free comparison, since a LightGCN latent basis is
+arbitrary — is 0.9818 against the shipped embedding and 0.9831 between the
+port's two runs. The port learned the same geometry as a reseed of the original
+pipeline would; the exact-K16 partition of this data is simply not stable across
+training runs. Report the envelope, not the single number.
+
+    python tools/seareg_graphs.py Embryo_multislice
+    python tools/run_l2_seareg.py Embryo_multislice --gpu 0 \\
+        --export /tmp/embryo.npz --out /tmp/embryo.json
+    PYTHONPATH=/tmp/louvain_pkg .venv/bin/python tools/seareg_domains.py \\
+        --embedding /tmp/embryo.npz --shipped <the shipped result directory> \\
+        --control
+
+Also measured, and the reason T1 is not reported as a reproduction: from the
+kernel's own initial weights the torch transcription reaches bpr 0.464743 where
+the kernel reaches 0.464980 (5.1e-04 relative); from *its* own initialization the
+transcription prints 0.444549, the notebook's last row. The 4.6% between 0.46498
+and 0.44455 is initialization, on a plateau where a 300-epoch endpoint moves that
+much between draws — not an arithmetic difference.
 
 ## What is deliberately not on this ladder
 
