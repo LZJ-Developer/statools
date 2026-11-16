@@ -220,7 +220,69 @@ L2 已有实测，数字与口径见 [验收记录](docs/acceptance.md) 的 SEAR
 文档中的旧计数和状态需按实际运行持续更新；脚本存在只表明有验证入口。
 
 下一步优先迁移预处理与封装，每完成一个工具就运行对应 L2，再固化输入数据摘要、
-上游版本、参数、指标与设备环境。GPU 性能另行测量，不替代正确性验收。
+上游版本、参数、指标与设备环境。GPU 性能见下一节的实测，它不替代正确性验收。
+
+## 性能：与上游教程的实测差距
+
+这一节只回答"换算到 GPU 之后慢了多少"，不含任何正确性结论。读法：每行是同一张卡上的
+实测，移植侧按那次 golden 运行的形状与批量构造输入，9 批取中位；golden 侧一律取那次
+运行**自己的训练计时器**（`summary.timings.train_s`、进度条、或 `runtime.csv`），
+不用 wall clock 除以单位数——后者只是每单位时间的上界，会把移植侧的比例算得好看
+（stagate 的 10.8 s wall 对 3.6 s 训练就是这种偏差）。
+
+| 工具 | 单位 | 移植侧中位 | p10–p90 | golden | 对 golden |
+| --- | --- | ---: | ---: | ---: | ---: |
+| stascan | step | 158.63 ms | 158.10–159.11 | 50.60 ms | 3.13x |
+| stax | epoch | 56.47 ms | 56.37–56.54 | 20.19 ms | 2.80x |
+| stadiffuser | step | 78.87 ms | 78.81–78.95 | 39.30 ms | 2.01x |
+| stavelo | epoch | 4.97 ms | 4.96–4.99 | 3.66 ms | 1.36x |
+| staligner | epoch | 10.88 ms | 10.88–10.90 | 8.00 ms | 1.36x |
+| stagate | epoch | 4.72 ms | 4.72–4.73 | 3.60 ms | 1.31x |
+| stage | step | 5.89 ms | 5.88–5.89 | 6.06 ms | 0.97x |
+| stage（455 行均批） | step | 5.34 ms | 5.33–5.34 | 6.06 ms | 0.88x |
+| stamapper | step | 62.79 ms | 62.73–62.89 | 92.80 ms | 0.68x |
+| stacame | epoch | 72.63 ms | 72.57–72.70 | 343.00 ms | 0.21x |
+| stamarker | epoch | 5.36 ms | 5.35–5.37 | 31.00 ms | 0.17x |
+| stamo | step | 11.77 ms | 11.76–11.81 | 132.60 ms | 0.09x |
+
+没有一行超过一个数量级；最慢是 stascan 3.13x。比上游快的几行，原因是分母里含上游
+每步的 Python 与数据侧开销，而移植侧把这一步真正需要的计算压成了一次提交——这不表示
+移植侧算了更多东西，也不表示上游的实现有问题。
+
+stamapper 的分母取上游训练器自己每轮打印的 `Time:`（0.0928 s，只含 batch 循环；
+`batch_size=None`，所以一轮就是一个整图 step）。它的运行记录里 `n_pass=20` 是
+**checkpoint 参数**（"epochs to skip before backing up"），不是每轮跑几遍；
+按 `train_s/120 = 144.9 ms` 算也一样（那一版还含每轮 eval，移植侧没有）。两个
+基准都在同一款卡上实测。
+
+stalocator 的分母是它自己运行的 `train_s`，seareg 由 `run_l2_seareg.py` /
+`run_torch_seareg.py` 报 ms/step，两者不在本表内。
+
+测量条件：NVIDIA GeForce RTX 5090（设备、驱动与 extras 以 `python -m statools doctor`
+为准）。**两行不能放进同一个进程**——同一进程里第二个引擎会稳定慢约 20 倍，所以两个
+脚本都按行分叉或按行单独调用。卡上同时有他人作业时数字偏高，上表是那一次的原值。
+
+内核侧决定这些数字的是两件事，二者都是逐位不变的改动（`tests/check_all` 31 项全过，
+各检查的误差项与改动前逐项相同）：
+
+- **共享内存四元组打包**：`As[k][m/4]` 的一个 16 字节字正好是某线程寄存器块的四个 m，
+  内层循环每 16 次 FMA 从 8 条 32 位共享内存读降到 2 条 128 位读。原先卡在这里的
+  是共享内存，不是 FP32 流水线。
+- **按实测定的天花板**：本机纯寄存器 FFMA 实测 84.5 TFLOP/s（标称 104 不可达），
+  而 64x64 tile 的 GEMM 在干净的 4096^3 上也只到 28 TFLOP/s。stascan 的 conv
+  现在约 25 TFLOP/s，已贴着这个 tile 的上限；再上一个台阶要换 tile 形状与双缓冲
+  暂存，而不是改公式。
+
+复现：
+
+```bash
+python -m tools.bench_tools            # 五个工具，分母在卡上
+python -m tools.bench_denominators     # 六个工具，分母取自各自运行的训练计时器
+python -m tools.ablate_stascan         # stascan 一步的四个阶段与逐层 conv 前向
+python -m tools.ablate_stascan_bwd     # 同一层的 dX/dW 与非 conv 通道
+python -m tools.ablate_stamapper       # stamapper 一步的五个阶段与两个核族
+python -m tools.dw_gemm                # dW 形状的 GEMM：split-k 与逐位一致性
+```
 
 ## 打包与分发
 
