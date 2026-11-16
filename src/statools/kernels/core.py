@@ -41,17 +41,27 @@ fn kadd(sum: ptr<function, f32>, c: ptr<function, f32>, v: f32) {
 # ---------------------------------------------------------------- gemm
 # p = M, N, K, acc, ars, acs, brs, bcs.  A[m,k] lives at m*ars + k*acs, B[k,n]
 # at k*brs + n*bcs, so one kernel covers NN/NT/TN/TT with no branches.
+#
+# As and Bs are staged k-major as four-packs: As[k][m/4] is one 16-byte word
+# holding m, m+1, m+2, m+3 for that k. A thread's register block is 4x4, so its
+# four x-values are exactly one word and its four y-values another: the inner
+# loop moves the same bytes as before in two 128-bit shared loads instead of
+# eight 32-bit ones. That is the difference between 12 shared-memory cycles per
+# sixteen FMAs and three, and shared memory, not the FP32 pipes, was what the
+# 64x64 tile was waiting on (stascan's convs ran at 15% of peak).
 GEMM = HDR + r"""
 const BM: u32 = 64u;
 const BN: u32 = 64u;
 const BK: u32 = 16u;
+const BM4: u32 = 16u;
+const BN4: u32 = 16u;
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> A: array<f32>;
 @group(0) @binding(2) var<storage, read> B: array<f32>;
 @group(0) @binding(3) var<storage, read_write> C: array<f32>;
 
-var<workgroup> As: array<f32, 1024>;
-var<workgroup> Bs: array<f32, 1024>;
+var<workgroup> As: array<vec4<f32>, 256>;
+var<workgroup> Bs: array<vec4<f32>, 256>;
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -63,37 +73,42 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
   var a20: f32 = 0.0; var a21: f32 = 0.0; var a22: f32 = 0.0; var a23: f32 = 0.0;
   var a30: f32 = 0.0; var a31: f32 = 0.0; var a32: f32 = 0.0; var a33: f32 = 0.0;
 
+  // The staging mapping: a thread owns one k and four consecutive m (or n).
+  let lane = ty * 16u + tx;
+  let ak = lane / 16u;
+  let ai4 = lane % 16u;
   let nk = (p.c + BK - 1u) / BK;
   for (var kt: u32 = 0u; kt < nk; kt = kt + 1u) {
     let kbase = kt * BK;
+    let gk = kbase + ak;
+    let gkb = min(gk, p.c - 1u);
+    let kab = gk < p.c;
+    let gr0 = wid.y * BM + ai4 * 4u;
+    let gc0 = wid.x * BN + ai4 * 4u;
+    var av: array<f32, 4>;
+    var bv: array<f32, 4>;
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-      let idx = i * 256u + ty * 16u + tx;
-      let ar = idx / BK;
-      let ak = idx % BK;
-      let gr = wid.y * BM + ar;
-      let gk = kbase + ak;
-      let v = A[min(gr, p.a - 1u) * p.e + min(gk, p.c - 1u) * p.f];
-      As[ak * BM + ar] = select(0.0, v, gr < p.a && gk < p.c);
-
-      let br = idx / BN;
-      let bk = idx % BN;
-      let gbb = kbase + br;
-      let gbc = wid.x * BN + bk;
-      let w = B[min(gbb, p.c - 1u) * p.g + min(gbc, p.b - 1u) * p.h];
-      Bs[br * BN + bk] = select(0.0, w, gbb < p.c && gbc < p.b);
+      let gr = gr0 + i;
+      av[i] = select(0.0, A[min(gr, p.a - 1u) * p.e + gkb * p.f],
+                     gr < p.a && kab);
+      let gc = gc0 + i;
+      bv[i] = select(0.0, B[gkb * p.g + min(gc, p.b - 1u) * p.h],
+                     kab && gc < p.b);
     }
+    As[ak * BM4 + ai4] = vec4<f32>(av[0], av[1], av[2], av[3]);
+    Bs[ak * BN4 + ai4] = vec4<f32>(bv[0], bv[1], bv[2], bv[3]);
     workgroupBarrier();
     for (var k: u32 = 0u; k < BK; k = k + 1u) {
-      let r0 = k * BM + ty * 4u;
-      let r1 = k * BN + tx * 4u;
-      let x0 = As[r0];      let x1 = As[r0 + 1u];
-      let x2 = As[r0 + 2u]; let x3 = As[r0 + 3u];
-      let y0 = Bs[r1];      let y1 = Bs[r1 + 1u];
-      let y2 = Bs[r1 + 2u]; let y3 = Bs[r1 + 3u];
-      a00 = a00 + x0 * y0; a01 = a01 + x0 * y1; a02 = a02 + x0 * y2; a03 = a03 + x0 * y3;
-      a10 = a10 + x1 * y0; a11 = a11 + x1 * y1; a12 = a12 + x1 * y2; a13 = a13 + x1 * y3;
-      a20 = a20 + x2 * y0; a21 = a21 + x2 * y1; a22 = a22 + x2 * y2; a23 = a23 + x2 * y3;
-      a30 = a30 + x3 * y0; a31 = a31 + x3 * y1; a32 = a32 + x3 * y2; a33 = a33 + x3 * y3;
+      let av4 = As[k * BM4 + ty];
+      let bv4 = Bs[k * BN4 + tx];
+      a00 = a00 + av4.x * bv4.x; a01 = a01 + av4.x * bv4.y;
+      a02 = a02 + av4.x * bv4.z; a03 = a03 + av4.x * bv4.w;
+      a10 = a10 + av4.y * bv4.x; a11 = a11 + av4.y * bv4.y;
+      a12 = a12 + av4.y * bv4.z; a13 = a13 + av4.y * bv4.w;
+      a20 = a20 + av4.z * bv4.x; a21 = a21 + av4.z * bv4.y;
+      a22 = a22 + av4.z * bv4.z; a23 = a23 + av4.z * bv4.w;
+      a30 = a30 + av4.w * bv4.x; a31 = a31 + av4.w * bv4.y;
+      a32 = a32 + av4.w * bv4.z; a33 = a33 + av4.w * bv4.w;
     }
     workgroupBarrier();
   }
@@ -125,12 +140,9 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
 }
 """
 
-# The same tile, loaded four elements at a time. ``GEMM`` above reads A and B
-# one scalar at a time; a 128-bit load per thread is what the tunable matmul
-# kernels in @huggingface/kernels (ai.onnx.MatMul, Apache-2.0) do, and it is
-# worth 1.5x on wide N. This path is the same 64x64x16 tile and the same 4x4
-# register block -- only the load and the store changed -- so it stays inside
-# the strided convention rather than becoming a second GEMM API.
+# The same tile and the same register block for the fully aligned case, with
+# 128-bit loads and stores: A and B are bound as vec4, one per thread, and C
+# lands as four vec4 rows.
 #
 # Preconditions, checked by ``Device.gemm`` before it dispatches here:
 #   * A is (M,K) row-major and B is (K,N) row-major (both strides 1)
@@ -141,13 +153,15 @@ GEMM_NN = HDR + r"""
 const BM: u32 = 64u;
 const BN: u32 = 64u;
 const BK: u32 = 16u;
+const BM4: u32 = 16u;
+const BN4: u32 = 16u;
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> A: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> B: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> C: array<vec4<f32>>;
 
-var<workgroup> As: array<f32, 1024>;
-var<workgroup> Bs: array<f32, 1024>;
+var<workgroup> As: array<vec4<f32>, 256>;
+var<workgroup> Bs: array<vec4<f32>, 256>;
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -164,45 +178,41 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
   let nv = p.b / 4u;
   let nk = (p.c + BK - 1u) / BK;
   let lane = ty * 16u + tx;          // 0..255
+  let ak = lane / 16u;               // this thread's k
+  let ai4 = lane % 16u;              // its four m (and four n)
 
   for (var kt: u32 = 0u; kt < nk; kt = kt + 1u) {
     let kbase = kt * BK;
-    // A tile: 64 rows, 4 vec4 each -- exactly one per thread.
-    let arow = lane / 4u;
-    let akv = lane % 4u;
-    let gr = wid.y * BM + arow;
-    let ak4 = kbase / 4u + akv;
-    var av4 = vec4<f32>(0.0);
-    if (gr < p.a && ak4 < kv) { av4 = A[gr * kv + ak4]; }
-    As[(akv * 4u + 0u) * BM + arow] = av4.x;
-    As[(akv * 4u + 1u) * BM + arow] = av4.y;
-    As[(akv * 4u + 2u) * BM + arow] = av4.z;
-    As[(akv * 4u + 3u) * BM + arow] = av4.w;
-
-    // B tile: 16 k-rows, 16 vec4 each -- also one per thread.
-    let brow = lane / 16u;
-    let bnv = lane % 16u;
-    let gk = kbase + brow;
-    let gn4 = wid.x * (BN / 4u) + bnv;
+    let gk = kbase + ak;
+    let kab = gk < p.c;
+    let gr0 = wid.y * BM + ai4 * 4u;
+    let gn0 = wid.x * BN + ai4 * 4u;
+    // A's four elements are K floats apart, so they are one component of four
+    // different words; B's are contiguous and stay a single vec4.
+    let aw = gk / 4u;
+    let ac = gk % 4u;
+    var av: array<f32, 4>;
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+      let gr = gr0 + i;
+      av[i] = select(0.0, A[min(gr, p.a - 1u) * kv + aw][ac], gr < p.a && kab);
+    }
     var bv4 = vec4<f32>(0.0);
-    if (gk < p.c && gn4 < nv) { bv4 = B[gk * nv + gn4]; }
-    Bs[brow * BN + bnv * 4u + 0u] = bv4.x;
-    Bs[brow * BN + bnv * 4u + 1u] = bv4.y;
-    Bs[brow * BN + bnv * 4u + 2u] = bv4.z;
-    Bs[brow * BN + bnv * 4u + 3u] = bv4.w;
+    if (kab && gn0 < p.b) { bv4 = B[min(gk, p.c - 1u) * nv + ai4 + wid.x * BN4]; }
+    As[ak * BM4 + ai4] = vec4<f32>(av[0], av[1], av[2], av[3]);
+    Bs[ak * BN4 + ai4] = bv4;
     workgroupBarrier();
 
     for (var k: u32 = 0u; k < BK; k = k + 1u) {
-      let r0 = k * BM + ty * 4u;
-      let r1 = k * BN + tx * 4u;
-      let x0 = As[r0];      let x1 = As[r0 + 1u];
-      let x2 = As[r0 + 2u]; let x3 = As[r0 + 3u];
-      let y0 = Bs[r1];      let y1 = Bs[r1 + 1u];
-      let y2 = Bs[r1 + 2u]; let y3 = Bs[r1 + 3u];
-      a00 = a00 + x0 * y0; a01 = a01 + x0 * y1; a02 = a02 + x0 * y2; a03 = a03 + x0 * y3;
-      a10 = a10 + x1 * y0; a11 = a11 + x1 * y1; a12 = a12 + x1 * y2; a13 = a13 + x1 * y3;
-      a20 = a20 + x2 * y0; a21 = a21 + x2 * y1; a22 = a22 + x2 * y2; a23 = a23 + x2 * y3;
-      a30 = a30 + x3 * y0; a31 = a31 + x3 * y1; a32 = a32 + x3 * y2; a33 = a33 + x3 * y3;
+      let av4 = As[k * BM4 + ty];
+      let bv4r = Bs[k * BN4 + tx];
+      a00 = a00 + av4.x * bv4r.x; a01 = a01 + av4.x * bv4r.y;
+      a02 = a02 + av4.x * bv4r.z; a03 = a03 + av4.x * bv4r.w;
+      a10 = a10 + av4.y * bv4r.x; a11 = a11 + av4.y * bv4r.y;
+      a12 = a12 + av4.y * bv4r.z; a13 = a13 + av4.y * bv4r.w;
+      a20 = a20 + av4.z * bv4r.x; a21 = a21 + av4.z * bv4r.y;
+      a22 = a22 + av4.z * bv4r.z; a23 = a23 + av4.z * bv4r.w;
+      a30 = a30 + av4.w * bv4r.x; a31 = a31 + av4.w * bv4r.y;
+      a32 = a32 + av4.w * bv4r.z; a33 = a33 + av4.w * bv4r.w;
     }
     workgroupBarrier();
   }
@@ -232,6 +242,155 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
       let v = vec4<f32>(a30, a31, a32, a33);
       C[o] = select(v, C[o] + v, p.d == 1u);
     }
+  }
+}
+"""
+
+# The dW-shaped GEMM: C[M,N] = A^T @ B with A stored (K,M) row-major and B
+# (K,N) row-major -- i.e. the call `gemm` answers with A=(1, M), B=(N, 1), the
+# orientation of every `dW = X^T @ dH` in every port's backward. The generic
+# kernel walks that operand at stride M, one scalar per thread; here a tile of
+# A is a *row block of the source*, contiguous in m, so 16 threads load one
+# vec4 each per source row. That alone is ~1.9x.
+#
+# The rest is the split. At the real shape the output is 512x512, i.e. 8x8 =
+# 64 workgroups against ~170 SMs, so three quarters of the card idles for the
+# whole contraction no matter how good the inner loop is. S>1 gives each of S
+# workgroups a K-chunk, writes the partial into slab wid.z of PART, and
+# ``dw_reduce`` adds the slabs. Measured at M=N=512, K=32,340 (stamapper's
+# hidden dW), core and the new kernel timed back to back in the same rounds:
+#
+#     S        1      8     16     32     64     (chunk  4042/512/2032/1024/512)
+#     vs core  1.90x  5.47x  6.21x  6.66x  6.64x
+#
+# S=1 is the flat kernel and is *bitwise* the generic kernel's answer: the same
+# 64x64x16 tile, the same single accumulator per output, so the same products
+# in the same order. Every split differs only in summation order and lands
+# closer to float64 than the unsplit sum did (4.8e-7 vs 8.6e-6 relative at that
+# shape), so the split is not a precision trade.
+#
+# p = M, N, K, dst_base, span, apply_acc. Chunk c of the contraction covers k
+# in [c*span, min(K, c*span + span)); workgroup_id.z is c and is 1 when
+# unsplit. dst_base lets a caller aim the same kernel at an offset in OUT; it
+# is 0 for every call today, and the slab index is wid.z either way.
+DW_GEMM = HDR + r"""
+const BM: u32 = 64u;
+const BN: u32 = 64u;
+const BK: u32 = 16u;
+const BM4: u32 = 16u;
+const BN4: u32 = 16u;
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> A: array<vec4<f32>>;   // (K, M) row-major
+@group(0) @binding(2) var<storage, read> B: array<vec4<f32>>;   // (K, N) row-major
+@group(0) @binding(3) var<storage, read_write> OUT: array<f32>;
+
+// As[k][m/4] and Bs[k][n/4]: four-packed along the tile's long axis, so the
+// inner loop's four x-values and four y-values are one 128-bit shared load
+// each (see the GEMM comment).
+var<workgroup> As: array<vec4<f32>, 256>;
+var<workgroup> Bs: array<vec4<f32>, 256>;
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(local_invocation_id) lid: vec3<u32>,
+        @builtin(workgroup_id) wid: vec3<u32>) {
+  let tx = lid.x;
+  let ty = lid.y;
+  let lane = ty * 16u + tx;          // 0..255, one vec4 of each tile per thread
+  var a00: f32 = 0.0; var a01: f32 = 0.0; var a02: f32 = 0.0; var a03: f32 = 0.0;
+  var a10: f32 = 0.0; var a11: f32 = 0.0; var a12: f32 = 0.0; var a13: f32 = 0.0;
+  var a20: f32 = 0.0; var a21: f32 = 0.0; var a22: f32 = 0.0; var a23: f32 = 0.0;
+  var a30: f32 = 0.0; var a31: f32 = 0.0; var a32: f32 = 0.0; var a33: f32 = 0.0;
+
+  let a4 = p.a / 4u;                 // vec4 per source row of A
+  let b4 = p.b / 4u;                 // vec4 per source row of B
+  // A tile: 16 source rows (k) x 64 m. Thread (kk, mm4) takes one vec4.
+  let amm4 = lane % 16u;
+  let akk = lane / 16u;
+  let am = wid.y * (BM / 4u) + amm4; // vec4 column in the source row
+  // B tile: 16 source rows (k) x 64 n, the same pattern.
+  let bnn4 = lane % 16u;
+  let bkk = lane / 16u;
+  let bn = wid.x * (BN / 4u) + bnn4;
+
+  let k0 = wid.z * p.e;
+  let k1 = min(p.c, k0 + p.e);
+  var kbase = k0;
+  loop {
+    if (kbase >= k1) { break; }
+    let gk = kbase + akk;
+    var av = vec4<f32>(0.0);
+    if (gk < k1 && am * 4u < p.a) { av = A[gk * a4 + am]; }
+    As[akk * BM4 + amm4] = av;
+
+    let bkk_g = kbase + bkk;
+    var bv = vec4<f32>(0.0);
+    if (bkk_g < k1 && bn * 4u < p.b) { bv = B[bkk_g * b4 + bn]; }
+    Bs[bkk * BN4 + bnn4] = bv;
+    workgroupBarrier();
+
+    for (var k: u32 = 0u; k < BK; k = k + 1u) {
+      let av4 = As[k * BM4 + ty];
+      let bv4r = Bs[k * BN4 + tx];
+      a00 = a00 + av4.x * bv4r.x; a01 = a01 + av4.x * bv4r.y;
+      a02 = a02 + av4.x * bv4r.z; a03 = a03 + av4.x * bv4r.w;
+      a10 = a10 + av4.y * bv4r.x; a11 = a11 + av4.y * bv4r.y;
+      a12 = a12 + av4.y * bv4r.z; a13 = a13 + av4.y * bv4r.w;
+      a20 = a20 + av4.z * bv4r.x; a21 = a21 + av4.z * bv4r.y;
+      a22 = a22 + av4.z * bv4r.z; a23 = a23 + av4.z * bv4r.w;
+      a30 = a30 + av4.w * bv4r.x; a31 = a31 + av4.w * bv4r.y;
+      a32 = a32 + av4.w * bv4r.z; a33 = a33 + av4.w * bv4r.w;
+    }
+    workgroupBarrier();
+    kbase = kbase + BK;
+  }
+
+  // 4x4 register block per thread: a dynamically indexed array would land in
+  // scratch and cost more than the 16 scalars do. Chunk c owns slab c of the
+  // output, so S == 1 writes to OUT directly and S > 1 writes partials that
+  // DW_REDUCE adds up.
+  let obase = p.d + wid.z * (p.a * p.b);
+  let row0 = wid.y * BM + ty * 4u;
+  let col0 = wid.x * BN + tx * 4u;
+  for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+    let r = row0 + i;
+    if (r < p.a) {
+      for (var j: u32 = 0u; j < 4u; j = j + 1u) {
+        let cc = col0 + j;
+        if (cc < p.b) {
+          var v: f32 = 0.0;
+          let q = i * 4u + j;
+          if (q == 0u) { v = a00; } else if (q == 1u) { v = a01; }
+          else if (q == 2u) { v = a02; } else if (q == 3u) { v = a03; }
+          else if (q == 4u) { v = a10; } else if (q == 5u) { v = a11; }
+          else if (q == 6u) { v = a12; } else if (q == 7u) { v = a13; }
+          else if (q == 8u) { v = a20; } else if (q == 9u) { v = a21; }
+          else if (q == 10u) { v = a22; } else if (q == 11u) { v = a23; }
+          else if (q == 12u) { v = a30; } else if (q == 13u) { v = a31; }
+          else if (q == 14u) { v = a32; } else { v = a33; }
+          let o = obase + r * p.b + cc;
+          OUT[o] = select(v, OUT[o] + v, p.f == 1u);
+        }
+      }
+    }
+  }
+}
+"""
+
+# C[i] = (acc ? C[i] : 0) + sum_s PART[s*len + i]. p = len, S, acc, stride.
+# PART must be a different buffer from C: one pass cannot read and write it.
+DW_REDUCE = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> PART: array<f32>;
+@group(0) @binding(2) var<storage, read_write> C: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.a) { break; }
+    var s: f32 = 0.0;
+    for (var j: u32 = 0u; j < p.b; j = j + 1u) { s = s + PART[j * p.a + i]; }
+    C[i] = select(s, C[i] + s, p.c == 1u);
+    i = i + p.d;
   }
 }
 """
@@ -883,6 +1042,13 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 """
 
 # column sums of a (rows, cols) matrix: O[c] = sum_b M[b, c]     (p.a rows, p.b cols)
+#
+# Kept as the generic path: one workgroup per column, every thread walking that
+# column down the rows. That walk is the wrong way round -- consecutive threads
+# are p.b floats apart, so each 4-byte read pulls its own 32-byte sector and the
+# kernel runs at 42 GB/s of the card's ~1.8 TB/s (stascan measures 9.8 ms for
+# 411 MB on VGG16's first layer). Device.colsum uses COLSUM_V for the shapes it
+# can, and this one for anything else.
 COLSUM = HDR + r"""
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> M: array<f32>;
@@ -909,6 +1075,47 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   if (li.x == 0u) { O[wg.x] = t[0]; }
+}
+"""
+
+
+# The coalesced column sum: O[c] = sum_b M[b, c] for cols % 4 == 0. A thread
+# owns four consecutive columns (one vec4) and walks rows; a warp then covers
+# 32*16 bytes of one row instead of 32 sectors of different rows. The rows are
+# cut into blocks (grid.y), each workgroup writing its own (cols) partial for
+# SUMSTACK when there is more than one -- one workgroup per column would be
+# 64-wide at Cout=64 and the card would sit half idle.
+#
+# p = rows, cols, rows per block, cols/4 (nv).
+COLSUM_V = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> M: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> O: array<vec4<f32>>;
+var<workgroup> sm: array<vec4<f32>, 256>;
+@compute @workgroup_size(16, 16)
+fn main(@builtin(workgroup_id) wg: vec3<u32>,
+        @builtin(local_invocation_id) li: vec3<u32>) {
+  let nv = p.d;
+  let gx = wg.x * 16u + li.x;
+  let r0 = wg.y * p.c;
+  var rend = r0 + p.c;
+  if (rend > p.a) { rend = p.a; }
+  var acc = vec4<f32>(0.0);
+  if (gx < nv) {
+    var r = r0 + li.y;
+    loop {
+      if (r >= rend) { break; }
+      acc = acc + M[r * nv + gx];
+      r = r + 16u;
+    }
+  }
+  sm[li.y * 16u + li.x] = acc;
+  workgroupBarrier();
+  if (li.y == 0u && gx < nv) {
+    var s = sm[li.x];
+    for (var j: u32 = 1u; j < 16u; j = j + 1u) { s = s + sm[j * 16u + li.x]; }
+    O[wg.y * nv + gx] = s;
+  }
 }
 """
 
@@ -1604,13 +1811,15 @@ CONV2D = HDR + r"""
 const BM: u32 = 64u;
 const BN: u32 = 64u;
 const BK: u32 = 16u;
+const BM4: u32 = 16u;
+const BN4: u32 = 16u;
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> X: array<f32>;      // NHWC
 @group(0) @binding(2) var<storage, read> B: array<vec4<f32>>; // (K, N) row-major
 @group(0) @binding(3) var<storage, read_write> C: array<vec4<f32>>;
 
-var<workgroup> As: array<f32, 1024>;
-var<workgroup> Bs: array<f32, 1024>;
+var<workgroup> As: array<vec4<f32>, 256>;
+var<workgroup> Bs: array<vec4<f32>, 256>;
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -1636,55 +1845,100 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
   var a20: f32 = 0.0; var a21: f32 = 0.0; var a22: f32 = 0.0; var a23: f32 = 0.0;
   var a30: f32 = 0.0; var a31: f32 = 0.0; var a32: f32 = 0.0; var a33: f32 = 0.0;
 
+  // A thread loads one tap for four consecutive output positions (see the GEMM
+  // comment for why the staging is four-packed), and the tap is the same for
+  // all four, so its channel, its kernel offset and the two divisions that
+  // turn them into a spatial delta are hoisted: six of the eight integer
+  // div/mod per element, against sixteen FMAs.
+  //
+  // The position half is hoisted further, out of the k loop altogether: a
+  // position's (batch, row, column) does not depend on the tap, so it is
+  // resolved once into an address centre plus the two coordinates the padding
+  // test needs, and the k loop's element cost falls to an add and a load. The
+  // divides were a third of this kernel (measured: replacing the gather
+  // wholesale took 5.18 ms to 3.64 ms).
+  let ak = lane / 16u;
+  let am4 = lane % 16u;
+  let gm0 = wid.y * BM + am4 * 4u;
+  let bnv = lane % 16u;
+  let inWc = i32(inW * inC);
+  let uinH = i32(inH);
+  let uinW = i32(inW);
+  // Four scalars rather than a loop over an array: the four positions are the
+  // register block's four rows, and keeping them in named registers is what
+  // stops them landing in local memory.
+  var cen0: u32 = 0u; var cen1: u32 = 0u; var cen2: u32 = 0u; var cen3: u32 = 0u;
+  var oh0: i32 = 0; var oh1: i32 = 0; var oh2: i32 = 0; var oh3: i32 = 0;
+  var ow0: i32 = 0; var ow1: i32 = 0; var ow2: i32 = 0; var ow3: i32 = 0;
+  let ok0 = gm0 + 0u < p.a;
+  let ok1 = gm0 + 1u < p.a;
+  let ok2 = gm0 + 2u < p.a;
+  let ok3 = gm0 + 3u < p.a;
+  if (ok0) {
+    let b = gm0 / outCount; let pos = gm0 % outCount;
+    let oh = pos / outW; let ow = pos % outW;
+    oh0 = i32(oh * stride); ow0 = i32(ow * stride);
+    cen0 = (b * inH + oh * stride) * inW * inC + ow * stride * inC;
+  }
+  if (ok1) {
+    let gm = gm0 + 1u;
+    let b = gm / outCount; let pos = gm % outCount;
+    let oh = pos / outW; let ow = pos % outW;
+    oh1 = i32(oh * stride); ow1 = i32(ow * stride);
+    cen1 = (b * inH + oh * stride) * inW * inC + ow * stride * inC;
+  }
+  if (ok2) {
+    let gm = gm0 + 2u;
+    let b = gm / outCount; let pos = gm % outCount;
+    let oh = pos / outW; let ow = pos % outW;
+    oh2 = i32(oh * stride); ow2 = i32(ow * stride);
+    cen2 = (b * inH + oh * stride) * inW * inC + ow * stride * inC;
+  }
+  if (ok3) {
+    let gm = gm0 + 3u;
+    let b = gm / outCount; let pos = gm % outCount;
+    let oh = pos / outW; let ow = pos % outW;
+    oh3 = i32(oh * stride); ow3 = i32(ow * stride);
+    cen3 = (b * inH + oh * stride) * inW * inC + ow * stride * inC;
+  }
   for (var kt: u32 = 0u; kt < nk; kt = kt + 1u) {
     let kbase = kt * BK;
-    // A tile: 64 positions x 16 taps, im2col computed here rather than stored.
-    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-      let idx = i * 256u + lane;
-      let ar = idx / BK;
-      let ak = idx % BK;
-      let gm = wid.y * BM + ar;
-      let gk = kbase + ak;
-      var v: f32 = 0.0;
-      if (gm < p.a && gk < p.c) {
-        let b = gm / outCount;
-        let pos = gm % outCount;
-        let oh = pos / outW;
-        let ow = pos % outW;
-        let ic = gk / ksz;
-        let t = gk % ksz;
-        let ih = i32(oh * stride + t / kw3) - pad;
-        let iw = i32(ow * stride + t % kw3) - pad;
-        if (ih >= 0 && ih < i32(inH) && iw >= 0 && iw < i32(inW)) {
-          v = X[((b * inH + u32(ih)) * inW + u32(iw)) * inC + ic];
-        }
-      }
-      As[ak * BM + ar] = v;
-    }
+    let gk = kbase + ak;
+    let okg = gk < p.c;
+    let ic = gk / ksz;
+    let ktap = gk % ksz;
+    let hd = i32(ktap / kw3) - pad;
+    let wd = i32(ktap % kw3) - pad;
+    let tdoff = bitcast<u32>(hd * inWc + wd * i32(inC) + i32(ic));
+    var v0: f32 = 0.0; var v1: f32 = 0.0;
+    var v2: f32 = 0.0; var v3: f32 = 0.0;
+    let in0 = ok0 && okg && u32(oh0 + hd) < u32(uinH) && u32(ow0 + wd) < u32(uinW);
+    let in1 = ok1 && okg && u32(oh1 + hd) < u32(uinH) && u32(ow1 + wd) < u32(uinW);
+    let in2 = ok2 && okg && u32(oh2 + hd) < u32(uinH) && u32(ow2 + wd) < u32(uinW);
+    let in3 = ok3 && okg && u32(oh3 + hd) < u32(uinH) && u32(ow3 + wd) < u32(uinW);
+    if (in0) { v0 = X[cen0 + tdoff]; }
+    if (in1) { v1 = X[cen1 + tdoff]; }
+    if (in2) { v2 = X[cen2 + tdoff]; }
+    if (in3) { v3 = X[cen3 + tdoff]; }
+    As[ak * BM4 + am4] = vec4<f32>(v0, v1, v2, v3);
     // B tile: vec4 along N, one per thread, the same load gemm_nn does.
-    let brow = lane / 16u;
-    let bnv = lane % 16u;
-    let gk2 = kbase + brow;
-    let gn4 = wid.x * (BN / 4u) + bnv;
+    let gn4 = wid.x * BN4 + bnv;
     var bv4 = vec4<f32>(0.0);
-    if (gk2 < p.c && gn4 < nv) { bv4 = B[gk2 * nv + gn4]; }
-    Bs[brow * BN + bnv * 4u + 0u] = bv4.x;
-    Bs[brow * BN + bnv * 4u + 1u] = bv4.y;
-    Bs[brow * BN + bnv * 4u + 2u] = bv4.z;
-    Bs[brow * BN + bnv * 4u + 3u] = bv4.w;
+    if (gk < p.c && gn4 < nv) { bv4 = B[gk * nv + gn4]; }
+    Bs[ak * BN4 + bnv] = bv4;
     workgroupBarrier();
 
     for (var k: u32 = 0u; k < BK; k = k + 1u) {
-      let r0 = k * BM + ty * 4u;
-      let r1 = k * BN + tx * 4u;
-      let x0 = As[r0];      let x1 = As[r0 + 1u];
-      let x2 = As[r0 + 2u]; let x3 = As[r0 + 3u];
-      let y0 = Bs[r1];      let y1 = Bs[r1 + 1u];
-      let y2 = Bs[r1 + 2u]; let y3 = Bs[r1 + 3u];
-      a00 = a00 + x0 * y0; a01 = a01 + x0 * y1; a02 = a02 + x0 * y2; a03 = a03 + x0 * y3;
-      a10 = a10 + x1 * y0; a11 = a11 + x1 * y1; a12 = a12 + x1 * y2; a13 = a13 + x1 * y3;
-      a20 = a20 + x2 * y0; a21 = a21 + x2 * y1; a22 = a22 + x2 * y2; a23 = a23 + x2 * y3;
-      a30 = a30 + x3 * y0; a31 = a31 + x3 * y1; a32 = a32 + x3 * y2; a33 = a33 + x3 * y3;
+      let av4 = As[k * BM4 + ty];
+      let bv4r = Bs[k * BN4 + tx];
+      a00 = a00 + av4.x * bv4r.x; a01 = a01 + av4.x * bv4r.y;
+      a02 = a02 + av4.x * bv4r.z; a03 = a03 + av4.x * bv4r.w;
+      a10 = a10 + av4.y * bv4r.x; a11 = a11 + av4.y * bv4r.y;
+      a12 = a12 + av4.y * bv4r.z; a13 = a13 + av4.y * bv4r.w;
+      a20 = a20 + av4.z * bv4r.x; a21 = a21 + av4.z * bv4r.y;
+      a22 = a22 + av4.z * bv4r.z; a23 = a23 + av4.z * bv4r.w;
+      a30 = a30 + av4.w * bv4r.x; a31 = a31 + av4.w * bv4r.y;
+      a32 = a32 + av4.w * bv4r.z; a33 = a33 + av4.w * bv4r.w;
     }
     workgroupBarrier();
   }
@@ -1858,13 +2112,37 @@ CONV2D_DX = HDR + r"""
 const BM: u32 = 64u;
 const BN: u32 = 64u;
 const BK: u32 = 16u;
+const BM4: u32 = 16u;
+const BN4: u32 = 16u;
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> DY: array<f32>;       // (M, Cout)
 @group(0) @binding(2) var<storage, read> W: array<f32>;        // (K, Cout)
 @group(0) @binding(3) var<storage, read_write> DX: array<f32>; // (N, Hin, Win, Cin)
 
-var<workgroup> As: array<f32, 1024>;
-var<workgroup> Bs: array<f32, 1024>;
+var<workgroup> As: array<vec4<f32>, 256>;
+var<workgroup> Bs: array<vec4<f32>, 256>;
+
+// The dY offset a shifted input position reads, or 0xffffffff when the shift
+// leaves the image or (at stride > 1) does not land on the stride grid. The
+// stride test is a uniform branch: at stride 1 there is no division at all,
+// which is every layer of a pooling network's conv grid.
+fn dyoff(bctr: u32, nh: i32, nw: i32, oc: u32) -> u32 {
+  let cout = p.f;
+  let ohh = p.d & 0xffffu;
+  let oww = p.d >> 16u;
+  let sdi = p.g & 0xffu;
+  if (nh < 0 || nw < 0) { return 0xffffffffu; }
+  if (sdi == 1u) {
+    if (u32(nh) >= ohh || u32(nw) >= oww) { return 0xffffffffu; }
+    return bctr + (u32(nh) * oww + u32(nw)) * cout + oc;
+  }
+  let sd = i32(sdi);
+  if (nh % sd != 0 || nw % sd != 0) { return 0xffffffffu; }
+  let oh = u32(nh) / sdi;
+  let ow = u32(nw) / sdi;
+  if (oh >= ohh || ow >= oww) { return 0xffffffffu; }
+  return bctr + (oh * oww + ow) * cout + oc;
+}
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -1890,66 +2168,89 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
   var a20: f32 = 0.0; var a21: f32 = 0.0; var a22: f32 = 0.0; var a23: f32 = 0.0;
   var a30: f32 = 0.0; var a31: f32 = 0.0; var a32: f32 = 0.0; var a33: f32 = 0.0;
 
+  // A thread owns one tap and four consecutive input positions (four-packed
+  // staging, see the GEMM comment). The position half of the inverse tap map
+  // does not depend on the tap, so it is resolved once, out of the k loop: the
+  // batch's base offset and the two coordinates the shift and the stride test
+  // need. What is left per element is a subtract, a shift test and an add.
+  let ak = lane / 16u;
+  let am4 = lane % 16u;
+  let gm0 = wid.y * BM + am4 * 4u;
+  var bctr0: u32 = 0u; var bctr1: u32 = 0u;
+  var bctr2: u32 = 0u; var bctr3: u32 = 0u;
+  var hp0: i32 = 0; var hp1: i32 = 0; var hp2: i32 = 0; var hp3: i32 = 0;
+  var wp0: i32 = 0; var wp1: i32 = 0; var wp2: i32 = 0; var wp3: i32 = 0;
+  let ok0 = gm0 + 0u < p.a;
+  let ok1 = gm0 + 1u < p.a;
+  let ok2 = gm0 + 2u < p.a;
+  let ok3 = gm0 + 3u < p.a;
+  if (ok0) {
+    let pos = gm0 % plane;
+    hp0 = i32(pos / inW) + pad; wp0 = i32(pos % inW) + pad;
+    bctr0 = (gm0 / plane) * outH * outW * cout;
+  }
+  if (ok1) {
+    let gm = gm0 + 1u; let pos = gm % plane;
+    hp1 = i32(pos / inW) + pad; wp1 = i32(pos % inW) + pad;
+    bctr1 = (gm / plane) * outH * outW * cout;
+  }
+  if (ok2) {
+    let gm = gm0 + 2u; let pos = gm % plane;
+    hp2 = i32(pos / inW) + pad; wp2 = i32(pos % inW) + pad;
+    bctr2 = (gm / plane) * outH * outW * cout;
+  }
+  if (ok3) {
+    let gm = gm0 + 3u; let pos = gm % plane;
+    hp3 = i32(pos / inW) + pad; wp3 = i32(pos % inW) + pad;
+    bctr3 = (gm / plane) * outH * outW * cout;
+  }
   for (var kt: u32 = 0u; kt < nk; kt = kt + 1u) {
     let kbase = kt * BK;
-    // A tile: 64 input positions x 16 reduction taps, gathered from dY.
-    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-      let idx = i * 256u + lane;
-      let ar = idx / BK;
-      let ak = idx % BK;
-      let gm = wid.y * BM + ar;
-      let gk = kbase + ak;
-      var v: f32 = 0.0;
-      if (gm < p.a && gk < p.c) {
-        let b = gm / plane;
-        let pos = gm % plane;
-        let ih = i32(pos / inW);
-        let iw = i32(pos % inW);
-        let t = gk / cout;
-        let oc = gk % cout;
-        let nh = ih + pad - i32(t / kw3);
-        let nw = iw + pad - i32(t % kw3);
-        if (nh >= 0 && nw >= 0 && nh % i32(stride) == 0 && nw % i32(stride) == 0) {
-          let oh = u32(nh) / stride;
-          let ow = u32(nw) / stride;
-          if (oh < outH && ow < outW) {
-            v = DY[((b * outH + oh) * outW + ow) * cout + oc];
-          }
-        }
-      }
-      As[ak * BM + ar] = v;
-    }
-    // B tile: 16 reduction taps x 64 input channels, one per thread. The weight
-    // for j=(t,oc) and channel ic lives at (ic*ksz + t)*Cout + oc, so four
-    // consecutive ic are strided by ksz*Cout and only a scalar load expresses
+    let gk = kbase + ak;
+    let okg = gk < p.c;
+    let tap = gk / cout;
+    let oc = gk % cout;
+    let dh = i32(tap / kw3);
+    let dw = i32(tap % kw3);
+    let o0 = select(0xffffffffu, dyoff(bctr0, hp0 - dh, wp0 - dw, oc), ok0 && okg);
+    let o1 = select(0xffffffffu, dyoff(bctr1, hp1 - dh, wp1 - dw, oc), ok1 && okg);
+    let o2 = select(0xffffffffu, dyoff(bctr2, hp2 - dh, wp2 - dw, oc), ok2 && okg);
+    let o3 = select(0xffffffffu, dyoff(bctr3, hp3 - dh, wp3 - dw, oc), ok3 && okg);
+    var v0: f32 = 0.0; var v1: f32 = 0.0;
+    var v2: f32 = 0.0; var v3: f32 = 0.0;
+    if (o0 != 0xffffffffu) { v0 = DY[o0]; }
+    if (o1 != 0xffffffffu) { v1 = DY[o1]; }
+    if (o2 != 0xffffffffu) { v2 = DY[o2]; }
+    if (o3 != 0xffffffffu) { v3 = DY[o3]; }
+    As[ak * BM4 + am4] = vec4<f32>(v0, v1, v2, v3);
+    // B tile: 16 reduction taps x 64 input channels, one vec4 per thread. The
+    // weight for j=(t,oc) and channel ic lives at (ic*ksz + t)*Cout + oc, so
+    // four consecutive ic are strided by ksz*Cout and only scalar loads express
     // it; W is (K, Cout) = at most a few MB and stays in L2.
-    let brow = lane / 16u;
-    let bnv = lane % 16u;
-    let gk2 = kbase + brow;
-    let ic0 = wid.x * BN + bnv * 4u;
+    let gk2 = kbase + ak;
+    let ic0 = wid.x * BN + am4 * 4u;
+    let t2 = gk2 / cout;
+    let oc2 = gk2 % cout;
+    var bv: array<f32, 4>;
     for (var k: u32 = 0u; k < 4u; k = k + 1u) {
-      var wv: f32 = 0.0;
       let ic = ic0 + k;
-      if (gk2 < p.c && ic < p.b) {
-        let t2 = gk2 / cout;
-        let oc2 = gk2 % cout;
-        wv = W[(ic * ksz + t2) * cout + oc2];
-      }
-      Bs[brow * BN + bnv * 4u + k] = wv;
+      bv[k] = select(0.0, W[(min(ic, p.b - 1u) * ksz + t2) * cout + oc2],
+                     gk2 < p.c && ic < p.b);
     }
+    Bs[ak * BN4 + am4] = vec4<f32>(bv[0], bv[1], bv[2], bv[3]);
     workgroupBarrier();
 
     for (var k: u32 = 0u; k < BK; k = k + 1u) {
-      let r0 = k * BM + ty * 4u;
-      let r1 = k * BN + tx * 4u;
-      let x0 = As[r0];      let x1 = As[r0 + 1u];
-      let x2 = As[r0 + 2u]; let x3 = As[r0 + 3u];
-      let y0 = Bs[r1];      let y1 = Bs[r1 + 1u];
-      let y2 = Bs[r1 + 2u]; let y3 = Bs[r1 + 3u];
-      a00 = a00 + x0 * y0; a01 = a01 + x0 * y1; a02 = a02 + x0 * y2; a03 = a03 + x0 * y3;
-      a10 = a10 + x1 * y0; a11 = a11 + x1 * y1; a12 = a12 + x1 * y2; a13 = a13 + x1 * y3;
-      a20 = a20 + x2 * y0; a21 = a21 + x2 * y1; a22 = a22 + x2 * y2; a23 = a23 + x2 * y3;
-      a30 = a30 + x3 * y0; a31 = a31 + x3 * y1; a32 = a32 + x3 * y2; a33 = a33 + x3 * y3;
+      let av4 = As[k * BM4 + ty];
+      let bv4r = Bs[k * BN4 + tx];
+      a00 = a00 + av4.x * bv4r.x; a01 = a01 + av4.x * bv4r.y;
+      a02 = a02 + av4.x * bv4r.z; a03 = a03 + av4.x * bv4r.w;
+      a10 = a10 + av4.y * bv4r.x; a11 = a11 + av4.y * bv4r.y;
+      a12 = a12 + av4.y * bv4r.z; a13 = a13 + av4.y * bv4r.w;
+      a20 = a20 + av4.z * bv4r.x; a21 = a21 + av4.z * bv4r.y;
+      a22 = a22 + av4.z * bv4r.z; a23 = a23 + av4.z * bv4r.w;
+      a30 = a30 + av4.w * bv4r.x; a31 = a31 + av4.w * bv4r.y;
+      a32 = a32 + av4.w * bv4r.z; a33 = a33 + av4.w * bv4r.w;
     }
     workgroupBarrier();
   }
@@ -2010,13 +2311,15 @@ CONV2D_DW = HDR + r"""
 const BM: u32 = 64u;
 const BN: u32 = 64u;
 const BK: u32 = 16u;
+const BM4: u32 = 16u;
+const BN4: u32 = 16u;
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> X: array<f32>;         // (N, Hin, Win, Cin)
 @group(0) @binding(2) var<storage, read> DY: array<vec4<f32>>;  // (M, Cout)
 @group(0) @binding(3) var<storage, read_write> DW: array<vec4<f32>>; // (split, K, Cout)
 
-var<workgroup> As: array<f32, 1024>;
-var<workgroup> Bs: array<f32, 1024>;
+var<workgroup> As: array<vec4<f32>, 256>;
+var<workgroup> Bs: array<vec4<f32>, 256>;
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>,
@@ -2052,53 +2355,68 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
   for (var kt: u32 = 0u; kt < nk; kt = kt + 1u) {
     let kbase = kt * BK;
     // A tile: 64 weight rows (channel x tap) x 16 positions, im2col gathered
-    // from X -- the forward's loader with the tile roles swapped.
+    // from X -- the forward's loader with the tile roles swapped. A thread owns
+    // one position and four consecutive weight rows, so the position's four
+    // integer div/mod (batch, h, w) are hoisted and the four rows are one
+    // staged word (see the GEMM comment).
+    let ak = lane / 16u;
+    let gm = mbase + kbase + ak;
+    let inb = gm < mend;
+    let b = gm / cnt;
+    let pos = gm % cnt;
+    let oh = pos / outW;
+    let ow = pos % outW;
+    let am4 = lane % 16u;
+    let gr0 = wid.y * BM + am4 * 4u;
+    // The four weight rows are consecutive, so their (channel, tap) and the
+    // tap's own (row, column) advance by carry: two divisions per k-tile per
+    // thread instead of eight, and the element cost falls to two adds.
+    var icj = gr0 / ksz;
+    var tj = gr0 % ksz;
+    var dhj = i32(tj / kw3);
+    var dwj = i32(tj % kw3);
+    let ohs = i32(oh * stride) - pad;
+    let ows = i32(ow * stride) - pad;
+    let bpl = b * inH * inW * inC;
+    var av: array<f32, 4>;
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-      let idx = i * 256u + lane;
-      let ar = idx / BK;
-      let ak = idx % BK;
-      let gk = wid.y * BM + ar;
-      let gm = mbase + kbase + ak;
+      let gk = gr0 + i;
       var v: f32 = 0.0;
-      if (gk < p.a && gm < mend) {
-        let b = gm / cnt;
-        let pos = gm % cnt;
-        let oh = pos / outW;
-        let ow = pos % outW;
-        let ic = gk / ksz;
-        let t = gk % ksz;
-        let ih = i32(oh * stride + t / kw3) - pad;
-        let iw = i32(ow * stride + t % kw3) - pad;
-        if (ih >= 0 && ih < i32(inH) && iw >= 0 && iw < i32(inW)) {
-          v = X[((b * inH + u32(ih)) * inW + u32(iw)) * inC + ic];
+      if (gk < p.a && inb) {
+        let ih = ohs + dhj;
+        let iw = ows + dwj;
+        if (u32(ih) < inH && u32(iw) < inW) {
+          v = X[bpl + (u32(ih) * inW + u32(iw)) * inC + icj];
         }
       }
-      As[ak * BM + ar] = v;
+      av[i] = v;
+      dwj = dwj + 1;
+      if (dwj == i32(kw3)) {
+        dwj = 0;
+        dhj = dhj + 1;
+        if (dhj == i32(kh3)) { dhj = 0; icj = icj + 1u; }
+      }
     }
+    As[ak * BM4 + am4] = vec4<f32>(av[0], av[1], av[2], av[3]);
     // B tile: 16 positions x 64 output channels, a vec4 along the channels.
-    let brow = lane / 16u;
-    let bnv = lane % 16u;
-    let gm2 = mbase + kbase + brow;
-    let gn4 = wid.x * (BN / 4u) + bnv;
+    let gm2 = mbase + kbase + ak;
+    let gn4 = wid.x * BN4 + am4;
     var bv4 = vec4<f32>(0.0);
     if (gm2 < mend && gn4 < nv) { bv4 = DY[gm2 * nv + gn4]; }
-    Bs[brow * BN + bnv * 4u + 0u] = bv4.x;
-    Bs[brow * BN + bnv * 4u + 1u] = bv4.y;
-    Bs[brow * BN + bnv * 4u + 2u] = bv4.z;
-    Bs[brow * BN + bnv * 4u + 3u] = bv4.w;
+    Bs[ak * BN4 + am4] = bv4;
     workgroupBarrier();
 
     for (var k: u32 = 0u; k < BK; k = k + 1u) {
-      let r0 = k * BM + ty * 4u;
-      let r1 = k * BN + tx * 4u;
-      let x0 = As[r0];      let x1 = As[r0 + 1u];
-      let x2 = As[r0 + 2u]; let x3 = As[r0 + 3u];
-      let y0 = Bs[r1];      let y1 = Bs[r1 + 1u];
-      let y2 = Bs[r1 + 2u]; let y3 = Bs[r1 + 3u];
-      a00 = a00 + x0 * y0; a01 = a01 + x0 * y1; a02 = a02 + x0 * y2; a03 = a03 + x0 * y3;
-      a10 = a10 + x1 * y0; a11 = a11 + x1 * y1; a12 = a12 + x1 * y2; a13 = a13 + x1 * y3;
-      a20 = a20 + x2 * y0; a21 = a21 + x2 * y1; a22 = a22 + x2 * y2; a23 = a23 + x2 * y3;
-      a30 = a30 + x3 * y0; a31 = a31 + x3 * y1; a32 = a32 + x3 * y2; a33 = a33 + x3 * y3;
+      let av4 = As[k * BM4 + ty];
+      let bv4r = Bs[k * BN4 + tx];
+      a00 = a00 + av4.x * bv4r.x; a01 = a01 + av4.x * bv4r.y;
+      a02 = a02 + av4.x * bv4r.z; a03 = a03 + av4.x * bv4r.w;
+      a10 = a10 + av4.y * bv4r.x; a11 = a11 + av4.y * bv4r.y;
+      a12 = a12 + av4.y * bv4r.z; a13 = a13 + av4.y * bv4r.w;
+      a20 = a20 + av4.z * bv4r.x; a21 = a21 + av4.z * bv4r.y;
+      a22 = a22 + av4.z * bv4r.z; a23 = a23 + av4.z * bv4r.w;
+      a30 = a30 + av4.w * bv4r.x; a31 = a31 + av4.w * bv4r.y;
+      a32 = a32 + av4.w * bv4r.z; a33 = a33 + av4.w * bv4r.w;
     }
     workgroupBarrier();
   }
@@ -2204,7 +2522,7 @@ fn main() {
 
 SHADERS = {
     "srow": SROW, "wadd": WADD, "jstat": JSTAT,
-    "gemm": GEMM, "gemm_nn": GEMM_NN, "elu": ELU, "elug": ELUG,
+    "gemm": GEMM, "gemm_nn": GEMM_NN, "dw_gemm": DW_GEMM, "dw_reduce": DW_REDUCE, "elu": ELU, "elug": ELUG,
     "conv2d": CONV2D, "conv_direct": CONV_DIRECT, "maxpool": MAXPOOL,
     "conv2d_dx": CONV2D_DX, "conv2d_dw": CONV2D_DW,
     "maxpool_back": MAXPOOL_BACK, "sumstack": SUMSTACK,
@@ -2216,7 +2534,7 @@ SHADERS = {
     "dxs": DXS, "dden": DDEN, "dukv": DUKV, "rank1": RANK1, "mse": MSE,
     "sq": SQ, "final": FINAL, "adam": ADAM, "sgd": SGD,
     "smaxb": SMAXB, "celoss": CELOSS, "smaxbb": SMAXBB,
-    "bias": BIAS, "colsum": COLSUM, "mul": MUL, "sumv": SUMV, "vadd": VADD, "tri": TRI, "rsum": RSUM, "splus": SPLUS, "cosg": COSG, "split": SPLIT, "head": HEAD,
+    "bias": BIAS, "colsum": COLSUM, "colsum_v": COLSUM_V, "mul": MUL, "sumv": SUMV, "vadd": VADD, "tri": TRI, "rsum": RSUM, "splus": SPLUS, "cosg": COSG, "split": SPLIT, "head": HEAD,
 }
 
 # Kernels that sweep their buffer with the stride in p.c. Derived from
@@ -2229,6 +2547,9 @@ STRIDED = {k for k, src in SHADERS.items() if "+ p.c" in src}
 # those too -- an unlisted one hangs the queue instead of failing.
 STRIDE_AT = {"sd_tr": 3, "sd_upb": 3, "sd_downb": 3,
              "sd_convdX": 4, "sd_slice": 4, "sd_gelub": 1,
+             # dw_reduce's p.c is the accumulate flag and its stride is the
+             # fourth slot; a zero there sweeps forever on its own
+             "dw_reduce": 3,
              # tri's stride counts workgroups (one group per triplet) and has
              # to live in p.e: a-d carry T, the latent width and the two floats
              "tri": 4}
@@ -2273,6 +2594,7 @@ class Device:
                      "entry_point": "main"})
             for k, v in SHADERS.items()}
         self._slot = {}
+        self._used = {}
         self.names = {}
 
     # ---- raw passthrough ----------------------------------------------
@@ -2373,25 +2695,22 @@ class Device:
     def dispatch(self, cp, name, bufs, uni, groups, scope=None):
         # Keyed by the buffer objects, not their names: re-registering a name
         # with a new buffer must not keep binding the old one.
-        key = (name, tuple(id(self.get(b, scope)) for b in bufs),
-               id(scope) if scope is not None else 0)
-        slot = self._slot.get(key)
-        if slot is None:
-            uniform = self.uniform(uni)
-            entries = [{"binding": 0, "resource": {"buffer": uniform}}]
-            entries += [{"binding": i + 1,
-                         "resource": {"buffer": self.get(b, scope)}}
-                        for i, b in enumerate(bufs)]
-            bg = self.dev.create_bind_group(
-                layout=self.pipe[name].get_bind_group_layout(0), entries=entries)
-            slot = (uniform, bg, None)
-            self._slot[key] = slot
-        uniform, bg, last = slot
+        #
+        # Deliberately *not* keyed by the scope: the buffers the scope resolved
+        # already tell the two modules apart (a scope that shadows `w1` shadows
+        # it with a different object), and an `id(scope)` in the key is a
+        # dangling pointer waiting to happen. A caller that builds a throwaway
+        # scope per call -- every tools/ probe does -- frees that dict, and
+        # CPython hands its address to the next dict; the id then matches a
+        # cached entry whose bind group still points at the *previous* call's
+        # buffers, and the dispatch quietly writes a buffer nobody reads. That
+        # read as 16 of 24 calls returning zeros in a loop over one shape.
+        key = (name, tuple(id(self.get(b, scope)) for b in bufs))
         a = np.zeros(8, np.uint32)
         v = np.asarray(uni, np.uint32)
-        slot = STRIDE_AT.get(name, 2)
+        grd = STRIDE_AT.get(name, 2)
         if (name in STRIDED or name in STRIDE_AT) and (
-                v.size <= slot or not int(v[slot])):
+                v.size <= grd or not int(v[grd])):
             # a zero grid stride is not a validation error: `i = i + 0` never
             # reaches the bound, the queue stops, and the run reads as slow.
             # It hung a VGG stack here once and STACAME's elu twice.
@@ -2408,13 +2727,60 @@ class Device:
                 f"{name} dispatched with {n_grp} workgroups (cap 65535); "
                 f"use dev.grid(ln) and the stride in the uniform")
         a[:v.size] = v
-        if last is None or not np.array_equal(last, a):
-            self.dev.queue.write_buffer(uniform, 0, a.tobytes())
-            self._slot[key] = (uniform, bg, a)
+        bg = self._bind(key, name, bufs, uni, a, scope)
         cp.set_pipeline(self.pipe[name])
         cp.set_bind_group(0, bg)
         cp.dispatch_workgroups(*groups) if isinstance(groups, tuple) else \
             cp.dispatch_workgroups(groups)
+
+    def _bind(self, key, name, bufs, uni, a, scope):
+        """A uniform buffer and bind group holding exactly ``a``, for this pass.
+
+        One *is* not enough. ``queue.write_buffer`` is a queue operation, so
+        every uniform written while an encoder is open lands before that
+        encoder runs: two dispatches that share a bind group but need
+        different values would both see the last write. That is not a corner
+        case -- STAMapper's two applications write ``gh_gamC`` with acc=0 then
+        acc=1 through the same buffers, and the older version of this method
+        silently accumulated that gradient across every training step, while
+        a single call still looked correct (0 + s1 + s0 is right; the next
+        step's is not). So a key holds a *pool* of slots per pass: reuse the
+        one whose values already match, take the next otherwise. A pass that
+        dispatches a key once -- nearly every call -- uses one slot and does
+        what this method always did.
+
+        Slots are never evicted. A model's buffer set is fixed, so the pool
+        reaches its size on the first pass and stays there; a script that
+        builds a scope per call (the probes under tools/) trades a little
+        memory for ids that cannot be handed back out.
+        """
+        pool = self._slot.get(key)
+        if pool is None:
+            pool = self._slot[key] = []
+        for i, entry in enumerate(pool):
+            if np.array_equal(entry[2], a):
+                return entry[1]
+        j = self._used.get(key, 0)
+        if j < len(pool):
+            uniform, bg, _, keep = pool[j]
+            self.dev.queue.write_buffer(uniform, 0, a.tobytes())
+            pool[j] = (uniform, bg, a, keep)
+        else:
+            # `keep` pins the Python wrappers the key is made of. A bind group
+            # holds the underlying buffer, not the wrapper, so without this the
+            # wrapper of a scope that has gone out of style is freed and the
+            # next one can be allocated at the same address -- which is the
+            # same key, and a bind group for a buffer nobody fills any more.
+            keep = tuple(self.get(b, scope) for b in bufs)
+            uniform = self.uniform(uni)
+            entries = [{"binding": 0, "resource": {"buffer": uniform}}]
+            entries += [{"binding": i + 1, "resource": {"buffer": b}}
+                        for i, b in enumerate(keep)]
+            bg = self.dev.create_bind_group(
+                layout=self.pipe[name].get_bind_group_layout(0), entries=entries)
+            pool.append((uniform, bg, a, keep))
+        self._used[key] = j + 1
+        return pool[j][1]
 
     def gemm(self, cp, a, b, c, M, N, K, A, B, acc=0, scope=None):
         """C[M,N] = A@B. A and B are (row-stride, col-stride) for the operand as
@@ -2422,8 +2788,8 @@ class Device:
 
         A row-major operand with K % 4 == 0 and N % 4 == 0 takes ``gemm_nn``,
         which loads the same tiles four floats at a time (1.5x on wide N). Every
-        other layout -- TN above all, which is every ``dW = X^T @ dH`` -- stays
-        on the generic kernel.
+        other layout stays on the generic kernel -- TN above all, which is every
+        ``dW = X^T @ dH``, and which has its own kernel: :meth:`dw_gemm`.
         """
         if (A == (K, 1) and B == (N, 1) and K % 4 == 0 and N % 4 == 0
                 and self.get(a, scope).size % 16 == 0
@@ -2436,6 +2802,79 @@ class Device:
         self.dispatch(cp, "gemm", [a, b, c],
                       U(M, N, K, acc, A[0], A[1], B[0], B[1]),
                       ((N + 63) // 64, (M + 63) // 64), scope=scope)
+
+    # The chunk length ``dw_gemm`` splits the contraction into. Measured, at
+    # M=N=512 / K=32,340 against the generic kernel in the same rounds: chunk
+    # 4042 (S=8) 5.5x, 2032 (S=16) 6.2x, 1024 (S=32) 6.7x, 512 (S=64) 6.6x.
+    # Past ~1000 contraction rows another chunk buys nothing and costs a slab.
+    DW_SPAN = 768
+
+    def dw_gemm(self, cp, a, b, c, M, N, K, acc=0, split=None, scope=None):
+        """C[M,N] += A^T @ B, the ``dW = X^T @ dH`` orientation, split over K.
+
+        The operands are the ones ``gemm`` is given for a transposed-A product:
+        ``a`` is (K, M) row-major, ``b`` is (K, N) row-major, so a tile of
+        either is a row block of the source and can be loaded four floats at a
+        time. That vec4 load is why ``M`` and ``N`` have to be multiples of 4,
+        and why a shape that is not falls back to the generic kernel rather
+        than being refused: the toy shapes the checks run at (n_feat=18) are
+        legitimate calls and only this kernel's loads care.
+
+        ``split`` defaults to :meth:`dw_split`. One chunk is the generic
+        kernel's arithmetic exactly -- same tile, same accumulator order, so
+        the same bits -- which is why small K needs no special case: the
+        heuristic returns 1 and the call is free. More chunks only change the
+        order the products are added in, and land nearer float64 than one long
+        sum does.
+        """
+        # The operand layouts are not optional: the vec4 load's row stride is
+        # M/4 by construction, so a buffer that does not hold (K, M) row-major
+        # would be read as a different matrix and compute quietly.
+        if (self.get(a, scope).size < 4 * K * M
+                or self.get(b, scope).size < 4 * K * N):
+            raise ValueError(
+                f"dw_gemm reads its operands as (K, M) = ({K}, {M}) and "
+                f"(K, N) = ({K}, {N}) row-major; a is "
+                f"{self.get(a, scope).size // 4} floats, b is "
+                f"{self.get(b, scope).size // 4}")
+        if M % 4 or N % 4:
+            self.gemm(cp, a, b, c, M, N, K, A=(1, M), B=(N, 1), acc=acc,
+                      scope=scope)
+            return
+        S = self.dw_split(M, N, K) if split is None else int(split)
+        if S <= 1:
+            self.dispatch(cp, "dw_gemm", [a, b, c],
+                          U(M, N, K, 0, self.dw_span(K, 1), acc),
+                          ((N + 63) // 64, (M + 63) // 64, 1), scope=scope)
+            return
+        part = self.scratch(S * M * N)
+        self.dispatch(cp, "dw_gemm", [a, b, part],
+                      U(M, N, K, 0, self.dw_span(K, S), 0),
+                      ((N + 63) // 64, (M + 63) // 64, S), scope=scope)
+        groups, stride = self.grid(M * N)
+        self.dispatch(cp, "dw_reduce", [part, c], U(M * N, S, acc, stride),
+                      groups, scope=scope)
+
+    def dw_split(self, M, N, K):
+        """How many chunks to cut the contraction into.
+
+        Two bounds. A chunk has to be a whole number of 16-row blocks, so no
+        point splitting past ``K / 16``; and past :attr:`DW_SPAN` rows per
+        chunk the extra parallelism is worth nothing (measured). The output
+        tile count is deliberately *not* in here: the split exists because a
+        dW output is a handful of tiles, and the point of it is that the same
+        rule covers a 24-tile and a 64-tile output.
+        """
+        return max(1, min((K + 15) // 16, (K + self.DW_SPAN - 1) // self.DW_SPAN))
+
+    def dw_span(self, K, S):
+        """Chunk length for K rows cut S ways, rounded up to whole 16-blocks.
+
+        Rounded up, so ``S * span >= K``: a short last chunk, never a dropped
+        row. Rounding down would be a wrong answer rather than a slow one.
+        """
+        per = (K + S - 1) // S
+        return ((per + 15) // 16) * 16
 
     def conv(self, cp, x, w, y, shape, stride=1, pad=0, scope=None):
         """Y = conv2d(X, W), channels last end to end.
@@ -2567,6 +3006,34 @@ class Device:
             self.dispatch(cp, "sumstack", [part, dw], U(k * cout, split, gstride),
                           groups, scope=scope)
 
+    def colsum(self, cp, src, dst, rows, cols, scope=None):
+        """``dst[c] = sum_r src[r, c]`` over a (rows, cols) matrix, in place of dst.
+
+        Uses COLSUM_V, which reads along the row and so is bandwidth bound
+        rather than latency bound (COLSUM's comment), whenever cols is a
+        multiple of 4; otherwise falls back to COLSUM. The rows are cut into
+        blocks so a wide-enough grid exists at any Cout, and the block partials
+        are added by SUMSTACK when there is more than one.
+
+        The summation order is not COLSUM's. Both are float32 reductions of the
+        same elements, and the check compares against float64.
+        """
+        rows, cols = int(rows), int(cols)
+        if cols % 4 or rows < 16:
+            self.dispatch(cp, "colsum", [src, dst], U(rows, cols), cols,
+                          scope=scope)
+            return
+        block = 1024
+        nb = -(-rows // block)
+        nv = cols // 4
+        part = dst if nb == 1 else self.scratch(nb * cols)
+        self.dispatch(cp, "colsum_v", [src, part], U(rows, cols, block, nv),
+                      (-(-nv // 16), nb), scope=scope)
+        if nb > 1:
+            groups, gstride = self.grid(cols)
+            self.dispatch(cp, "sumstack", [part, dst],
+                          U(cols, nb, gstride), groups, scope=scope)
+
     def scratch(self, n):
         """A device buffer keyed by size and reused; returns its registered name.
 
@@ -2582,10 +3049,13 @@ class Device:
         return name
 
     def pass_(self, enc):
+        # A new pass starts the uniform pools over; see ``_bind``.
+        self._used = {}
         return enc.begin_compute_pass()
 
     def submit(self, enc):
         self.dev.queue.submit([enc.finish()])
+        self._used = {}
 
     def sync(self, name=None):
         b = self.get(name) if name else None
