@@ -409,6 +409,117 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 """
 
+# The vec4 forms of the two above. Same three passes, same add order per
+# column, so bitwise the same numbers -- one thread still owns a whole row, but
+# it moves 16 bytes per load and stores 16 bytes per store instead of 4, and the
+# row walk stops being 512 dependent scalar loads. These rows are the layer's
+# widest channel count and the forward writes three of them.
+SM_LN_V = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a=rows b=cols/4 c=ff(eps) d=stride
+@group(0) @binding(1) var<storage, read> V: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> GAM: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> BET: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> BS: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> XH: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> Z: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read_write> Y: array<vec4<f32>>;
+@group(0) @binding(8) var<storage, read_write> RSTD: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.a) { break; }
+    let base = i * p.b;
+    let n = f32(p.b * 4u);
+    var sum: f32 = 0.0;
+    var j: u32 = 0u;
+    loop {
+      if (j >= p.b) { break; }
+      let v = V[base + j];
+      sum = sum + v.x;
+      sum = sum + v.y;
+      sum = sum + v.z;
+      sum = sum + v.w;
+      j = j + 1u;
+    }
+    let mean = sum / n;
+    var vv: f32 = 0.0;
+    j = 0u;
+    loop {
+      if (j >= p.b) { break; }
+      let v = V[base + j];
+      let d = v - vec4<f32>(mean);
+      vv = vv + d.x * d.x;
+      vv = vv + d.y * d.y;
+      vv = vv + d.z * d.z;
+      vv = vv + d.w * d.w;
+      j = j + 1u;
+    }
+    vv = vv / n;
+    let rstd = 1.0 / sqrt(vv + ff(p.c));
+    j = 0u;
+    loop {
+      if (j >= p.b) { break; }
+      let xh = (V[base + j] - vec4<f32>(mean)) * vec4<f32>(rstd);
+      let z = xh * GAM[j] + BET[j];
+      XH[base + j] = xh;
+      Z[base + j] = z;
+      Y[base + j] = z + BS[j];
+      j = j + 1u;
+    }
+    RSTD[i] = rstd;
+    i = i + p.d;
+  }
+}
+"""
+
+SM_LNB_V = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a=rows b=cols/4 c=stride
+@group(0) @binding(1) var<storage, read> DY: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> XH: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> RSTD: array<f32>;
+@group(0) @binding(4) var<storage, read> GAM: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> DX: array<vec4<f32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.a) { break; }
+    let base = i * p.b;
+    let n = f32(p.b * 4u);
+    var s1: f32 = 0.0;
+    var s2: f32 = 0.0;
+    var j: u32 = 0u;
+    loop {
+      if (j >= p.b) { break; }
+      let d = DY[base + j] * GAM[j];
+      let xh = XH[base + j];
+      s1 = s1 + d.x;
+      s2 = s2 + d.x * xh.x;
+      s1 = s1 + d.y;
+      s2 = s2 + d.y * xh.y;
+      s1 = s1 + d.z;
+      s2 = s2 + d.z * xh.z;
+      s1 = s1 + d.w;
+      s2 = s2 + d.w * xh.w;
+      j = j + 1u;
+    }
+    s1 = s1 / n;
+    s2 = s2 / n;
+    let rstd = vec4<f32>(RSTD[i]);
+    j = 0u;
+    loop {
+      if (j >= p.b) { break; }
+      let d = DY[base + j] * GAM[j];
+      DX[base + j] = rstd * (d - vec4<f32>(s1)
+                             - XH[base + j] * vec4<f32>(s2));
+      j = j + 1u;
+    }
+    i = i + p.c;
+  }
+}
+"""
+
 # LabelSmoothingCrossEntropy, mean reduction, weighted NLL.  One thread per row;
 # ROWL[row] = term1 + term2 and DLOGIT is the gradient row.
 SM_LSCE = HDR + r"""
@@ -559,69 +670,6 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 """
 
-# dF[g, h*C+c] = (1/heads) * sum_{e out of g} att[idx_e,h] * dO[dst_e,c]
-SM_DXF = HDR + r"""
-@group(0) @binding(0) var<uniform> p: P;      // a=nodes b=heads c=C d=ff(1/heads) e=stride
-@group(0) @binding(1) var<storage, read> AT: array<f32>;
-@group(0) @binding(2) var<storage, read> DO: array<f32>;
-@group(0) @binding(3) var<storage, read> IDX: array<u32>;
-@group(0) @binding(4) var<storage, read> DSTG: array<u32>;
-@group(0) @binding(5) var<storage, read> R0: array<u32>;
-@group(0) @binding(6) var<storage, read> R1: array<u32>;
-@group(0) @binding(7) var<storage, read_write> DF: array<f32>;
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) g: vec3<u32>) {
-  var i: u32 = g.x;
-  let hc = p.b * p.c;
-  loop {
-    if (i >= p.a * hc) { break; }
-    let n = i / hc;
-    let r = i % hc;
-    let h = r / p.c;
-    let c = r % p.c;
-    var acc: f32 = 0.0;
-    var e: u32 = R0[n];
-    loop {
-      if (e >= R1[n]) { break; }
-      acc = acc + AT[IDX[e] * p.b + h] * DO[DSTG[e] * p.c + c];
-      e = e + 1u;
-    }
-    DF[i] = ff(p.d) * acc;
-    i = i + p.e;
-  }
-}
-"""
-
-# DE[node,h] = sum over the node's edges of DU[e,h] (both node orders)
-SM_DE = HDR + r"""
-@group(0) @binding(0) var<uniform> p: P;      // a=nodes b=heads c=stride d=indirect
-@group(0) @binding(1) var<storage, read> DU: array<f32>;
-@group(0) @binding(2) var<storage, read> IDX: array<u32>;
-@group(0) @binding(3) var<storage, read> R0: array<u32>;
-@group(0) @binding(4) var<storage, read> R1: array<u32>;
-@group(0) @binding(5) var<storage, read_write> DE: array<f32>;
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) g: vec3<u32>) {
-  var i: u32 = g.x;
-  loop {
-    if (i >= p.a * p.b) { break; }
-    let n = i / p.b;
-    let h = i % p.b;
-    var acc: f32 = 0.0;
-    var e: u32 = R0[n];
-    loop {
-      if (e >= R1[n]) { break; }
-      var v = DU[e * p.b + h];
-      if (p.d == 1u) { v = DU[IDX[e] * p.b + h]; }
-      acc = acc + v;
-      e = e + 1u;
-    }
-    DE[i] = acc;
-    i = i + p.c;
-  }
-}
-"""
-
 # dF[node, h*C+c] += DE[node,h] * A[h*C+c];  p.e=1 makes it an assignment
 SM_DOTB = HDR + r"""
 @group(0) @binding(0) var<uniform> p: P;      // a=nodes b=heads c=C d=stride e=overwrite
@@ -646,30 +694,107 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 """
 
-# dA[h*C+c] = sum_node DE[node,h] * F[node, h*C+c]
-SM_DAB = HDR + r"""
-@group(0) @binding(0) var<uniform> p: P;      // a=heads b=C c=nodes d=stride
+# ---- the three long reductions of the head's backward ---------------------
+# dA, DE and dF each reduce over an axis that is 32,340 nodes or up to 12,440
+# edges wide. One thread per output leaves that as a serial FADD chain with only
+# a few thousand threads in flight: dA ran at 0.8 GFLOP/s and the three
+# together were 26 ms of a 63 ms step. Each kernel therefore cuts its reduction
+# axis into slices, one thread per (slice, output), and SUMSTACK sums the
+# partials. At S=1 the partial *is* the destination, so that path is a plain
+# serial sum with no stacking pass.
+
+# dA[h*C+c] with the node axis split:
+#   PART[s*HC + o] = sum_{n in [c*s/S, c*(s+1)/S)} DE[n*heads + h] * F[n*HC + o]
+# A workgroup's 64 lanes take 64 consecutive outputs, so one node's F reads are
+# a single contiguous run.
+SM_DABS = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a=heads b=C c=nodes d=splits
 @group(0) @binding(1) var<storage, read> DE: array<f32>;
 @group(0) @binding(2) var<storage, read> F: array<f32>;
 @group(0) @binding(3) var<storage, read_write> DA: array<f32>;
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {
-  var i: u32 = g.x;
   let hc = p.a * p.b;
-  loop {
-    if (i >= hc) { break; }
-    let h = i / p.b;
-    let c = i % p.b;
-    var acc: f32 = 0.0;
-    var n: u32 = 0u;
-    loop {
-      if (n >= p.c) { break; }
-      acc = acc + DE[n * p.a + h] * F[n * hc + h * p.b + c];
-      n = n + 1u;
-    }
-    DA[i] = acc;
-    i = i + p.d;
+  let wg = g.x / 64u;
+  let s = wg % p.d;
+  let o = (wg / p.d) * 64u + (g.x % 64u);
+  if (o >= hc) { return; }
+  let h = o / p.b;
+  let n0 = (p.c * s) / p.d;
+  let n1 = (p.c * (s + 1u)) / p.d;
+  var acc: f32 = 0.0;
+  for (var n: u32 = n0; n < n1; n = n + 1u) {
+    acc = acc + DE[n * p.a + h] * F[n * hc + o];
   }
+  DA[s * hc + o] = acc;
+}
+"""
+
+# DE[node,h], edge axis split:
+#   PART[s*node*heads + i] = sum over the s-th slice of the node's edge range.
+SM_DES = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a=nodes b=heads c=splits d=indirect
+@group(0) @binding(1) var<storage, read> DU: array<f32>;
+@group(0) @binding(2) var<storage, read> IDX: array<u32>;
+@group(0) @binding(3) var<storage, read> R0: array<u32>;
+@group(0) @binding(4) var<storage, read> R1: array<u32>;
+@group(0) @binding(5) var<storage, read_write> DE: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let nout = p.a * p.b;
+  let wg = g.x / 64u;
+  let s = wg % p.c;
+  let o = (wg / p.c) * 64u + (g.x % 64u);
+  if (o >= nout) { return; }
+  let n = o / p.b;
+  let h = o % p.b;
+  let e0 = R0[n];
+  let len = R1[n] - e0;
+  let j0 = (len * s) / p.c;
+  let j1 = (len * (s + 1u)) / p.c;
+  var acc: f32 = 0.0;
+  for (var j: u32 = j0; j < j1; j = j + 1u) {
+    let e = e0 + j;
+    var v = DU[e * p.b + h];
+    if (p.d == 1u) { v = DU[IDX[e] * p.b + h]; }
+    acc = acc + v;
+  }
+  DE[s * nout + o] = acc;
+}
+"""
+
+# dF[node, h*C+c], edge axis split; the head-mean scale rides in p.e.
+SM_DXFS = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a=nodes b=heads c=C d=splits e=ff(1/heads)
+@group(0) @binding(1) var<storage, read> AT: array<f32>;
+@group(0) @binding(2) var<storage, read> DO: array<f32>;
+@group(0) @binding(3) var<storage, read> IDX: array<u32>;
+@group(0) @binding(4) var<storage, read> DSTG: array<u32>;
+@group(0) @binding(5) var<storage, read> R0: array<u32>;
+@group(0) @binding(6) var<storage, read> R1: array<u32>;
+@group(0) @binding(7) var<storage, read_write> DF: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let hc = p.b * p.c;
+  let nout = p.a * hc;
+  let wg = g.x / 64u;
+  let s = wg % p.d;
+  let o = (wg / p.d) * 64u + (g.x % 64u);
+  if (o >= nout) { return; }
+  let n = o / hc;
+  let r = o % hc;
+  let h = r / p.c;
+  let c = r % p.c;
+  let e0 = R0[n];
+  let len = R1[n] - e0;
+  let j0 = (len * s) / p.d;
+  let j1 = (len * (s + 1u)) / p.d;
+  var acc: f32 = 0.0;
+  for (var j: u32 = j0; j < j1; j = j + 1u) {
+    let e = e0 + j;
+    acc = acc + AT[IDX[e] * p.b + h] * DO[DSTG[e] * p.c + c];
+  }
+  DF[s * nout + o] = ff(p.e) * acc;
 }
 """
 
@@ -699,6 +824,57 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     loop {
       if (e >= R1[n]) { break; }
       acc = acc + X[IDX[e] * p.b + c];
+      e = e + 1u;
+    }
+    if (p.d == 1u) { acc = acc + OUT[i]; }
+    OUT[i] = acc;
+    i = i + p.c;
+  }
+}
+"""
+
+# The vec4 form of SM_RSUM: one thread sums four consecutive columns, so a load
+# covers 16 bytes and the four accumulators are independent. Each column is
+# still summed in edge order, so this is bitwise the scalar kernel's sum; what
+# it buys is 4x fewer load instructions and 4x more bytes in flight per thread,
+# which is what the wide-row relations run short of (152 destinations x 512
+# columns over 1.9M edges is 3.9 GB of gather that should be L2-resident).
+#
+# p = nodes, width/4, stride, acc. The caller uses it only when width % 4 == 0.
+SM_RSUM_V = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a=nodes b=vec4 width c=stride d=acc
+@group(0) @binding(1) var<storage, read> IDX: array<u32>;
+@group(0) @binding(2) var<storage, read> R0: array<u32>;
+@group(0) @binding(3) var<storage, read> R1: array<u32>;
+@group(0) @binding(4) var<storage, read> X: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> OUT: array<vec4<f32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  let nv = p.b;
+  loop {
+    if (i >= p.a * nv) { break; }
+    let n = i / nv;
+    let q = i % nv;
+    let e1: u32 = R1[n];
+    var acc = vec4<f32>(0.0);
+    var e: u32 = R0[n];
+    // four loads per turn: the adds stay in edge order, the loads do not wait
+    loop {
+      if (e + 4u > e1) { break; }
+      let a0 = X[IDX[e] * nv + q];
+      let a1 = X[IDX[e + 1u] * nv + q];
+      let a2 = X[IDX[e + 2u] * nv + q];
+      let a3 = X[IDX[e + 3u] * nv + q];
+      acc = acc + a0;
+      acc = acc + a1;
+      acc = acc + a2;
+      acc = acc + a3;
+      e = e + 4u;
+    }
+    loop {
+      if (e >= e1) { break; }
+      acc = acc + X[IDX[e] * nv + q];
       e = e + 1u;
     }
     if (p.d == 1u) { acc = acc + OUT[i]; }
@@ -804,23 +980,90 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 SHADERS = {
     "sm_dot": SM_DOT, "sm_score": SM_SCORE, "sm_mx": SM_MX, "sm_ex": SM_EX,
     "sm_den": SM_DEN, "sm_att": SM_ATT, "sm_msg": SM_MSG, "sm_ln": SM_LN,
-    "sm_lnb": SM_LNB, "sm_lsce": SM_LSCE, "sm_datt": SM_DATT,
-    "sm_sumd": SM_SUMD, "sm_du": SM_DU, "sm_dxf": SM_DXF, "sm_de": SM_DE,
-    "sm_dotb": SM_DOTB, "sm_dab": SM_DAB,
-    "sm_rsum": SM_RSUM, "sm_axpyr": SM_AXPYR, "sm_csum": SM_CSUM,
+    "sm_lnb": SM_LNB, "sm_ln_v": SM_LN_V, "sm_lnb_v": SM_LNB_V,
+    "sm_lsce": SM_LSCE, "sm_datt": SM_DATT,
+    "sm_sumd": SM_SUMD, "sm_du": SM_DU, "sm_dotb": SM_DOTB,
+    "sm_rsum": SM_RSUM, "sm_rsum_v": SM_RSUM_V,
+    "sm_axpyr": SM_AXPYR, "sm_csum": SM_CSUM,
     "sm_lky": SM_LKY, "sm_lkyb": SM_LKYB,
+    "sm_dabs": SM_DABS, "sm_des": SM_DES, "sm_dxfs": SM_DXFS,
 }
 
 # The uniform slot each of this module's strided kernels keeps its grid stride
-# in.  A zero stride is not a validation error in WebGPU: the loop never
-# advances and the queue stops with no kernel error.
+# in -- or, for the three split kernels, its split count.  A zero stride is not
+# a validation error in WebGPU: the loop never advances and the queue stops with
+# no kernel error; a zero split count fails the index arithmetic outright.
 STRIDE_SLOT = {"sm_dot": 3, "sm_score": 2, "sm_mx": 2, "sm_ex": 2,
                "sm_den": 2, "sm_att": 2, "sm_msg": 4, "sm_ln": 3, "sm_lnb": 2,
+               "sm_ln_v": 3, "sm_lnb_v": 2,
                "sm_lsce": 4, "sm_datt": 4, "sm_sumd": 2, "sm_du": 2,
-               "sm_dxf": 4, "sm_de": 2, "sm_dotb": 3, "sm_dab": 3,
-               "sm_rsum": 2, "sm_axpyr": 2, "sm_lky": 2, "sm_lkyb": 2,
+               "sm_dotb": 3, "sm_dabs": 3, "sm_des": 2, "sm_dxfs": 3,
+               "sm_rsum": 2, "sm_rsum_v": 2,
+               "sm_axpyr": 2, "sm_lky": 2, "sm_lkyb": 2,
                # the core kernel this module drives with a stride of its own
                "mul": 1}
+
+
+def _split_part(dev, dst, nout, splits):
+    """Where a split reduction's partials go: the destination itself at S=1.
+
+    Aliasing ``dst`` at S=1 is what keeps the split kernel's arithmetic the
+    serial kernel's -- one partial written straight out, no stacking pass.
+    """
+    return dst if splits == 1 else dev.scratch(splits * nout)
+
+
+def _split_reduce(dev, cp, part, dst, nout, splits, scope):
+    """``dst[i] = sum_s part[s*nout + i]``, the core SUMSTACK."""
+    if splits == 1:
+        return
+    groups, stride = dev.grid(nout)
+    dev.dispatch(cp, "sumstack", [part, dst], U(nout, splits, stride), groups,
+                 scope=scope)
+
+
+def _ln(dev, cp, bufs, rows, cols, eps, scope):
+    """Affine LayerNorm, ``bufs`` = [V, GAM, BET, BS, XH, Z, Y, RSTD].
+
+    vec4 rows when the channel count allows it -- bitwise the same sums, four
+    times fewer loads and stores. The scalar kernel keeps an odd width (the
+    head's C can be anything).
+    """
+    groups, stride = dev.grid(rows)
+    if cols % 4:
+        dev.dispatch(cp, "sm_ln", bufs, U(rows, cols, fbits(eps), stride),
+                     groups, scope=scope)
+        return
+    dev.dispatch(cp, "sm_ln_v", bufs, U(rows, cols // 4, fbits(eps), stride),
+                 groups, scope=scope)
+
+
+def _lnb(dev, cp, bufs, rows, cols, scope):
+    """LayerNorm's dx, ``bufs`` = [DY, XH, RSTD, GAM, DX]."""
+    groups, stride = dev.grid(rows)
+    if cols % 4:
+        dev.dispatch(cp, "sm_lnb", bufs, U(rows, cols, stride), groups,
+                     scope=scope)
+        return
+    dev.dispatch(cp, "sm_lnb_v", bufs, U(rows, cols // 4, stride), groups,
+                 scope=scope)
+
+
+def _rsum(dev, cp, bufs, nodes, width, acc, scope):
+    """Per-edge sum into a node, ``bufs`` = [IDX, R0, R1, X, OUT].
+
+    vec4 across the row when the width allows it (bitwise the same per-column
+    sums, four times fewer loads); the scalar kernel keeps the odd widths.
+    """
+    if width % 4:
+        groups, stride = dev.grid(nodes * width)
+        dev.dispatch(cp, "sm_rsum", bufs, U(nodes, width, stride, acc), groups,
+                     scope=scope)
+        return
+    nv = width // 4
+    groups, stride = dev.grid(nodes * nv)
+    dev.dispatch(cp, "sm_rsum_v", bufs, U(nodes, nv, stride, acc), groups,
+                 scope=scope)
 
 
 def attach(dev):
@@ -969,6 +1212,13 @@ class GATHead:
         assert src.min() >= 0 and src.max() < self.n_gene
         assert dst.min() >= 0 and dst.max() < self.n_cell
         self.idx = _edge_index(dev, src, dst, self.n_gene, self.n_cell)
+        # the longest reduction the split kernels can be handed: one gene's
+        # edges (DELG/dF) and one spot's (DELD)
+        self.max_g = int(np.bincount(src, minlength=self.n_gene).max())
+        self.max_c = int(np.bincount(dst, minlength=self.n_cell).max())
+        # set to an int to pin the split count; a check uses it to exercise the
+        # stacked path on a test-sized graph
+        self.force_splits = None
         nc, ng, H, NH, C, HC, e = (self.n_cell, self.n_gene, self.H, self.NH,
                                    self.C, self.HC, self.e)
         rng = np.random.RandomState(seed)
@@ -1046,6 +1296,16 @@ class GATHead:
                            np.ascontiguousarray(arr, np.float32).tobytes())
         self.set_labels(labels, weights)
 
+    def _splits(self, n_items, cap=64, target=64):
+        """How many ways to cut a reduction axis of ``n_items``.
+
+        ``target`` is the least work a thread is worth waking for; below it the
+        partials and the stacking pass cost more than the serial chain saved.
+        """
+        if self.force_splits:
+            return int(self.force_splits)
+        return max(1, min(cap, int(n_items) // target))
+
     # ---- one step ------------------------------------------------------
     def run(self, stop="backward"):
         dev, b = self.dev, self.b
@@ -1087,10 +1347,8 @@ class GATHead:
             cp.end()
             dev.submit(enc)
             return
-        dev.dispatch(cp, "sm_ln", ["O", "GAM", "BET", "BS", "XH", "Z", "Y",
-                                   "RSTD"],
-                     U(nc, C, fbits(1e-5), dev.grid(nc)[1]), dev.grid(nc)[0],
-                     scope=b)
+        _ln(dev, cp, ["O", "GAM", "BET", "BS", "XH", "Z", "Y", "RSTD"],
+            nc, C, 1e-5, b)
         dev.dispatch(cp, "sm_lsce", ["Y", "YLAB", "WT", "DLOG", "ROWL"],
                      U(nc, C, ge, fbits(self.wsum), dev.grid(nc)[1]),
                      dev.grid(nc)[0], scope=b)
@@ -1102,8 +1360,7 @@ class GATHead:
 
         # backward: loss -> LN -> head mean -> edge softmax -> el/er -> fc
         dev.dispatch(cp, "colsum", ["DLOG", "gBS"], U(nc, C), C, scope=b)
-        dev.dispatch(cp, "sm_lnb", ["DLOG", "XH", "RSTD", "GAM", "DO"],
-                     U(nc, C, dev.grid(nc)[1]), dev.grid(nc)[0], scope=b)
+        _lnb(dev, cp, ["DLOG", "XH", "RSTD", "GAM", "DO"], nc, C, b)
         # dgamma/dbeta: column sums of dy*xhat and dy
         dev.dispatch(cp, "mul", ["DLOG", "XH", "GTMP"],
                      U(nc * C, dev.grid(nc * C)[1]), dev.grid(nc * C)[0],
@@ -1120,26 +1377,41 @@ class GATHead:
                                    "DU"],
                      U(e, NH, dev.grid(e * NH)[1]), dev.grid(e * NH)[0],
                      scope=b)
-        dev.dispatch(cp, "sm_de", ["DU", "IDX", "SG", "EG", "DELG"],
-                     U(ng, NH, dev.grid(ng * NH)[1], 1),
-                     dev.grid(ng * NH)[0], scope=b)
-        dev.dispatch(cp, "sm_de", ["DU", "IDX", "SD", "ED", "DELD"],
-                     U(nc, NH, dev.grid(nc * NH)[1], 0),
-                     dev.grid(nc * NH)[0], scope=b)
-        dev.dispatch(cp, "sm_dxf", ["AT", "DO", "IDX", "DSTG", "SG", "EG",
-                                    "DFG"],
-                     U(ng, NH, C, gh, dev.grid(ng * HC)[1]),
-                     dev.grid(ng * HC)[0], scope=b)
+        # the three long reductions: each is split over its own axis and stacked
+        s_de = self._splits(self.max_g)
+        ndg = ng * NH
+        part = _split_part(dev, "DELG", ndg, s_de)
+        dev.dispatch(cp, "sm_des", ["DU", "IDX", "SG", "EG", part],
+                     U(ng, NH, s_de, 1), ((ndg + 63) // 64 * s_de,), scope=b)
+        _split_reduce(dev, cp, part, "DELG", ndg, s_de, b)
+        s_dld = self._splits(self.max_c)
+        ndd = nc * NH
+        part = _split_part(dev, "DELD", ndd, s_dld)
+        dev.dispatch(cp, "sm_des", ["DU", "IDX", "SD", "ED", part],
+                     U(nc, NH, s_dld, 0), ((ndd + 63) // 64 * s_dld,), scope=b)
+        _split_reduce(dev, cp, part, "DELD", ndd, s_dld, b)
+        s_dxf = self._splits(self.max_g)
+        ndf = ng * HC
+        part = _split_part(dev, "DFG", ndf, s_dxf)
+        dev.dispatch(cp, "sm_dxfs", ["AT", "DO", "IDX", "DSTG", "SG", "EG",
+                                     part],
+                     U(ng, NH, C, s_dxf, gh), ((ndf + 63) // 64 * s_dxf,),
+                     scope=b)
+        _split_reduce(dev, cp, part, "DFG", ndf, s_dxf, b)
         dev.dispatch(cp, "sm_dotb", ["DELG", "AL", "DFG"],
                      U(ng, NH, C, dev.grid(ng * HC)[1], 0),
                      dev.grid(ng * HC)[0], scope=b)
         dev.dispatch(cp, "sm_dotb", ["DELD", "AR", "DFC"],
                      U(nc, NH, C, dev.grid(nc * HC)[1], 1),
                      dev.grid(nc * HC)[0], scope=b)
-        dev.dispatch(cp, "sm_dab", ["DELG", "FG", "gAL"],
-                     U(NH, C, ng, dev.grid(HC)[1]), dev.grid(HC)[0], scope=b)
-        dev.dispatch(cp, "sm_dab", ["DELD", "FC", "gAR"],
-                     U(NH, C, nc, dev.grid(HC)[1]), dev.grid(HC)[0], scope=b)
+        # dA: the node axis is 32,340 long on the cell side -- split, then stack
+        for de, f, out, nodes in (("DELG", "FG", "gAL", ng),
+                                  ("DELD", "FC", "gAR", nc)):
+            s_dab = self._splits(nodes, cap=128, target=256)
+            part = _split_part(dev, out, HC, s_dab)
+            dev.dispatch(cp, "sm_dabs", [de, f, part], U(NH, C, nodes, s_dab),
+                         ((HC + 63) // 64 * s_dab,), scope=b)
+            _split_reduce(dev, cp, part, out, HC, s_dab, b)
         dev.dw_gemm(cp, "DFG", self.xg, "gWS", HC, H, ng, scope=b)
         dev.dw_gemm(cp, "DFC", self.xc, "gWD", HC, H, nc, scope=b)
         dev.gemm(cp, "DFG", "WS", "DHG", ng, H, HC, A=(HC, 1), B=(H, 1),
@@ -1313,27 +1585,19 @@ class EmbedLayer:
         if self.pre:
             dev.gemm(cp, "e_X", "e_WX", "e_fm_ex", Nc, H, F, A=(F, 1),
                      B=(H, 1), scope=b)
-            gr, st = dev.grid(Ng * H)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_ex_SRC", "e_ex_SD", "e_ex_ED", "e_fm_ex",
-                          "e_agg_ex"], U(Ng, H, st, 0), gr, scope=b)
+            _rsum(dev, cp, ["e_ex_SRC", "e_ex_SD", "e_ex_ED", "e_fm_ex",
+                            "e_agg_ex"], Ng, H, 0, b)
             dev.gemm(cp, "e_X", "e_WSELF", "e_fm_sc", Nc, H, F, A=(F, 1),
                      B=(H, 1), scope=b)
-            gr, st = dev.grid(Nc * H)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_sc_SRC", "e_sc_SD", "e_sc_ED", "e_fm_sc",
-                          "e_agg_sc"], U(Nc, H, st, 0), gr, scope=b)
+            _rsum(dev, cp, ["e_sc_SRC", "e_sc_SD", "e_sc_ED", "e_fm_sc",
+                            "e_agg_sc"], Nc, H, 0, b)
         else:
-            gr, st = dev.grid(Ng * F)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_ex_SRC", "e_ex_SD", "e_ex_ED", "e_X",
-                          "e_agg_ex"], U(Ng, F, st, 0), gr, scope=b)
+            _rsum(dev, cp, ["e_ex_SRC", "e_ex_SD", "e_ex_ED", "e_X",
+                            "e_agg_ex"], Ng, F, 0, b)
             dev.gemm(cp, "e_agg_ex", "e_WX", "e_aw_ex", Ng, H, F, A=(F, 1),
                      B=(H, 1), scope=b)
-            gr, st = dev.grid(Nc * F)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_sc_SRC", "e_sc_SD", "e_sc_ED", "e_X",
-                          "e_agg_sc"], U(Nc, F, st, 0), gr, scope=b)
+            _rsum(dev, cp, ["e_sc_SRC", "e_sc_SD", "e_sc_ED", "e_X",
+                            "e_agg_sc"], Nc, F, 0, b)
             dev.gemm(cp, "e_agg_sc", "e_WSELF", "e_aw_sc", Nc, H, F,
                      A=(F, 1), B=(H, 1), scope=b)
         gr, st = dev.grid(Ng * H)
@@ -1345,11 +1609,9 @@ class EmbedLayer:
         slope = fbits(self.slope)
         for n, t, gam, bet, bias in ((Ng, "g", "e_gamG", "e_betG", "e_bG"),
                                      (Nc, "c", "e_gamC", "e_betC", "e_bC")):
-            dev.dispatch(cp, "sm_ln",
-                         [f"e_y_{t}", gam, bet, bias, f"e_xh_{t}",
-                          f"e_z_{t}", f"e_pre_{t}", f"e_rstd_{t}"],
-                         U(n, H, fbits(1e-5), dev.grid(n)[1]),
-                         dev.grid(n)[0], scope=b)
+            _ln(dev, cp, [f"e_y_{t}", gam, bet, bias, f"e_xh_{t}",
+                           f"e_z_{t}", f"e_pre_{t}", f"e_rstd_{t}"],
+                    n, H, 1e-5, b)
             dev.dispatch(cp, "sm_lky",
                          [f"e_pre_{t}",
                           "e_out_gene" if t == "g" else "e_out_cell"],
@@ -1378,18 +1640,15 @@ class EmbedLayer:
                          U(n, H, 0), H, scope=b)
             dev.dispatch(cp, "sm_csum", [f"e_dp_{t}", "g" + gam.replace("gam", "bet")],
                          U(n, H, 0), H, scope=b)
-            dev.dispatch(cp, "sm_lnb",
-                         [f"e_dp_{t}", f"e_xh_{t}", f"e_rstd_{t}", gam,
-                          f"e_dy_{t}"], U(n, H, st), dev.grid(n)[0], scope=b)
+            _lnb(dev, cp, [f"e_dp_{t}", f"e_xh_{t}", f"e_rstd_{t}", gam,
+                            f"e_dy_{t}"], n, H, b)
         # express: d(aggregate) = dY / in-degree, then dW and dX
         gr, st = dev.grid(Ng * H)
         dev.dispatch(cp, "sm_axpyr", ["e_dy_g", "e_ex_INV", "e_daw_ex"],
                      U(Ng * H, H, st, 0), gr, scope=b)
         if self.pre:
-            gr, st = dev.grid(Nc * H)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_ex_DST", "e_ex_SS", "e_ex_ES", "e_daw_ex",
-                          "e_dfm_ex"], U(Nc, H, st, 0), gr, scope=b)
+            _rsum(dev, cp, ["e_ex_DST", "e_ex_SS", "e_ex_ES", "e_daw_ex",
+                            "e_dfm_ex"], Nc, H, 0, b)
             dev.dw_gemm(cp, "e_X", "e_dfm_ex", "g" + "e_WX", F, H, Nc, scope=b)
             dev.gemm(cp, "e_dfm_ex", "e_WX", "e_dx", Nc, F, H, A=(H, 1),
                      B=(1, H), acc=0, scope=b)
@@ -1397,19 +1656,15 @@ class EmbedLayer:
             dev.dw_gemm(cp, "e_agg_ex", "e_daw_ex", "ge_WX", F, H, Ng, scope=b)
             dev.gemm(cp, "e_daw_ex", "e_WX", "e_dagg_ex", Ng, F, H, A=(H, 1),
                      B=(1, H), scope=b)
-            gr, st = dev.grid(Nc * F)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_ex_DST", "e_ex_SS", "e_ex_ES", "e_dagg_ex",
-                          "e_dx"], U(Nc, F, st, 0), gr, scope=b)
+            _rsum(dev, cp, ["e_ex_DST", "e_ex_SS", "e_ex_ES", "e_dagg_ex",
+                            "e_dx"], Nc, F, 0, b)
         # self_loop_cell: the same, accumulating into dX
         gr, st = dev.grid(Nc * H)
         dev.dispatch(cp, "sm_axpyr", ["e_dy_c", "e_sc_INV", "e_daw_sc"],
                      U(Nc * H, H, st, 0), gr, scope=b)
         if self.pre:
-            gr, st = dev.grid(Nc * H)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_sc_DST", "e_sc_SS", "e_sc_ES", "e_daw_sc",
-                          "e_dfm_sc"], U(Nc, H, st, 0), gr, scope=b)
+            _rsum(dev, cp, ["e_sc_DST", "e_sc_SS", "e_sc_ES", "e_daw_sc",
+                            "e_dfm_sc"], Nc, H, 0, b)
             dev.dw_gemm(cp, "e_X", "e_dfm_sc", "ge_WSELF", F, H, Nc, scope=b)
             dev.gemm(cp, "e_dfm_sc", "e_WSELF", "e_dx", Nc, F, H, A=(H, 1),
                      B=(1, H), acc=1, scope=b)
@@ -1418,10 +1673,8 @@ class EmbedLayer:
                         scope=b)
             dev.gemm(cp, "e_daw_sc", "e_WSELF", "e_dagg_sc", Nc, F, H,
                      A=(H, 1), B=(1, H), scope=b)
-            gr, st = dev.grid(Nc * F)
-            dev.dispatch(cp, "sm_rsum",
-                         ["e_sc_DST", "e_sc_SS", "e_sc_ES", "e_dagg_sc",
-                          "e_dx"], U(Nc, F, st, 1), gr, scope=b)
+            _rsum(dev, cp, ["e_sc_DST", "e_sc_SS", "e_sc_ES", "e_dagg_sc",
+                            "e_dx"], Nc, F, 1, b)
         cp.end()
         dev.submit(enc)
 
@@ -1563,10 +1816,8 @@ class HiddenBlock:
             for _, tag, st, dt in self.rel:
                 n_dt = self.n[dt]
                 gr, stride = dev.grid(n_dt * H)
-                dev.dispatch(cp, "sm_rsum",
-                             [f"h_{tag}_SRC", f"h_{tag}_SD", f"h_{tag}_ED",
-                              src[st], f"h{a}_agg_{tag}"],
-                             U(n_dt, H, stride, 0), gr, scope=b)
+                _rsum(dev, cp, [f"h_{tag}_SRC", f"h_{tag}_SD", f"h_{tag}_ED",
+                                src[st], f"h{a}_agg_{tag}"], n_dt, H, 0, b)
                 dev.gemm(cp, f"h{a}_agg_{tag}", "h_W_" + tag,
                          f"h{a}_aw_{tag}", n_dt, H, H, A=(H, 1), B=(H, 1),
                          scope=b)
@@ -1576,13 +1827,11 @@ class HiddenBlock:
                              U(n_dt * H, H, stride, 1), gr, scope=b)
             for t, n in self.n.items():
                 gr, stride = dev.grid(n * H)
-                dev.dispatch(cp, "sm_ln",
-                             [f"h{a}_y_{t}", "h_gam" + NTYPE[t],
-                              "h_bet" + NTYPE[t], "h_b" + NTYPE[t],
-                              f"h{a}_xh_{t}", f"h{a}_z_{t}",
-                              f"h{a}_pre_{t}", f"h{a}_rstd_{t}"],
-                             U(n, H, fbits(1e-5), dev.grid(n)[1]),
-                             dev.grid(n)[0], scope=b)
+                _ln(dev, cp, [f"h{a}_y_{t}", "h_gam" + NTYPE[t],
+                                   "h_bet" + NTYPE[t], "h_b" + NTYPE[t],
+                                   f"h{a}_xh_{t}", f"h{a}_z_{t}",
+                                   f"h{a}_pre_{t}", f"h{a}_rstd_{t}"],
+                         n, H, 1e-5, b)
                 dev.dispatch(cp, "sm_lky",
                              [f"h{a}_pre_{t}", f"h{a}_out_{t}"],
                              U(n * H, fbits(self.slope), stride), gr,
@@ -1619,11 +1868,9 @@ class HiddenBlock:
                 dev.dispatch(cp, "sm_csum",
                              [f"h{a}_dp_{t}", "gh_bet" + NTYPE[t]],
                              U(n, H, acc), H, scope=b)
-                dev.dispatch(cp, "sm_lnb",
-                             [f"h{a}_dp_{t}", f"h{a}_xh_{t}",
-                              f"h{a}_rstd_{t}", "h_gam" + NTYPE[t],
-                              f"h{a}_dy_{t}"], U(n, H, stride),
-                             dev.grid(n)[0], scope=b)
+                _lnb(dev, cp, [f"h{a}_dp_{t}", f"h{a}_xh_{t}",
+                                    f"h{a}_rstd_{t}", "h_gam" + NTYPE[t],
+                                    f"h{a}_dy_{t}"], n, H, b)
             # one backward per relation; the source gradient accumulates
             # across the relations that share a source node type
             seen = set()
@@ -1640,12 +1887,9 @@ class HiddenBlock:
                          f"h{a}_dagg_{tag}", n_dt, H, H, A=(H, 1),
                          B=(1, H), scope=b)
                 din = f"h{a}_din_{st}"
-                gr2, str2 = dev.grid(n_st * H)
-                dev.dispatch(cp, "sm_rsum",
-                             [f"h_{tag}_DST", f"h_{tag}_SS", f"h_{tag}_ES",
-                              f"h{a}_dagg_{tag}", din],
-                             U(n_st, H, str2, 1 if st in seen else 0), gr2,
-                             scope=b)
+                _rsum(dev, cp, [f"h_{tag}_DST", f"h_{tag}_SS", f"h_{tag}_ES",
+                                f"h{a}_dagg_{tag}", din], n_st, H,
+                      1 if st in seen else 0, b)
                 seen.add(st)
         cp.end()
         dev.submit(enc)

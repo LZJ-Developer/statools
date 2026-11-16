@@ -19,7 +19,7 @@ import time
 import numpy as np
 
 from statools.kernels.core import Device, U
-from statools.kernels.stamapper import CGGC
+from statools.kernels.stamapper import CGGC, _rsum
 
 
 def timed(label, fn, reps=3, batches=5):
@@ -168,15 +168,12 @@ def main():
         def agg(rel=rel, n_dst=n_dst):
             enc = dev.create_command_encoder()
             cp = dev.pass_(enc)
-            gr, stride = dev.grid(n_dst * H)
-            dev.dispatch(cp, "sm_rsum",
-                         [f"h_{rel}_SRC", f"h_{rel}_SD", f"h_{rel}_ED",
-                          "e_out_cell" if rel == "ex" else "e_out_gene",
-                          f"h0_agg_{rel}"], U(n_dst, H, stride, 0), gr,
-                         scope=hb)
+            _rsum(dev, cp, [f"h_{rel}_SRC", f"h_{rel}_SD", f"h_{rel}_ED",
+                            "e_out_cell" if rel == "ex" else "e_out_gene",
+                            f"h0_agg_{rel}"], n_dst, H, 0, hb)
             cp.end()
             dev.submit(enc)
-        ta = timed(f"sm_rsum {rel} ({e} edges -> {n_dst} nodes)", agg)
+        ta = timed(f"rsum {rel} ({e} edges -> {n_dst} nodes)", agg)
         print(f"  -> {e * H / 1e9 / (ta / 1e3):6.1f} Gedgecol/s")
 
     hbd = m.head.b

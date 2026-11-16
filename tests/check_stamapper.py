@@ -245,14 +245,16 @@ def make_uneven(seed=2, n_cell=64, n_gene=50, H=48, C=6):
             "w": w.astype(np.float32), "eps": 0.1}
 
 
-def head_case(rows, dev, case, seed=3):
+def head_case(rows, dev, case, seed=3, force_splits=None):
     nc, ng = case["hc"].shape[0], case["hg"].shape[0]
     H, C = case["hg"].shape[1], case["w"].size
     e = case["src"].size
     print(f"\nhead: n_cell={nc} n_gene={ng} H={H} heads=12 C={C}, E={e} "
-          f"({e / nc:.1f} genes/spot)")
+          f"({e / nc:.1f} genes/spot)"
+          + (f", splits={force_splits}" if force_splits else ""))
     head = GATHead(dev, nc, ng, H, 12, C,
                    case["src"], case["dst"], seed=seed, eps=0.1)
+    head.force_splits = force_splits
     head.set_inputs(case["hg"], case["hc"], case["y"], case["w"])
     head.run()
     got_t = head.tensors()
@@ -717,6 +719,11 @@ def main():
     # workgroups per dimension
     head_case(rows, dev, make_case(seed=5, n_cell=256, n_gene=400, per=12,
                                    H=128, C=12), seed=6)
+    # the same case with the three long reductions cut into four slices: the
+    # reference and the bars are the serial path's, so this is what covers the
+    # stacked branch -- the tutorial's graph is the only place S>1 comes up on
+    # its own, and a check never runs at that size
+    head_case(rows, dev, make_case(seed=1), seed=3, force_splits=4)
 
     # the composed model: embed -> hidden (twice) -> head -> backward -> Adam.
     # The first case has n_feat > H (GraphConvLayer multiplies before
@@ -734,7 +741,7 @@ def main():
 
     # the strided kernels this module drives must all have run
     need = {"sm_score", "sm_ex", "sm_att", "sm_msg", "sm_ln", "sm_lsce",
-            "sm_datt", "sm_du", "sm_dxf", "sm_de", "sm_dotb", "sm_dab",
+            "sm_datt", "sm_du", "sm_dxfs", "sm_des", "sm_dotb", "sm_dabs",
             "sm_dot", "sm_mx", "sm_den", "sm_sumd", "sm_lnb", "mul",
             "sm_rsum", "sm_axpyr", "sm_lky", "sm_lkyb"}
     missing = need - set(spy.seen)
