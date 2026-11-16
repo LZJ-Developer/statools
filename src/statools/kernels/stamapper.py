@@ -1140,10 +1140,8 @@ class GATHead:
                      U(NH, C, ng, dev.grid(HC)[1]), dev.grid(HC)[0], scope=b)
         dev.dispatch(cp, "sm_dab", ["DELD", "FC", "gAR"],
                      U(NH, C, nc, dev.grid(HC)[1]), dev.grid(HC)[0], scope=b)
-        dev.gemm(cp, "DFG", self.xg, "gWS", HC, H, ng, A=(1, HC), B=(H, 1),
-                 scope=b)
-        dev.gemm(cp, "DFC", self.xc, "gWD", HC, H, nc, A=(1, HC), B=(H, 1),
-                 scope=b)
+        dev.dw_gemm(cp, "DFG", self.xg, "gWS", HC, H, ng, scope=b)
+        dev.dw_gemm(cp, "DFC", self.xc, "gWD", HC, H, nc, scope=b)
         dev.gemm(cp, "DFG", "WS", "DHG", ng, H, HC, A=(HC, 1), B=(H, 1),
                  scope=b)
         dev.gemm(cp, "DFC", "WD", "DHC", nc, H, HC, A=(HC, 1), B=(H, 1),
@@ -1392,13 +1390,11 @@ class EmbedLayer:
             dev.dispatch(cp, "sm_rsum",
                          ["e_ex_DST", "e_ex_SS", "e_ex_ES", "e_daw_ex",
                           "e_dfm_ex"], U(Nc, H, st, 0), gr, scope=b)
-            dev.gemm(cp, "e_X", "e_dfm_ex", "g" + "e_WX", F, H, Nc, A=(1, F),
-                     B=(H, 1), scope=b)
+            dev.dw_gemm(cp, "e_X", "e_dfm_ex", "g" + "e_WX", F, H, Nc, scope=b)
             dev.gemm(cp, "e_dfm_ex", "e_WX", "e_dx", Nc, F, H, A=(H, 1),
                      B=(1, H), acc=0, scope=b)
         else:
-            dev.gemm(cp, "e_agg_ex", "e_daw_ex", "ge_WX", F, H, Ng, A=(1, F),
-                     B=(H, 1), scope=b)
+            dev.dw_gemm(cp, "e_agg_ex", "e_daw_ex", "ge_WX", F, H, Ng, scope=b)
             dev.gemm(cp, "e_daw_ex", "e_WX", "e_dagg_ex", Ng, F, H, A=(H, 1),
                      B=(1, H), scope=b)
             gr, st = dev.grid(Nc * F)
@@ -1414,13 +1410,12 @@ class EmbedLayer:
             dev.dispatch(cp, "sm_rsum",
                          ["e_sc_DST", "e_sc_SS", "e_sc_ES", "e_daw_sc",
                           "e_dfm_sc"], U(Nc, H, st, 0), gr, scope=b)
-            dev.gemm(cp, "e_X", "e_dfm_sc", "ge_WSELF", F, H, Nc, A=(1, F),
-                     B=(H, 1), scope=b)
+            dev.dw_gemm(cp, "e_X", "e_dfm_sc", "ge_WSELF", F, H, Nc, scope=b)
             dev.gemm(cp, "e_dfm_sc", "e_WSELF", "e_dx", Nc, F, H, A=(H, 1),
                      B=(1, H), acc=1, scope=b)
         else:
-            dev.gemm(cp, "e_agg_sc", "e_daw_sc", "ge_WSELF", F, H, Nc,
-                     A=(1, F), B=(H, 1), scope=b)
+            dev.dw_gemm(cp, "e_agg_sc", "e_daw_sc", "ge_WSELF", F, H, Nc,
+                        scope=b)
             dev.gemm(cp, "e_daw_sc", "e_WSELF", "e_dagg_sc", Nc, F, H,
                      A=(H, 1), B=(1, H), scope=b)
             gr, st = dev.grid(Nc * F)
@@ -1639,9 +1634,8 @@ class HiddenBlock:
                              [f"h{a}_dy_{dt}", f"h_{tag}_INV",
                               f"h{a}_daw_{tag}"],
                              U(n_dt * H, H, stride, 0), gr, scope=b)
-                dev.gemm(cp, f"h{a}_agg_{tag}", f"h{a}_daw_{tag}",
-                         "gh_W_" + tag, H, H, n_dt, A=(1, H), B=(H, 1),
-                         acc=acc, scope=b)
+                dev.dw_gemm(cp, f"h{a}_agg_{tag}", f"h{a}_daw_{tag}",
+                            "gh_W_" + tag, H, H, n_dt, acc=acc, scope=b)
                 dev.gemm(cp, f"h{a}_daw_{tag}", "h_W_" + tag,
                          f"h{a}_dagg_{tag}", n_dt, H, H, A=(H, 1),
                          B=(1, H), scope=b)

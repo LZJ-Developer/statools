@@ -409,8 +409,7 @@ class StascanNet:
         cp = dev.pass_(enc)
         dev.gemm(cp, self._cf, "dlogits", "f2_w_g", HIDDEN, nc, n,
                  A=(1, HIDDEN), B=(nc, 1), scope=self.b)
-        dev.dispatch(cp, "colsum", ["dlogits", "f2_b_g"], U(n, nc), nc,
-                     scope=self.b)
+        dev.colsum(cp, "dlogits", "f2_b_g", n, nc, scope=self.b)
         dev.gemm(cp, "dlogits", "f2_w", "dc", n, HIDDEN, nc,
                  A=(nc, 1), B=(1, nc), scope=self.b)
         gb, sb = dev.grid(n * HIDDEN)
@@ -423,8 +422,7 @@ class StascanNet:
                      scope=self.b)
         dev.gemm(cp, f"pool{POOL_AFTER[12]}", g, "f1_w_g", F, HIDDEN, n,
                  A=(1, F), B=(HIDDEN, 1), scope=self.b)
-        dev.dispatch(cp, "colsum", [g, "f1_b_g"], U(n, HIDDEN), HIDDEN,
-                     scope=self.b)
+        dev.colsum(cp, g, "f1_b_g", n, HIDDEN, scope=self.b)
         # f1_w is stored (F, HIDDEN) row-major, so as the B operand its
         # element [k, n] sits at n*HIDDEN + k: strides (1, HIDDEN), not (F, 1)
         dev.gemm(cp, g, "f1_w", "dfeat", n, F, HIDDEN,
@@ -459,8 +457,7 @@ class StascanNet:
                          scope=self.b)
             # a conv's bias gradient is the column sum of its dY, which is
             # exactly what colsum computes for a (M, Cout) matrix
-            dev.dispatch(cp, "colsum", [dy, f"c{i}_b_g"], U(m, cout), cout,
-                         scope=self.b)
+            dev.colsum(cp, dy, f"c{i}_b_g", m, cout, scope=self.b)
         cp.end()
         dev.submit(enc)
 
