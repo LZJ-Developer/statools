@@ -59,7 +59,7 @@ fn ff(v: u32) -> f32 { return bitcast<f32>(v); }
 # graph past the 65,535-workgroup dispatch cap runs in chunks. ``core.MSG`` has
 # no base and would need one row per dispatchable group.
 SPMM = HDR + r"""
-@group(0) @binding(0) var<uniform> p: P;      // a = dim, b = row base, c = rows
+@group(0) @binding(0) var<uniform> p: P;      // a = dim, b = row base, c = rows, d = accumulate
 @group(0) @binding(1) var<storage, read> AT: array<f32>;
 @group(0) @binding(2) var<storage, read> XP: array<f32>;
 @group(0) @binding(3) var<storage, read> SR: array<u32>;
@@ -82,7 +82,12 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
       acc = acc + AT[i] * XP[SR[i] * p.a + h];
       i = i + 1u;
     }
-    O[row * p.a + h] = acc;
+    if (p.d == 1u) {
+      // a group's slices accumulate into one gradient before the shared step
+      O[row * p.a + h] = O[row * p.a + h] + acc;
+    } else {
+      O[row * p.a + h] = acc;
+    }
     h = h + 64u;
   }
 }
@@ -606,6 +611,56 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 """
 
+ROWMUL = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a = dim, b = len, c = grid stride
+@group(0) @binding(1) var<storage, read> SC: array<f32>;
+@group(0) @binding(2) var<storage, read> IN: array<f32>;
+@group(0) @binding(3) var<storage, read_write> OUT: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.b) { break; }
+    OUT[i] = SC[i / p.a] * IN[i];
+    i = i + p.c;
+  }
+}
+"""
+
+ROWLIN = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a = dim, b = len, c = grid stride
+@group(0) @binding(1) var<storage, read> WA: array<f32>;
+@group(0) @binding(2) var<storage, read> WB: array<f32>;
+@group(0) @binding(3) var<storage, read> A: array<f32>;
+@group(0) @binding(4) var<storage, read> B: array<f32>;
+@group(0) @binding(5) var<storage, read_write> OUT: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.b) { break; }
+    let row: u32 = i / p.a;
+    OUT[i] = WA[row] * A[i] + WB[row] * B[i];
+    i = i + p.c;
+  }
+}
+"""
+
+RECIP = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;      // a = len, b = grid stride, e = floor bits
+@group(0) @binding(1) var<storage, read> IN: array<f32>;
+@group(0) @binding(2) var<storage, read_write> OUT: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.a) { break; }
+    OUT[i] = 1.0 / max(IN[i], ff(p.e));
+    i = i + p.b;
+  }
+}
+"""
+
 COEFC = HDR + r"""
 @group(0) @binding(0) var<uniform> p: P;      // a = len, b = grid stride, c/d = multipliers, e/f = source offsets
 @group(0) @binding(1) var<storage, read> C1: array<u32>;
@@ -628,7 +683,8 @@ SHADERS = {"sr_spmm": SPMM, "sr_copy": COPY, "sr_add": ADD, "sr_zero": ZERO,
            "sr_score": SCORE, "sr_perm": PERM, "sr_ego": EGO, "sr_adam": ADAM,
            "sr_sq": SQSUM, "sr_clip": CLIP, "sr_scale": SCALE,
            "sr_psum": PSUM, "sr_fsum": FSUM, "sr_rnorm": RNORM,
-           "sr_caplim": CAPLIM, "sr_kcap": KCAP, "sr_coefc": COEFC}
+           "sr_caplim": CAPLIM, "sr_kcap": KCAP, "sr_coefc": COEFC,
+           "sr_rowmul": ROWMUL, "sr_rowlin": ROWLIN, "sr_recip": RECIP}
 
 
 def attach(dev):
@@ -857,6 +913,7 @@ class LightGCN:
         self._ego_decay = None
         self.spatial = None
         self.dna = None
+        self.gated = False
         # resident batches, least recently used first; ``budget`` in bytes
         self.budget = int(batch_budget_mb) * 2 ** 20
         self._batches, self._order, self._bytes, self._next_id = {}, [], 0, 1
@@ -884,12 +941,86 @@ class LightGCN:
     def use_graph(self, graph):
         self.graph = graph
 
-    def set_spatial(self, src, dst, att):
-        """The normalised spot graph, already scaled by ``r_spatial``."""
+    def release_graph(self, graph):
+        """Free a prepared graph: its buffers and the bind groups built on them.
+
+        A sampler that reshards every hundred epochs hands over sixty new shard
+        graphs per window; keeping the old window's would grow without bound,
+        and dropping the objects alone frees nothing -- the bind groups hold the
+        buffers alive.
+        """
+        names = (graph.csr.src, graph.csr.sd, graph.csr.ed, graph.att)
+        gone = set()
+        for name in names:
+            buf = self.dev.names.pop(name, None)
+            if buf is not None:
+                gone.add(id(buf))
+        if gone:
+            for key in [k for k in self.dev._slot if gone.intersection(k[1])]:
+                self.dev._slot.pop(key)
+        if getattr(self, "graph", None) is graph:
+            self.graph = None
+
+    def set_spatial(self, src, dst, att, att_unscaled=None):
+        """The normalised spot graph, already scaled by ``r_spatial``.
+
+        ``att_unscaled`` is the same graph without ``r_spatial``: the depth
+        gate's neighbourhood mean divides by a sum of the graph's own weights,
+        so it must not carry the radius. Passing it is what makes ``set_gate``
+        usable; without it the gate falls back to the scaled weights.
+        """
         self.spatial = _CSR(self.dev, src, dst, self.n_spot, "sr_s")
+        a = np.asarray(att, np.float32)[self.spatial.order]
         self.dev.register({
-            "sr_s_att": self.dev.up(np.asarray(att, np.float32)[self.spatial.order]),
+            "sr_s_att": self.dev.up(a),
+            "sr_s_att1": self.dev.up(a if att_unscaled is None else
+                                     np.asarray(att_unscaled, np.float32)
+                                     [self.spatial.order]),
             "sr_sout": self.dev.buf((self.n_spot, self.dim))})
+
+    def set_gate(self, gate, coefficient, eps=1e-8):
+        """Install the adaptive depth gate's per-spot coefficients.
+
+        ``gate`` is ``g`` (how much of a spot's own first-layer message is
+        untrusted) and ``coefficient`` is the receiver weight the learned
+        gate ends up multiplying ``clean - u1`` by: protection, coherence gain
+        and the microgain budget all fold into it upstream. The forward then
+        replaces ``u1`` with ``u1 + c * (S(u1*(1-g)) / max(S(1-g), eps) - u1)``
+        and the backward differentiates that row-wise mean.
+
+        The reciprocal normaliser depends only on ``g`` and the graph, so it is
+        built here, once per refresh, rather than read back per step.
+        """
+        ns, d = self.n_spot, self.dim
+        if self.spatial is None:
+            raise ValueError("set_spatial must come before set_gate")
+        g = np.asarray(gate, np.float32).reshape(-1)
+        c = np.asarray(coefficient, np.float32).reshape(-1)
+        if g.size != ns or c.size != ns:
+            raise ValueError(f"gate needs one coefficient per spot ({ns})")
+        w = np.float32(1.0) - g
+        self.dev.register({
+            "sr_gw": self.dev.up(w), "sr_gcoef": self.dev.up(c),
+            "sr_gomc": self.dev.up(np.float32(1.0) - c),
+            "sr_gden": self.dev.buf((ns,)), "sr_gcinv": self.dev.buf((ns,)),
+            "sr_gcc": self.dev.buf((ns,)),
+            "sr_gy": self.dev.buf((ns, d)), "sr_gx": self.dev.buf((ns, d)),
+            "sr_gz": self.dev.buf((ns, d)), "sr_gfx": self.dev.buf((ns, d)),
+            "sr_gfnum": self.dev.buf((ns, d))})
+        self.gated = True
+        self._gate_eps = float(eps)
+        with self.batched():
+            self._spmm("sr_s_att1", self.spatial, "sr_gw", "sr_gden", ns, dim=1)
+            groups, stride = _grid(ns)
+            self._run("sr_recip", ["sr_gden", "sr_gcinv"],
+                      U(ns, stride, 0, 0, fbits(self._gate_eps)), groups)
+            # the receiver-side weight of the corrected mean: c / max(den, eps)
+            self._run("sr_rowmul", ["sr_gcinv", "sr_gcoef", "sr_gcc"],
+                      U(1, ns, stride), groups)
+
+    def clear_gate(self):
+        """Back to the plain two-layer propagation."""
+        self.gated = False
 
     def set_dna(self, src, dst, att):
         """The normalised peak/motif block adjacency, scaled by ``r_dna``."""
@@ -931,10 +1062,10 @@ class LightGCN:
         cp.end()
         self.dev.submit(enc)
 
-    def _spmm(self, att, csr, xp, out, rows):
+    def _spmm(self, att, csr, xp, out, rows, dim=None, add=False):
         """One workgroup per destination row, two grid dimensions past 65,535."""
         self._run("sr_spmm", [att, xp, csr.src, csr.sd, csr.ed, out],
-                  U(self.dim, 0, rows), _rows_grid(rows))
+                  U(dim or self.dim, 0, rows, 1 if add else 0), _rows_grid(rows))
 
     def _copy(self, src, dst, length, dst_off=0, src_off=0):
         groups, stride = _grid(length)
@@ -944,6 +1075,18 @@ class LightGCN:
         groups, stride = _grid(length)
         self._run("sr_add", [src, dst], U(length, dst_off, stride, src_off), groups)
 
+    def _rowscale(self, sc, src, dst, length, dim=None):
+        """``dst[i] = sc[i // dim] * src[i]`` over ``length`` elements."""
+        groups, stride = _grid(length)
+        self._run("sr_rowmul", [sc, src, dst],
+                  U(dim or self.dim, length, stride), groups)
+
+    def _rowlin(self, wa, wb, a, b, dst, length, dim=None):
+        """``dst[i] = wa[row]*a[i] + wb[row]*b[i]``."""
+        groups, stride = _grid(length)
+        self._run("sr_rowlin", [wa, wb, a, b, dst],
+                  U(dim or self.dim, length, stride), groups)
+
     def _zero(self, name, length, off=0):
         groups, stride = _grid(length)
         self._run("sr_zero", [name], U(length, off, stride), groups)
@@ -952,6 +1095,14 @@ class LightGCN:
         """``model.py:propagate`` for two layers, with the two optional terms."""
         d, ns, npx, nm = self.dim, self.n_spot, self.n_peak, self.n_kmer
         self._spmm(self.graph.att, self.graph.csr, "sr_emb", "sr_x1", self.n)
+        if self.gated:
+            # u1 <- (1-c) u1 + c * clean, clean the gate-trusted part of the
+            # spot's neighbourhood, taken before the radius term below
+            self._rowscale("sr_gw", "sr_x1", "sr_gfx", ns * d)
+            self._spmm("sr_s_att1", self.spatial, "sr_gfx", "sr_gfnum", ns)
+            self._rowscale("sr_gcinv", "sr_gfnum", "sr_gfx", ns * d)
+            self._rowlin("sr_gomc", "sr_gcoef", "sr_x1", "sr_gfx", "sr_gz", ns * d)
+            self._copy("sr_gz", "sr_x1", ns * d)
         if self.spatial is not None:
             self._spmm("sr_s_att", self.spatial, "sr_emb", "sr_sout", ns)
             self._add("sr_sout", "sr_x1", ns * d, dst_off=0)
@@ -1193,8 +1344,11 @@ class LightGCN:
             src = "sr_uout" if tag.startswith("dp") else "sr_pout"
             self._spmm(b.att(tag), csr, src, b.out(tag), rows)
 
-    def backward(self):
+    def backward(self, accumulate=False):
         """The gradient through the two propagated layers and the two side terms.
+
+        ``accumulate`` leaves ``sr_grad`` in place and adds this batch's share,
+        which is what a group of slices sharing one optimizer step needs.
 
         With every graph symmetric each matmul is its own transpose, so the
         reverse chain is the same matmuls: ``dE = A dX + [S dX_u ; 0]`` with
@@ -1210,10 +1364,13 @@ class LightGCN:
         self._add(b.out("duneg"), "sr_demb", ns * d)
         self._add(b.out("dpneg"), "sr_demb", npx * d, dst_off=ns * d)
         self._copy("sr_demb", "sr_g0", self.n * d)
+        if self.gated:
+            self._gated_backward(accumulate)
+            return
         if self.spatial is not None:
             self._spmm("sr_s_att", self.spatial, "sr_g0", "sr_sout", ns)
         if self.dna is not None:
-            self._zero("sr_pk1", self.n * d)
+            self._zero("sr_pk1", (npx + nm) * d)
             self._copy("sr_g0", "sr_pk1", npx * d, src_off=ns * d)
             self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
         # dX = G + A G
@@ -1224,7 +1381,8 @@ class LightGCN:
         if self.dna is not None:
             self._add("sr_d1out", "sr_demb", npx * d, dst_off=ns * d)
         # dE = A dX
-        self._spmm(self.graph.att, self.graph.csr, "sr_demb", "sr_grad", self.n)
+        self._spmm(self.graph.att, self.graph.csr, "sr_demb", "sr_grad", self.n,
+                   add=accumulate)
         if self.spatial is not None:
             self._spmm("sr_s_att", self.spatial, "sr_demb", "sr_sout", ns)
             self._add("sr_sout", "sr_grad", ns * d, dst_off=0)
@@ -1235,7 +1393,54 @@ class LightGCN:
             self._copy("sr_demb", "sr_pk1", npx * d, src_off=ns * d)
             self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
             self._add("sr_d1out", "sr_grad", npx * d, dst_off=ns * d)
-            self._copy("sr_d1out", "sr_kgrad", nm * d, src_off=npx * d)
+            # with several batches per step the motif table's gradient is a sum
+            # too, so the caller zeroes ``sr_kgrad`` alongside ``sr_grad``
+            if accumulate:
+                self._add("sr_d1out", "sr_kgrad", nm * d, src_off=npx * d)
+            else:
+                self._copy("sr_d1out", "sr_kgrad", nm * d, src_off=npx * d)
+
+    def _gated_backward(self, accumulate=False):
+        """The reverse chain when the depth gate rewrote ``u1``.
+
+        The gate is a row-wise affine map of ``u1`` through a normalised
+        neighbourhood mean, so the reverse chain splits: the gradient leaving
+        ``u1`` is ``(1-c) Y + w * S'((c/den) * Y)``, while the term the radius
+        adds straight into the embeddings still needs the pre-correction ``Y``.
+        ``Y`` is ``d u1s``: the output's share, the radius term from the second
+        layer, and the first-layer message's spot rows.
+        """
+        d, ns, npx, nm = self.dim, self.n_spot, self.n_peak, self.n_kmer
+        self._spmm(self.graph.att, self.graph.csr, "sr_g0", "sr_t", self.n)
+        self._copy("sr_g0", "sr_gy", ns * d)
+        self._add("sr_t", "sr_gy", ns * d)
+        self._spmm("sr_s_att", self.spatial, "sr_g0", "sr_gx", ns)
+        self._add("sr_gx", "sr_gy", ns * d)          # Y
+        self._spmm("sr_s_att", self.spatial, "sr_gy", "sr_gx", ns)   # r S' Y
+        # c/den is a receiver-row weight and rides inside the transposed mean;
+        # w is a source-row weight and multiplies the result
+        self._rowscale("sr_gcc", "sr_gy", "sr_gz", ns * d)
+        self._spmm("sr_s_att1", self.spatial, "sr_gz", "sr_sout", ns)
+        self._copy("sr_g0", "sr_demb", npx * d, dst_off=ns * d, src_off=ns * d)
+        self._add("sr_t", "sr_demb", npx * d, dst_off=ns * d, src_off=ns * d)
+        if self.dna is not None:
+            self._zero("sr_pk1", (npx + nm) * d)
+            self._copy("sr_g0", "sr_pk1", npx * d, src_off=ns * d)
+            self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
+            self._add("sr_d1out", "sr_demb", npx * d, dst_off=ns * d)
+        self._rowlin("sr_gomc", "sr_gw", "sr_gy", "sr_sout", "sr_demb", ns * d)
+        self._spmm(self.graph.att, self.graph.csr, "sr_demb", "sr_grad", self.n,
+                   add=accumulate)
+        self._add("sr_gx", "sr_grad", ns * d)
+        if self.dna is not None:
+            self._copy("sr_d1out", "sr_pk1", nm * d, dst_off=npx * d, src_off=npx * d)
+            self._copy("sr_demb", "sr_pk1", npx * d, src_off=ns * d)
+            self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
+            self._add("sr_d1out", "sr_grad", npx * d, dst_off=ns * d)
+            if accumulate:
+                self._add("sr_d1out", "sr_kgrad", nm * d, src_off=npx * d)
+            else:
+                self._copy("sr_d1out", "sr_kgrad", nm * d, src_off=npx * d)
 
     def set_ego_decay(self, decay):
         """Take the ego weights from the active batch's edge counts instead.
