@@ -14,16 +14,17 @@ cd "$(dirname "$0")/.."
 
 say() { printf '\n=== %s\n' "$*"; }
 
+say "dataset manifest"
+# 只校验清单本身的形状，不要求本机有数据。放在 ruff 之前：它比 lint 还便宜，
+# 而且 ruff 现在有既有告警，排在它后面就永远跑不到。
+python tools/data_check.py --lint
+
 say "ruff"
 if command -v uvx >/dev/null 2>&1; then
   uvx ruff check src tests tools
 else
   ruff check src tests tools
 fi
-
-say "dataset manifest"
-# 只校验清单本身的形状，不要求本机有数据；清单坏了要在这里就红。
-python tools/data_check.py --lint
 
 say "unit tests (no device)"
 python -m tests.quick
