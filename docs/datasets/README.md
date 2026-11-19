@@ -3,6 +3,27 @@
 一个目录看全所有**输入数据**（不是跑出来的结果）。找数据先看 `INDEX.md`，那里每行写清
 形状、来源和被谁用。教程原文（notebook 与网页版教程）在隔壁 `../method-tutorials/`。
 
+## 在 statools 里怎么用
+
+现在这份数据的消费者是 `statools` 的 L2 驱动，所以判据也放在那边：
+
+| 文件 | 作用 |
+| --- | --- |
+| `statools/docs/datasets/manifest.json` | 机器可读清单：141 项的路径、字节数、`X` 形状、来源组、被谁用 |
+| `statools/tools/data_check.py` | 按清单核对本机数据；退出码 0 全过 / 77 缺失或未验证 / 1 不符 |
+| 本目录 `INDEX.md` | 人读的全量索引（附录，不作判据） |
+
+```bash
+python tools/data_check.py            # 从 statools 根目录跑
+python tools/data_check.py --all
+python tools/data_check.py --refresh  # 数据换过之后重读字节数与形状
+```
+
+**换机器时注意**：本目录 59 项是指向别处的符号链接，其中 49 项的主副本在数据根之外
+（`../dlpfc-bench`、`../06-stamo`、`../07-camus`、`../08-camus-merfish`、`../09-crc-hd`、
+`../case-data`、`../tutorial-data`、`../project/stat-benchmark-data`）。只拷
+`viewer-datasets` 会得到断链，自查会逐条报 `missing` 并打印链接本来指向哪里。
+
 ```
 viewer-datasets/
   INDEX.md            每份数据一行：形状、大小、来源、对应的教程/案例

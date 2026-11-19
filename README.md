@@ -174,9 +174,13 @@ triplet anchor 梯度、STACAME 判别器梯度贡献，以及 STAMO 的损失�
 python -m tests.quick                 # 无设备、无额外检查依赖
 python -m tests.check_epoch           # 一个 GPU 数值检查
 python -m tests.check_all             # 逐子进程运行，默认每项 900 s
+python tools/data_check.py            # 本地数据集齐不齐（0 / 77 / 1 / 2）
 ./scripts/ci_local.sh                 # lint + unit + 三个接口契约
 ./scripts/ci_local.sh --full          # 另跑全部 check_*.py
 ```
+
+`tools/data_check.py` 按 `docs/datasets/manifest.json` 核对本机数据集：缺文件或形状未验证
+退出 77（不算通过），大小或形状不符退出 1。换机器后先跑它，比逐个驱动试快。
 
 `check_all` 只看退出码，四种状态分开计数：PASS、SKIP、FAIL、TIMEOUT。SKIP 表示
 缺参考实现或 fixture，那一部分没有被验证，**不算通过**，也不计入通过数；退出码 77。

@@ -1,0 +1,326 @@
+{
+ "schema": 1,
+ "note": "数据集清单。path 相对 STATOOLS_DATA 根；shape 是 h5ad 里 X 的形状 [spot/cell, gene]，null 表示没有 X（只有 embedding）。bytes 是实际字节数。link 为符号链接的原始目标，可能指到数据根之外——换机器时要一起带。本文件由 docs/datasets/INDEX.md 与磁盘实况整理，判据由 tools/data_check.py 给出。",
+ "groups": {
+  "dlpfc": {
+   "source": "https://huggingface.co/datasets/han-shu/st_datasets @ 246a042e3f456480b204dc48d4b3262bb4a7d14c — DLPFC/DLPFC_<切片号>.h5ad",
+   "used_by": [
+    "stagate T1",
+    "staligner T2",
+    "stax 1single",
+    "stage T1",
+    "stalocator T2",
+    "stamarker"
+   ]
+  },
+  "dlpfc-annotated": {
+   "source": "同 dlpfc 来源；obs 另带 layer_guess",
+   "used_by": [
+    "stagate",
+    "stamarker",
+    "c2 单切片注释"
+   ]
+  },
+  "bench": {
+   "source": "stat-benchmark-data（项目历史副本；原始出处未在本机记录）",
+   "used_by": [
+    "diff test",
+    "ARI 打分"
+   ]
+  },
+  "c2": {
+   "source": "论文案例数据（项目历史副本）",
+   "used_by": [
+    "c2 单切片注释"
+   ]
+  },
+  "c3": {
+   "source": "论文案例数据（项目历史副本）",
+   "used_by": [
+    "c3 四片对齐"
+   ]
+  },
+  "c4": {
+   "source": "论文案例数据（项目历史副本）",
+   "used_by": [
+    "c4 MERFISH 细胞级映射"
+   ]
+  },
+  "c5": {
+   "source": "论文案例数据（项目历史副本）",
+   "used_by": [
+    "c5 STASCAN 输入"
+   ]
+  },
+  "c6": {
+   "source": "论文案例数据（项目历史副本）",
+   "used_by": [
+    "c6 RNA+ATAC 配对"
+   ]
+  },
+  "c7": {
+   "source": "论文案例数据（项目历史副本）",
+   "used_by": [
+    "c7 人-猕猴标签转移"
+   ]
+  },
+  "c8": {
+   "source": "论文案例数据（项目历史副本）",
+   "used_by": [
+    "c8 鼠胚切片对齐"
+   ]
+  },
+  "3d": {
+   "source": "viewer 演示数据（项目历史副本）",
+   "used_by": [
+    "3D 视图"
+   ]
+  },
+  "stereo": {
+   "source": "viewer 演示数据（项目历史副本）",
+   "used_by": [
+    "Stereo-seq 演示"
+   ]
+  },
+  "crc-hd": {
+   "source": "09-crc-hd（项目历史副本）",
+   "used_by": [
+    "结直肠癌演示"
+   ]
+  },
+  "camus": {
+   "source": "08-camus-merfish（项目历史副本）",
+   "used_by": [
+    "CAMUS scATAC"
+   ]
+  },
+  "stagate": {
+   "source": "https://drive.google.com/drive/folders/10lhz5VY7YfvHrtV40MwaqLmWz56U9eBP",
+   "used_by": [
+    "stagate"
+   ]
+  },
+  "staligner": {
+   "source": "https://drive.google.com/drive/folders/1Omte1adVFzyRDw7VloOAQYwtv_NjdWcG",
+   "used_by": [
+    "staligner"
+   ]
+  },
+  "stax": {
+   "source": "https://drive.google.com/drive/folders/18tcl-PRdK9j-W59GUPdsKgy_04IJvz05",
+   "used_by": [
+    "stax"
+   ]
+  },
+  "stacame": {
+   "source": "T4 https://drive.google.com/uc?id=1C3Ace2tkCJMX2qOVOPlimKMUJDa1fMMy （4_Cortex.zip）；T1/T2/T3 项目历史副本",
+   "used_by": [
+    "stacame"
+   ]
+  },
+  "stadiffuser": {
+   "source": "https://drive.google.com/uc?export=download&id=1Jal1XfMjiUqiiwWp4zraWHW8txff0eUQ",
+   "used_by": [
+    "stadiffuser T1"
+   ]
+  },
+  "stamapper": {
+   "source": "https://drive.google.com/drive/folders/1xP3Fh94AwKu4OsH3khGq-KEw0VCoiRnL （MERFISH_hypothalamic.zip）",
+   "used_by": [
+    "stamapper T1"
+   ]
+  },
+  "stamo": {
+   "source": "06-stamo/data（项目历史副本）；GTF: GENCODE mouse M25",
+   "used_by": [
+    "stamo T1"
+   ]
+  },
+  "stavelo": {
+   "source": "dlpfc-bench/annotated、case-data/stavelo-src",
+   "used_by": [
+    "stavelo T1",
+    "stavelo T4"
+   ]
+  },
+  "stavag": {
+   "source": "tutorial-data（项目历史副本）",
+   "used_by": [
+    "stavag Case I"
+   ]
+  },
+  "stage": {
+   "source": "同 dlpfc",
+   "used_by": [
+    "stage T1"
+   ]
+  },
+  "stalocator": {
+   "source": "tutorial-data/stalocator（项目历史副本）",
+   "used_by": [
+    "stalocator T2"
+   ]
+  },
+  "stamarker": {
+   "source": "同 dlpfc",
+   "used_by": [
+    "stamarker"
+   ]
+  },
+  "stascan": {
+   "source": "https://raw.githubusercontent.com/AbbyWY/STASCAN/master/Vignettes/Fawkner-Corbett_Intestinal_Slide6/",
+   "used_by": [
+    "stascan demo1"
+   ]
+  },
+  "seareg": {
+   "source": "https://github.com/zhanglabtools/SEAREG.git @ 1da4419 — data/<dataset>/counts.h5ad.gz + motifs.h5.gz",
+   "used_by": [
+    "seareg T1–T6"
+   ]
+  }
+ },
+ "entries": [
+  {"path": "3d/S11_cellbin_demo.h5ad", "group": "3d", "bytes": 5054698, "shape": [25208, 1000]},
+  {"path": "3d/S11_live_demo.h5ad", "group": "3d", "bytes": 5054978, "shape": [25208, 1000]},
+  {"path": "3d/mouse_E95_demo.h5ad", "group": "3d", "bytes": 15602449, "shape": null},
+  {"path": "DLPFC_151673/h5ad/DLPFC_151673_annotated.h5ad", "group": "dlpfc-annotated", "bytes": 30982550, "link": "/disk1/dabiao/axiomics-projects/dlpfc-bench/annotated/DLPFC_151673_annotated.h5ad", "shape": [3639, 33538]},
+  {"path": "bench/breast_cancer.h5ad", "group": "bench", "bytes": 297067574, "link": "../../../project/stat-benchmark-data/raw/Data/breast_cancer/breast_cancer.h5ad", "shape": [160286, 306]},
+  {"path": "bench/breast_cancer_no_celltype.h5ad", "group": "bench", "bytes": 296905344, "link": "../../../project/stat-benchmark-data/raw/Data/breast_cancer/breast_cancer_no_celltype.h5ad", "shape": [160286, 306]},
+  {"path": "bench/breast_cancer_reference.h5ad", "group": "bench", "bytes": 11346575, "link": "../../../project/stat-benchmark-data/raw/Data/breast_cancer/breast_cancer_reference.h5ad", "shape": [26031, 307]},
+  {"path": "bench/dlpfc.h5ad", "group": "bench", "bytes": 119985042, "link": "../../../project/stat-benchmark-data/raw/Data/dlpfc/dlpfc.h5ad", "shape": [3611, 33538]},
+  {"path": "bench/dlpfc_reference.h5ad", "group": "bench", "bytes": 510336100, "link": "../../../project/stat-benchmark-data/raw/Data/dlpfc/dlpfc_reference.h5ad", "shape": [35212, 30062]},
+  {"path": "bench/dlpfc_slice_1.h5ad", "group": "bench", "bytes": 134671039, "link": "../../../project/stat-benchmark-data/raw/Data/dlpfc/dlpfc_slice_1.h5ad", "shape": [3635, 33538]},
+  {"path": "bench/dlpfc_slice_2.h5ad", "group": "bench", "bytes": 107740202, "link": "../../../project/stat-benchmark-data/raw/Data/dlpfc/dlpfc_slice_2.h5ad", "shape": [3566, 33538]},
+  {"path": "bench/dlpfc_slice_3.h5ad", "group": "bench", "bytes": 109315811, "link": "../../../project/stat-benchmark-data/raw/Data/dlpfc/dlpfc_slice_3.h5ad", "shape": [3431, 33538]},
+  {"path": "bench/ground_truth/breast_cancer_celltype.csv", "group": "bench", "bytes": 2976452, "link": "../../../../project/stat-benchmark-data/raw/Data/ground_truth/breast_cancer_celltype.csv"},
+  {"path": "bench/ground_truth/dlpfc_layer.csv", "group": "bench", "bytes": 79449, "link": "../../../../project/stat-benchmark-data/raw/Data/ground_truth/dlpfc_layer.csv"},
+  {"path": "bench/ground_truth/mouse_brain_celltype.csv", "group": "bench", "bytes": 1694349, "link": "../../../../project/stat-benchmark-data/raw/Data/ground_truth/mouse_brain_celltype.csv"},
+  {"path": "bench/ground_truth/mouse_brain_slice_2_celltype.csv", "group": "bench", "bytes": 4322428, "link": "../../../../project/stat-benchmark-data/raw/Data/ground_truth/mouse_brain_slice_2_celltype.csv"},
+  {"path": "bench/mouse_brain.h5ad", "group": "bench", "bytes": 146532316, "link": "../../../project/stat-benchmark-data/raw/Data/mouse_brain/mouse_brain.h5ad", "shape": [31982, 1122]},
+  {"path": "bench/mouse_brain_no_celltype.h5ad", "group": "bench", "bytes": 146496174, "link": "../../../project/stat-benchmark-data/raw/Data/mouse_brain/mouse_brain_no_celltype.h5ad", "shape": [31982, 1122]},
+  {"path": "bench/mouse_brain_slice_2.h5ad", "group": "bench", "bytes": 375898894, "link": "../../../project/stat-benchmark-data/raw/Data/mouse_brain/mouse_brain_slice_2.h5ad", "shape": [82083, 1122]},
+  {"path": "bench/mouse_brain_slice_2_no_celltype.h5ad", "group": "bench", "bytes": 375812651, "link": "../../../project/stat-benchmark-data/raw/Data/mouse_brain/mouse_brain_slice_2_no_celltype.h5ad", "shape": [82083, 1122]},
+  {"path": "c2/h5ad/DLPFC_151674_annotated.h5ad", "group": "c2", "bytes": 135186062, "shape": [3673, 33538]},
+  {"path": "c3/h5ad/four_slices.h5ad", "group": "c3", "bytes": 253974012, "shape": [14364, 33538]},
+  {"path": "c4/h5ad/merfish.h5ad", "group": "c4", "bytes": 26195504, "shape": [31340, 160]},
+  {"path": "c5/h5ad/vignette_fawkner.h5ad", "group": "c5", "bytes": 58496, "shape": [346, 1]},
+  {"path": "c5/priors/cell2location/Cell2location_prelabelling.txt", "group": "c5", "bytes": 39107},
+  {"path": "c5/priors/cell2location/Seurat_prelabelling.txt", "group": "c5", "bytes": 39107},
+  {"path": "c5/priors/seurat/Cell2location_prelabelling.txt", "group": "c5", "bytes": 18461},
+  {"path": "c5/priors/seurat/Seurat_prelabelling.txt", "group": "c5", "bytes": 18461},
+  {"path": "c6/h5ad/P22_H3K27ac_RNA.h5ad", "group": "c6", "bytes": 36202763, "link": "../../../06-stamo/data/P22_H3K27ac_RNA.h5ad", "shape": [9370, 23415]},
+  {"path": "c7/h5ad/human_151673_modified.h5ad", "group": "c7", "bytes": 118321123, "link": "../../../case-data/stacame/1_DLPFC/Human/human_151673_modified.h5ad", "shape": [3611, 18002]},
+  {"path": "c8/h5ad/adata_us_bin50_anno.h5ad", "group": "c8", "bytes": 53749977, "shape": [6063, 23881]},
+  {"path": "c8/stavelo_inputs/T4_E10.5_aligned_to_PC.h5ad", "group": "c8", "bytes": 136286897, "shape": [8773, 23502]},
+  {"path": "c8/stavelo_inputs/alignment_ref_index.csv", "group": "c8", "bytes": 171364},
+  {"path": "c8/stavelo_inputs/alignment_symbols.csv", "group": "c8", "bytes": 171365},
+  {"path": "camus/atac_gene_activity.h5ad", "group": "camus", "bytes": 88364449, "link": "../../07-camus/data/atac_gene_activity.h5ad", "shape": [4816, 60606]},
+  {"path": "camus/atac_peaks.h5ad", "group": "camus", "bytes": 79985751, "link": "../../07-camus/data/atac_peaks.h5ad", "shape": [4816, 108377]},
+  {"path": "camus/rna_reference.h5ad", "group": "camus", "bytes": 23436557, "link": "../../07-camus/data/rna_reference.h5ad", "shape": [4815, 29095]},
+  {"path": "crc-hd/P1_CRC_8um.h5ad", "group": "crc-hd", "bytes": 414176249, "link": "../../09-crc-hd/data/P1/P1_CRC_8um.h5ad", "shape": [507684, 18085]},
+  {"path": "crc-hd/P1_CRC_8um_labels.h5ad", "group": "crc-hd", "bytes": 21962904, "link": "../../09-crc-hd/data/P1/P1_CRC_8um_labels.h5ad", "shape": [507684, 1]},
+  {"path": "crc-hd/P1_synth.h5ad", "group": "crc-hd", "bytes": 54037502, "link": "../../09-crc-hd/data/P1_synth.h5ad", "shape": [507684, 300]},
+  {"path": "crc-hd/P2_CRC_8um_labels.h5ad", "group": "crc-hd", "bytes": 23690575, "link": "../../09-crc-hd/data/P2/P2_CRC_8um_labels.h5ad", "shape": [545913, 1]},
+  {"path": "crc-hd/P5_CRC_8um_labels.h5ad", "group": "crc-hd", "bytes": 23509392, "link": "../../09-crc-hd/data/P5/P5_CRC_8um_labels.h5ad", "shape": [541968, 1]},
+  {"path": "dlpfc/DLPFC_151507.h5ad", "group": "dlpfc", "bytes": 103638206, "shape": [4226, 33538]},
+  {"path": "dlpfc/DLPFC_151508.h5ad", "group": "dlpfc", "bytes": 97757796, "shape": [4384, 33538]},
+  {"path": "dlpfc/DLPFC_151509.h5ad", "group": "dlpfc", "bytes": 110955233, "shape": [4789, 33538]},
+  {"path": "dlpfc/DLPFC_151510.h5ad", "group": "dlpfc", "bytes": 106730998, "shape": [4634, 33538]},
+  {"path": "dlpfc/DLPFC_151669.h5ad", "group": "dlpfc", "bytes": 108625433, "shape": [3661, 33538]},
+  {"path": "dlpfc/DLPFC_151670.h5ad", "group": "dlpfc", "bytes": 102754118, "shape": [3498, 33538]},
+  {"path": "dlpfc/DLPFC_151671.h5ad", "group": "dlpfc", "bytes": 117049626, "shape": [4110, 33538]},
+  {"path": "dlpfc/DLPFC_151672.h5ad", "group": "dlpfc", "bytes": 112411251, "shape": [4015, 33538]},
+  {"path": "dlpfc/DLPFC_151673.h5ad", "group": "dlpfc", "bytes": 120068315, "link": "../../dlpfc-bench/raw/DLPFC_151673.h5ad", "shape": [3639, 33538]},
+  {"path": "dlpfc/DLPFC_151674.h5ad", "group": "dlpfc", "bytes": 135177381, "link": "../../dlpfc-bench/raw/DLPFC_151674.h5ad", "shape": [3673, 33538]},
+  {"path": "dlpfc/DLPFC_151675.h5ad", "group": "dlpfc", "bytes": 107830700, "link": "../../dlpfc-bench/raw/DLPFC_151675.h5ad", "shape": [3592, 33538]},
+  {"path": "dlpfc/DLPFC_151676.h5ad", "group": "dlpfc", "bytes": 109481688, "link": "../../dlpfc-bench/raw/DLPFC_151676.h5ad", "shape": [3460, 33538]},
+  {"path": "stereo/E7-9h_cellbin_tdr_v2.h5ad", "group": "stereo", "bytes": 513301759, "link": "../../../project/stagent-data/drosophila/E7-9h_cellbin_tdr_v2.h5ad", "shape": [25921, 8136]},
+  {"path": "tutorial/seareg/Embryo_multislice/counts.h5ad", "group": "seareg", "bytes": 126407123, "shape": [7118, 120380]},
+  {"path": "tutorial/seareg/ME13_ATAC_2275/counts.h5ad", "group": "seareg", "bytes": 145283024, "shape": [2275, 31285]},
+  {"path": "tutorial/seareg/ME13_ATAC_2275/motifs.h5", "group": "seareg", "bytes": 9977886},
+  {"path": "tutorial/seareg/ME13_joint_2187/counts.h5ad", "group": "seareg", "bytes": 48438520, "shape": [2187, 25475]},
+  {"path": "tutorial/seareg/ME13_joint_2187/motifs.h5", "group": "seareg", "bytes": 8280121},
+  {"path": "tutorial/seareg/P22_ATAC/counts.h5ad", "group": "seareg", "bytes": 400931704, "shape": [9215, 110596]},
+  {"path": "tutorial/seareg/P22_ATAC/motifs.h5", "group": "seareg", "bytes": 32296854},
+  {"path": "tutorial/seareg/P22_H3K27ac/counts.h5ad", "group": "seareg", "bytes": 240590296, "shape": [9370, 87043]},
+  {"path": "tutorial/seareg/P22_H3K27ac/motifs.h5", "group": "seareg", "bytes": 25735718},
+  {"path": "tutorial/seareg/Tonsil/counts.h5ad", "group": "seareg", "bytes": 45025332, "shape": [2488, 25362]},
+  {"path": "tutorial/seareg/Tonsil/motifs.h5", "group": "seareg", "bytes": 8125558},
+  {"path": "tutorial/stacame/Human/MERFISH_Fang2022Conservation_human1_modified.h5ad", "group": "stacame", "bytes": 17637232, "shape": [986, 3907]},
+  {"path": "tutorial/stacame/Mouse/MERFISH_Fang2022Conservation_mouse1_modified.h5ad", "group": "stacame", "bytes": 5786814, "shape": [3354, 234]},
+  {"path": "tutorial/stacame/Mouse_Human.tsv", "group": "stacame", "bytes": 1665241},
+  {"path": "tutorial/stacame/hippocampus/2_Hippocampus.zip", "group": "stacame", "bytes": 403890829},
+  {"path": "tutorial/stacame/human_151673_modified.h5ad", "group": "stacame", "bytes": 118321123, "link": "../../../case-data/stacame/1_DLPFC/Human/human_151673_modified.h5ad", "shape": [3611, 18002]},
+  {"path": "tutorial/stacame/human_region_list.csv", "group": "stacame", "bytes": 297},
+  {"path": "tutorial/stacame/macaque_T127_DLPFC.h5ad", "group": "stacame", "bytes": 69962745, "link": "../../../case-data/stacame/1_DLPFC/Macaque/macaque_T127_DLPFC.h5ad", "shape": [18375, 15096]},
+  {"path": "tutorial/stacame/mouse_human_homo_region.csv", "group": "stacame", "bytes": 140},
+  {"path": "tutorial/stacame/mouse_region_list.csv", "group": "stacame", "bytes": 260},
+  {"path": "tutorial/stadiffuser/adata_raw.h5ad", "group": "stadiffuser", "bytes": 63529372, "shape": [3431, 3000]},
+  {"path": "tutorial/stagate/DLPFC_151676.h5ad", "group": "stagate", "bytes": 109481688, "link": "../../dlpfc/DLPFC_151676.h5ad", "shape": [3460, 33538]},
+  {"path": "tutorial/stagate/Data/3D Hippo/3D_Hippo_expression.txt", "group": "stagate", "bytes": 411275553},
+  {"path": "tutorial/stagate/Data/3D Hippo/ICP_Align_Coor.txt", "group": "stagate", "bytes": 769551},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151507_truth.txt", "group": "stagate", "bytes": 116523},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151508_truth.txt", "group": "stagate", "bytes": 121731},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151509_truth.txt", "group": "stagate", "bytes": 133255},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151510_truth.txt", "group": "stagate", "bytes": 128559},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151669_truth.txt", "group": "stagate", "bytes": 101183},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151670_truth.txt", "group": "stagate", "bytes": 96801},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151671_truth.txt", "group": "stagate", "bytes": 112716},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151672_truth.txt", "group": "stagate", "bytes": 109536},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151673_truth.txt", "group": "stagate", "bytes": 99131},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151674_truth.txt", "group": "stagate", "bytes": 99453},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151675_truth.txt", "group": "stagate", "bytes": 97134},
+  {"path": "tutorial/stagate/Data/DLPFC_annotations/151676_truth.txt", "group": "stagate", "bytes": 94012},
+  {"path": "tutorial/stagate/Data/STARmap/Annotation_STARmap_20180505_BY3_1k.txt", "group": "stagate", "bytes": 69356},
+  {"path": "tutorial/stagate/Data/STARmap/STARmap_20180505_BY3_1k.h5ad", "group": "stagate", "bytes": 5090056, "shape": [1207, 1020]},
+  {"path": "tutorial/stagate/Data/Slide-seqV2_MoB/used_barcodes.txt", "group": "stagate", "bytes": 322224},
+  {"path": "tutorial/stagate/Data/Stereo-seq_MoB/used_barcodes.txt", "group": "stagate", "bytes": 218507},
+  {"path": "tutorial/stage/DLPFC_151676.h5ad", "group": "stage", "bytes": 109481688, "link": "../../dlpfc/DLPFC_151676.h5ad", "shape": [3460, 33538]},
+  {"path": "tutorial/staligner/3d/SlideSeq_7pucks_raw_h5ad.zip", "group": "staligner", "bytes": 101872088},
+  {"path": "tutorial/staligner/cross_platform/Slide-seqV2_MoB.h5ad", "group": "staligner", "bytes": 1711574224, "shape": [20139, 21220]},
+  {"path": "tutorial/staligner/cross_platform/Stereo-seq_MoB.h5ad", "group": "staligner", "bytes": 2074209640, "shape": [19109, 27106]},
+  {"path": "tutorial/staligner/four_slices.h5ad", "group": "staligner", "bytes": 253974012, "link": "../../c3/h5ad/four_slices.h5ad", "shape": [14364, 33538]},
+  {"path": "tutorial/stalocator/DLPFC_151673.h5ad", "group": "stalocator", "bytes": 120068315, "link": "../../dlpfc/DLPFC_151673.h5ad", "shape": [3639, 33538]},
+  {"path": "tutorial/stalocator/M1_scRNAseq_down_1w.h5ad", "group": "stalocator", "bytes": 441047360, "link": "../../../tutorial-data/stalocator/Fig3_brain_cortex/M1_scRNAseq_down_1w.h5ad", "shape": [10000, 50281]},
+  {"path": "tutorial/stalocator/MTG_scRNAseq_down_1w.h5ad", "group": "stalocator", "bytes": 451569088, "link": "../../../tutorial-data/stalocator/Fig3_brain_cortex/MTG_scRNAseq_down_1w.h5ad", "shape": [10000, 36601]},
+  {"path": "tutorial/stamapper/MERFISH_hypothalamic_15.h5ad", "group": "stamapper", "bytes": 25772610, "shape": [18586, 161]},
+  {"path": "tutorial/stamapper/hypothalamic_sc.h5ad", "group": "stamapper", "bytes": 655925114, "link": "../../../08-camus-merfish/data/rna-reference.h5ad", "shape": [30370, 20320]},
+  {"path": "tutorial/stamarker/DLPFC_151507.h5ad", "group": "stamarker", "bytes": 103638206, "link": "../../dlpfc/DLPFC_151507.h5ad", "shape": [4226, 33538]},
+  {"path": "tutorial/stamo/P22_H3K27ac_RNA.h5ad", "group": "stamo", "bytes": 36202763, "link": "../../../06-stamo/data/P22_H3K27ac_RNA.h5ad", "shape": [9370, 23415]},
+  {"path": "tutorial/stamo/P22_H3K27ac_cuttag.h5ad", "group": "stamo", "bytes": 51420576, "link": "../../../06-stamo/data/P22_H3K27ac_cuttag.h5ad", "shape": [9370, 125158]},
+  {"path": "tutorial/stamo/gencode.vM25.chr_patch_hapl_scaff.annotation.gtf.gz", "group": "stamo", "bytes": 28867067},
+  {"path": "tutorial/stascan/A6.jpg", "group": "stascan", "bytes": 18782880},
+  {"path": "tutorial/stascan/Cell2location_prelabelling.txt", "group": "stascan", "bytes": 39107},
+  {"path": "tutorial/stascan/Seurat_prelabelling.txt", "group": "stascan", "bytes": 18461},
+  {"path": "tutorial/stascan/Simulated_A7.jpg", "group": "stascan", "bytes": 11906133},
+  {"path": "tutorial/stascan/Simulated_tissue_positions_list.csv", "group": "stascan", "bytes": 184766},
+  {"path": "tutorial/stascan/tissue_positions_list.csv", "group": "stascan", "bytes": 184766},
+  {"path": "tutorial/stavag/cscc_P2_rep1.h5ad", "group": "stavag", "bytes": 15459460, "link": "../../../tutorial-data/stavag/cscc_P2_rep1.h5ad", "shape": [666, 17138]},
+  {"path": "tutorial/stavelo/DLPFC_151676_velo_in_tissue.h5ad", "group": "stavelo", "bytes": 98221899, "link": "../../../dlpfc-bench/annotated/DLPFC_151676_velo_in_tissue.h5ad", "shape": [3455, 70116]},
+  {"path": "tutorial/stavelo/mouse_E95_stereoseq.h5ad", "group": "stavelo", "bytes": 53750817, "link": "../../../case-data/stavelo-src/T4_E9.5/adata_us_bin50_anno.h5ad", "shape": [6063, 23881]},
+  {"path": "tutorial/stax/DLPFC_151507.h5ad", "group": "stax", "bytes": 103638206, "link": "../../dlpfc/DLPFC_151507.h5ad", "shape": [4226, 33538]},
+  {"path": "tutorial/stax/DLPFC_151508.h5ad", "group": "stax", "bytes": 97757796, "link": "../../dlpfc/DLPFC_151508.h5ad", "shape": [4384, 33538]},
+  {"path": "tutorial/stax/DLPFC_151509.h5ad", "group": "stax", "bytes": 110955233, "link": "../../dlpfc/DLPFC_151509.h5ad", "shape": [4789, 33538]},
+  {"path": "tutorial/stax/DLPFC_151510.h5ad", "group": "stax", "bytes": 106730998, "link": "../../dlpfc/DLPFC_151510.h5ad", "shape": [4634, 33538]},
+  {"path": "tutorial/stax/DLPFC_151669.h5ad", "group": "stax", "bytes": 108625433, "link": "../../dlpfc/DLPFC_151669.h5ad", "shape": [3661, 33538]},
+  {"path": "tutorial/stax/DLPFC_151670.h5ad", "group": "stax", "bytes": 102754118, "link": "../../dlpfc/DLPFC_151670.h5ad", "shape": [3498, 33538]},
+  {"path": "tutorial/stax/DLPFC_151671.h5ad", "group": "stax", "bytes": 117049626, "link": "../../dlpfc/DLPFC_151671.h5ad", "shape": [4110, 33538]},
+  {"path": "tutorial/stax/DLPFC_151672.h5ad", "group": "stax", "bytes": 112411251, "link": "../../dlpfc/DLPFC_151672.h5ad", "shape": [4015, 33538]},
+  {"path": "tutorial/stax/DLPFC_151673.h5ad", "group": "stax", "bytes": 120068315, "link": "../../dlpfc/DLPFC_151673.h5ad", "shape": [3639, 33538]},
+  {"path": "tutorial/stax/DLPFC_151674.h5ad", "group": "stax", "bytes": 135177381, "link": "../../dlpfc/DLPFC_151674.h5ad", "shape": [3673, 33538]},
+  {"path": "tutorial/stax/DLPFC_151675.h5ad", "group": "stax", "bytes": 107830700, "link": "../../dlpfc/DLPFC_151675.h5ad", "shape": [3592, 33538]},
+  {"path": "tutorial/stax/DLPFC_151676.h5ad", "group": "stax", "bytes": 109481688, "link": "../../dlpfc/DLPFC_151676.h5ad", "shape": [3460, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151507.h5ad", "group": "stax", "bytes": 27321436, "shape": [4226, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151508.h5ad", "group": "stax", "bytes": 25724561, "shape": [4384, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151509.h5ad", "group": "stax", "bytes": 30425268, "shape": [4789, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151510.h5ad", "group": "stax", "bytes": 29321622, "shape": [4634, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151669.h5ad", "group": "stax", "bytes": 27153338, "shape": [3661, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151670.h5ad", "group": "stax", "bytes": 25288602, "shape": [3498, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151671.h5ad", "group": "stax", "bytes": 30146678, "shape": [4110, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151672.h5ad", "group": "stax", "bytes": 28891198, "shape": [4015, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151673.h5ad", "group": "stax", "bytes": 30990422, "shape": [3639, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151674.h5ad", "group": "stax", "bytes": 34422556, "shape": [3673, 33538]},
+  {"path": "tutorial/stax/Data/1single/DLPFC/151675.h5ad", "group": "stax", "bytes": 27093632, "shape": [3592, 33538]}
+ ]
+}

@@ -21,6 +21,10 @@ else
   ruff check src tests tools
 fi
 
+say "dataset manifest"
+# 只校验清单本身的形状，不要求本机有数据；清单坏了要在这里就红。
+python tools/data_check.py --lint
+
 say "unit tests (no device)"
 python -m tests.quick
 

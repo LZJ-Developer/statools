@@ -1,5 +1,7 @@
-> **快照，不是权威。** 本文件是 `viewer-datasets/INDEX.md` 在 2026-11-19 的逐字副本，
-> 目的是让一台新机器在没有数据集 checkout 的情况下也能把它们重新下载下来。
+> **附录，不是判据。** 本文件是 `viewer-datasets/INDEX.md` 在 2026-11-19 的逐字副本，
+> 供没有数据集 checkout 的人离线查阅"有哪些数据、从哪来"。
+> **判据是 `docs/datasets/manifest.json` + `python tools/data_check.py`**：它们按磁盘实况
+> 记录路径、字节数与 `X` 形状，能回答"这台机器上到底齐不齐"。两者不一致时以自查结果为准，
 > 数据集有增删时以 checkout 里的 `viewer-datasets/INDEX.md` 为准，并把本副本同步过来。
 
 # 数据索引

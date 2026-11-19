@@ -78,6 +78,7 @@ python -m statools schema                       # every registered tool's signat
 
 python -m tests.quick                           # device-free unit tier (~2 s)
 python -m tests.quick mnn                       # substring filter on test names
+python tools/data_check.py                      # local dataset present/shape check (0/77/1/2)
 
 python -m tests.check_epoch                     # one L0 differential check (needs a GPU)
 python -m tests.check_all                       # every tests/check_*.py, 900 s each

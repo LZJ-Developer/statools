@@ -18,6 +18,28 @@ export STATOOLS_DATA=/path/to/viewer-datasets     # 目录下应有 dlpfc/ tutor
 python tools/run_l2_stagate.py                    # 缺配置时会直接说缺哪一项
 ```
 
+## 先跑一次自查，再跑驱动
+
+L2 驱动一次只报一个缺失，拷完 9 GB 想知道"到底少了什么"时太慢。用自查：
+
+```bash
+python tools/data_check.py              # 只列问题 + 汇总
+python tools/data_check.py --all        # 逐项
+python tools/data_check.py --only seareg # 路径子串过滤
+python tools/data_check.py --root /mnt/ax   # 检查候选目录，先比再拷
+```
+
+清单是 `docs/datasets/manifest.json`（141 项：路径、字节数、`X` 形状、来源、被谁用；
+矩阵与真值标签、坐标表都在内，跑出来的结果不在）。更新用
+`python tools/data_check.py --refresh`：只重读磁盘上的字节数与形状，不动来源分组。
+退出码沿用本仓库的四态：`0` 全部核对通过；`77` 有缺失或形状未能验证（**不是通过**）；
+`1` 文件在但大小或形状不对；`2` 清单本身有问题。缺 `h5py` 时降级为只核大小，结果计入 77。
+
+清单里有 59 项是符号链接，其中 49 项的主副本在数据根之外——`../dlpfc-bench`、
+`../06-stamo`、`../07-camus`、`../08-camus-merfish`、`../09-crc-hd`、`../case-data`、
+`../tutorial-data`、`../project/stat-benchmark-data`。**只拷 `viewer-datasets` 会得到一堆断链**，
+自查会把它们报成 `missing` 并打印链接本来的目标，照那个清单补齐。
+
 ## 本仓库用到的文件
 
 路径相对于 `STATOOLS_DATA`。`→` 表示该文件在数据集目录里是指向别处的符号链接，
