@@ -90,7 +90,10 @@ uvx ruff check src tests tools                  # lint (ruff is not installed in
 
 There is no pytest and no test dependency: `tests/quick` is a hand-rolled
 runner over plain `test_*` functions, and every `tests/check_*.py` is a script
-whose **exit code is the verdict**. `check_all` runs each check in a child
+whose **exit code is the verdict** — 0 pass, 77 skip (a reference or fixture is
+absent; the skipped part is unverified and is *not* a pass), anything else
+fail. `check_all` counts those four states separately and `--strict` makes a
+skip fail. `check_all` runs each check in a child
 process with a deadline because a GPU shader with a zero grid stride stops the
 queue instead of erroring — a hang must be reported as a failed check, not as a
 terminal that never returns.

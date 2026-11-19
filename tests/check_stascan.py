@@ -60,13 +60,24 @@ No wall-clock is measured anywhere: the machine is shared, so a timing here
 would be noise. A cost claim below is a flop count, not seconds.
 """
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
 
 from statools.kernels.core import Device, U, fbits
-from statools.kernels.stascan_net import (CHANNELS, CONV_INDEX, HIDDEN, POOL_AFTER, StascanNet,
-                         keras_conv_weights)
+from statools.kernels.stascan_net import (
+    CHANNELS,
+    CONV_INDEX,
+    HIDDEN,
+    POOL_AFTER,
+    StascanNet,
+    keras_conv_weights,
+)
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests import SKIP
+
 
 # The checkpoint lives outside the repo, in the .statools tree the toolchain
 # also looks for beside the checkout (config/toolchain.mjs). Point
@@ -672,12 +683,12 @@ def keras_case(dev, path=KERAS_H5):
     try:
         import h5py  # noqa: F401, PLC0415
     except ImportError:
-        print("\nreal Keras weights: skipped (no h5py; "
-              "`uv run --with numpy --with wgpu --with h5py`)")
-        return 0.0
+        print("\nreal Keras weights: SKIPPED (no h5py; "
+              "`uv run --with numpy --with wgpu --with h5py`) -- not a pass")
+        return None
     if not os.path.exists(path):
-        print(f"\nreal Keras weights: skipped ({path} is absent)")
-        return 0.0
+        print(f"\nreal Keras weights: SKIPPED ({path} is absent) -- not a pass")
+        return None
 
     rows = Rows()
     W = keras_conv_weights(path)
@@ -805,11 +816,16 @@ def main():
     worst = max(worst, loop_case(dev))
     worst = max(worst, full_case(dev))
     worst = max(worst, golden_smoke(dev))
-    worst = max(worst, keras_case(dev))
-    print(f"\nWORST OVERALL {worst:.2f}x its bar  "
-          f"{'PASS' if worst < 1.0 else 'FAIL'}")
-    return worst
+    keras = keras_case(dev)   # None when the checkpoint or h5py is absent
+    if keras is not None:
+        worst = max(worst, keras)
+    # the Keras case is the only one that proves the h5 shape mapping against
+    # the real file, so a run without it has not verified that claim
+    verdict = ("FAIL" if worst >= 1.0
+               else "PASS" if keras is not None else "SKIP")
+    print(f"\nWORST OVERALL {worst:.2f}x its bar  {verdict}")
+    return verdict
 
 
 if __name__ == "__main__":
-    raise SystemExit(0 if main() < 1.0 else 1)
+    raise SystemExit({"PASS": 0, "SKIP": SKIP, "FAIL": 1}[main()])

@@ -54,6 +54,9 @@ import numpy as np
 from statools.kernels.core import Device
 from statools.kernels.gw import STRIDE_SLOT, SemirelaxedFGW, reference
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests import SKIP
+
 FIXTURE = os.environ.get("GW_FIXTURE", "/tmp/gw_fixture")
 # survey §2.6.2: semirelaxed_fused_gromov_wasserstein at n=5000 in STAMO's own
 # call, 63 CG iterations of 2.16 s on the CPU.
@@ -301,10 +304,15 @@ def main():
 
     worst = rows.worst
     print(f"\ncheck took {time.perf_counter() - t_start:.1f} s")
-    print(f"\nWORST OVERALL {worst:.2f}x its bar  "
-          f"{'PASS' if worst < 1.0 else 'FAIL'}")
-    return worst
+    # a bar that is not met fails whatever else ran. A bar that is met while
+    # the POT section never ran is a skip, not a pass: every number here is
+    # then measured against a transcription that nothing in this process
+    # independently validated, which is the one thing that section exists for.
+    verdict = ("FAIL" if worst >= 1.0
+               else "PASS" if have_fixture else "SKIP")
+    print(f"\nWORST OVERALL {worst:.2f}x its bar  {verdict}")
+    return verdict
 
 
 if __name__ == "__main__":
-    sys.exit(0 if main() < 1.0 else 1)
+    raise SystemExit({"PASS": 0, "SKIP": SKIP, "FAIL": 1}[main()])

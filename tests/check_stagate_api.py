@@ -14,6 +14,7 @@ clustering engine) actually work.
     python -m tests.check_stagate_api
 """
 import inspect
+import os
 import sys
 import time
 import typing
@@ -27,6 +28,9 @@ from statools._schema import Param, _type_name
 from statools.errors import ToolError
 from statools.stagate import Result, _mclust_labels
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests import SKIP
+
 # The card's parameter window; the emitted schema must carry exactly this.
 RANGES = {"n_domains": (2, 20), "radius": (1, 1000),
           "n_epochs": (10, 5000), "n_hvg": (500, 10000)}
@@ -37,12 +41,17 @@ TYPES = {"spatial_key": "str", "n_domains": "int", "n_epochs": "int",
 
 class Verdict:
     def __init__(self):
-        self.n = self.failed = 0
+        self.n = self.failed = self.skipped = 0
 
     def claim(self, name, ok, detail=""):
         self.n += 1
         self.failed += not ok
         print(f"  {'ok  ' if ok else 'FAIL'} {name}{'' if ok else '  ' + str(detail)}")
+
+    def skip(self, name):
+        """A claim that could not run. Counted, printed, never passed."""
+        self.skipped += 1
+        print(f"  .... {name}")
 
 
 def fixture(seed=0):
@@ -187,8 +196,9 @@ def check_clustering_engine(V):
                 labels.shape == (150,) and sorted(set(labels.tolist())) == [0, 1, 2]
                 and info["method"] == "mclust-EEE", info)
     else:
-        print("  (mclust_py is absent: the real-engine branch is skipped, and "
-              "the no-engine assertion below is the installed behaviour)")
+        V.skip("the real mclust engine partitions three separated blobs "
+               "(mclust_py is absent: pip install statools[cluster]); the "
+               "no-engine assertion below still covers the installed behaviour")
 
     data, _truth = fixture()
     saved = sys.modules.get("mclust_py", _ABSENT)
@@ -269,8 +279,10 @@ def main():
     print("end to end (object form)")
     check_in_place(V)
     passed = V.n - V.failed
-    print(f"\n{'PASS' if not V.failed else 'FAIL'} {passed}/{V.n} claims")
-    raise SystemExit(0 if V.failed == 0 else 1)
+    verdict = "FAIL" if V.failed else "SKIP" if V.skipped else "PASS"
+    print(f"\n{verdict} {passed}/{V.n} claims"
+          + (f", {V.skipped} skipped -- unverified" if V.skipped else ""))
+    raise SystemExit({"PASS": 0, "SKIP": SKIP, "FAIL": 1}[verdict])
 
 
 if __name__ == "__main__":

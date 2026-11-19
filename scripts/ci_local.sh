@@ -29,7 +29,13 @@ for f in tests/check_stagate_api.py tests/check_stalocator_api.py \
          tests/check_stacame_api.py; do
   [ -f "$f" ] || continue
   printf '  %s\n' "$f"
-  python "$f" >/dev/null || { echo "FAILED: $f"; exit 1; }
+  rc=0
+  python "$f" >/dev/null || rc=$?
+  case "$rc" in
+    0)  ;;
+    77) echo "    skipped -- a reference it needs is absent; not a pass" ;;
+    *)  echo "    FAILED: $f (exit $rc)"; exit 1 ;;
+  esac
 done
 
 if [ "${1:-}" = "--full" ]; then

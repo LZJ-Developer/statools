@@ -178,6 +178,10 @@ python -m tests.check_all             # 逐子进程运行，默认每项 900 s
 ./scripts/ci_local.sh --full          # 另跑全部 check_*.py
 ```
 
+`check_all` 只看退出码，四种状态分开计数：PASS、SKIP、FAIL、TIMEOUT。SKIP 表示
+缺参考实现或 fixture，那一部分没有被验证，**不算通过**，也不计入通过数；退出码 77。
+加 `--strict` 让 SKIP 判失败，发布验收用这个参数。
+
 `ci_local.sh` 的 GPU 检查需要相应 extras、上游参考与驱动环境。
 L0t 使用独立的 torch 参考环境，不能把 torch 加回库的运行依赖。
 L2 使用机器本地配置的数据路径；`tools/` 不进入 wheel，但部分 checkout 检查依赖它。

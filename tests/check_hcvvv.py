@@ -36,12 +36,17 @@ tie-free case below is the same arithmetic without the data dependency.
     python -m tests.check_hcvvv            # or: python -m tests.check_all --only hcvvv
 """
 import importlib
+import os
+import sys
 import time
 
 import numpy as np
 from scipy.cluster.hierarchy import fcluster
 
 from statools._hcvvv import _hcvvv_alpha, install, linkage_vvv
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests import SKIP
 
 EXACT = 1e-12          # heights: the two paths sum p terms in a different order
 TREE_TOL = 1e-13       # tie-free merge heights, stated where the port is used
@@ -221,7 +226,7 @@ def main():
         print("  .... mclust_py is not installed: pip install statools[cluster]")
         print("\nSKIP  check_hcvvv -- the oracle is not installed "
               "(this is not a pass)")
-        raise SystemExit(0)
+        raise SystemExit(SKIP)
     check_tie_free(V, hc)
     check_exact_path(V, hc)
     check_single_column(V, hc)

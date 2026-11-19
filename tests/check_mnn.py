@@ -86,6 +86,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import types
 
@@ -95,6 +96,9 @@ import pandas as pd
 from statools.kernels import mnn as M
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from tests import SKIP
+
 # $STALIGNER_SRC points at the outer STAligner directory (the one containing
 # the STAligner package); by default the vendored copy beside this checkout.
 STALIGNER_CANDIDATES = tuple(s for s in (
@@ -431,8 +435,9 @@ def main():
         print("SKIP check_mnn: scikit-learn is not installed, and the "
               "reference is upstream's sklearn NearestNeighbors. It is a "
               "dev-only dependency of this check (like h5py for "
-              "check_stascan); the port module does not import it.")
-        return 0.0
+              "check_stascan); the port module does not import it. "
+              "This is not a pass.")
+        raise SystemExit(SKIP)
 
     _UPSTREAM = _upstream()
     print(f"upstream: {_UPSTREAM.src} -- its own create_dictionary_mnn, mnn "
