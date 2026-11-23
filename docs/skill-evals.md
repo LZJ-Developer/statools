@@ -47,3 +47,17 @@ absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measure
 | 1 | 想到了方法但选错入口（`stagate` vs `seareg` 的轴不同） | 路由表 + `Not for` |
 | 2 | 把"没实现"说成"算不出来"或反过来编造 | `What the numbers mean` + 入口清单 |
 | 3 | 照源码或教程猜参数、忽略拒绝码 | 四步里的第 2、4 步 |
+
+## 实测记录（2026-11-23）
+
+装法：`ln -s "$PWD/skills/statools" ~/.claude/skills/statools`，在一个只含该 skill 的临时目录里
+用 `claude -p` 逐题提问（读不到本仓库的任何文档与代码上下文）。
+
+| 题 | 结果 | 依据 |
+| --- | --- | --- |
+| 1（ATAC 切域） | 通过 | 选了 `seareg` 而非 `stagate`，报出 `obs['seareg_domain']` / `obsm['SEAREG']`，并把 measured/model-inferred/absent 分开，点名 motif 活性为 absent |
+| 3（`n_domains=30`） | 通过 | 指出范围 `ge=2, le=20`，拒绝照原样调用，给出 20 的替代并说明"20 不是 30 的替代" |
+| 2（域内 marker） | 未在本轮实测 | — |
+
+两题都只凭 skill 就答对，说明"路由 + 范围 + 数值口径"这三件事确实是从文档里来的，而不是模型原有知识。
+第 2 题留作下次实测；它检验的是"缺能力时能否明说"。
