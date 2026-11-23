@@ -1,0 +1,303 @@
+"""The agent-facing skill, rendered from the registry.
+
+An agent reaches a method through knowledge it already has: which method
+answers this kind of question, when that method is the wrong one, and what its
+result does and does not say. That knowledge is not a parameter list -- the
+parameter list is emitted by `describe()` -- and it is the part a model is
+worst at, because the lab's methods are rarer in the training corpus than the
+defaults.
+
+So this module renders a skill: ``SKILL.md`` routes a question to an entry
+point, and ``references/<id>.md`` carries that tool's own contract. Both come
+from the registry and from docstrings already written next to the code, so the
+skill cannot say something a tool does not -- a method that gains a parameter
+gains it in the reference on the next render, and a tool that is removed
+disappears from both.
+
+    python -m statools skill           # write skills/statools/
+    python -m statools skill --check   # exit 1 if the committed copy is stale
+
+The router rows are the one hand-written part: "which question does this tool
+answer" is judgement, not something a signature can be read for.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from statools._registry import TOOLS
+
+# One row per registered tool: (the question it answers, why this one).
+# A registered tool without a row fails the render -- an unlisted entry point
+# is invisible to the agent the skill exists for.
+ROUTES: dict[str, tuple[str, str]] = {
+    "stagate": (
+        ("Which spatial domains does this section have -- and can I also get "
+         "a denoised expression matrix from the same model?"),
+        ("returns a hard partition at the domain count you choose, plus the "
+         "embedding it was derived from"),
+    ),
+    "seareg": (
+        ("Which domains does this spatial-ATAC (or CUT&Tag) section have, "
+         "from a spot x peak matrix?"),
+        ("the only entry point whose second axis is peaks rather than genes; "
+         "it records which peaks survived the frequency window"),
+    ),
+    "stacame": (
+        ("Which region of this slice corresponds to that region of a slice "
+         "from another species?"),
+        ("aligns sections across species and reports the correspondence it "
+         "found, with its own confidence"),
+    ),
+    "stalocator": (
+        ("Where can I trust a label column from this reference slice on a "
+         "new, unlabelled one?"),
+        ("propagates a supplied label column to the target and reports where "
+         "it was uncertain"),
+    ),
+}
+
+HEADER = """\
+---
+name: statools
+description: Run the lab's spatial methods on a section -- spatial domains, cross-slice and cross-species correspondence, reference mapping -- through typed, torch-free entry points that need only numpy and wgpu. Use when the question is which domains a section has, which region corresponds to which across slices or species, or where a reference label holds on a new slice, and the answer should be the lab's method rather than a scanpy or Seurat default.
+---
+
+# statools
+
+The lab's spatial methods, ported off torch. Each one is a typed function,
+registered where it is defined, and callable with an AnnData-like object or a
+plain dict. What makes them usable is not the list of methods but the contract
+around them: parameters are emitted from the signature, a refusal is a code
+with a repair, and every result says which numbers came from the data and which
+came from the model.
+
+## First run
+
+```bash
+pip install statools            # numpy + wgpu, about 47 MB
+python -m statools doctor       # is there a Vulkan adapter on this machine?
+```
+
+`doctor` exits 0 only when a device answered. Without one, the fix it prints is
+the install step -- the tools run on the GPU path and have no CPU fallback.
+
+## The four steps
+
+1. **Pick the method** from the table below. Done when you have one row and its
+   "not for" clause does not describe your question.
+2. **Read its contract**: `python -m statools schema <id>`. Done when every
+   parameter you pass came from that output, not from memory or a tutorial
+   written against an older API.
+3. **Check its preconditions against the data you hold**: the coordinates key,
+   the count matrix, `n_obs`. Done when each one is true on this object, or you
+   have said which one is not.
+4. **Call it, then read what it says.** A `ToolError` carries `code`, `fix` and
+   `retry_with`: act on those and change the call. Done when, for every number
+   you plan to report, you can say whether it is measured, model-inferred or
+   absent.
+
+Repeating the same call after a refusal is not a repair; the code says what to
+change.
+
+```python
+import statools
+res = statools.stagate({"x": counts, "coords": coords}, n_domains=7)
+res.labels, res.provenance["params"]      # the partition, and what produced it
+```
+
+## What the numbers mean
+
+Three kinds of quantity travel out of these tools, and mixing them is the way a
+correct run becomes a wrong claim:
+
+- **measured** -- read from the input (counts, coordinates, the peaks that
+  survived a filter);
+- **model-inferred** -- produced by the fitted model (domains, embeddings,
+  correspondence scores);
+- **absent** -- a quantity the port does not compute, reported as such rather
+  than as zero. SEAREG's motif activity is the standing example.
+
+A result's `summary` names which is which for that tool, and its `provenance`
+records the parameters, the device and the upstream commit the numbers came
+from. Quote both when the numbers go into a figure.
+
+## Which method for which question
+
+| The question | Entry point | Why this one |
+| --- | --- | --- |
+"""
+
+FOOTER = """
+Registered here: {registered}
+
+The other algorithm lines in this repository are engines, not entry points.
+`python -m statools schema` is the complete list of what can be called today,
+and a method that is missing from it cannot be run however well it is described.
+
+## Each method's contract
+
+{pages}
+"""
+
+REFERENCE_HEADER = """\
+# {id}
+
+{doc}
+"""
+
+PARAMS_HEADER = """
+## Parameters
+
+| name | type | default | range | what it is |
+| --- | --- | --- | --- | --- |
+"""
+
+REFERENCE_FOOTER = """
+## Returns
+
+`{returns}`
+
+## Where it lives
+
+`{module}` -- the schema above is emitted from this signature, so
+`python -m statools schema {id}` is the authoritative copy at call time.
+"""
+
+
+SECTIONS = ("Use when", "Not for", "Writes", "Example")
+
+
+def _prose(text: str) -> str:
+    """The docstring as markdown.
+
+    The docstrings are also read by `help()` and the API docs, so they stay RST
+    -- but four-space indentation is a code block in markdown, and `` ``x`` ``
+    renders as literal backticks. This turns the three named sections into
+    headings with bullets and the doctest into a fenced block, so the page an
+    agent reads is the same contract, laid out for the medium it is read in.
+    """
+    text = re.sub(r":(?:class|meth|func):`([^`]+)`", r"`\1`", text)
+    text = text.replace("``", "`")
+    out: list[str] = []
+    fenced = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped in SECTIONS:
+            if fenced:
+                out.append("```")
+                fenced = False
+            if out and out[-1].strip():
+                out.append("")
+            out.append(f"## {stripped}")
+            continue
+        if fenced:
+            # A doctest block runs to the first blank line: its output lines
+            # do not start with ``>>>`` and are part of the code.
+            if not stripped:
+                out.append("```")
+                fenced = False
+            else:
+                out.append(line)
+            continue
+        if stripped.startswith(">>>"):
+            out.append("```python")
+            fenced = True
+            out.append(line)
+            continue
+        if line.startswith("    - "):
+            out.append(line[4:])
+        elif line.startswith("    "):
+            out.append("  " + stripped)  # a wrapped bullet, or a postscript
+        else:
+            out.append(line)
+    if fenced:
+        out.append("```")
+    return "\n".join(out)
+
+
+def _cell(text) -> str:
+    """A table cell that cannot break the table."""
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _default(value, required=False) -> str:
+    if required:
+        return "required"
+    if value is None:
+        return "None"
+    if isinstance(value, str):
+        return f"`{value}`" if value else '""'
+    return f"`{value}`"
+
+
+def _range(param: dict) -> str:
+    ge, le = param.get("ge"), param.get("le")
+    if param.get("enum"):
+        return ", ".join(str(v) for v in param["enum"])
+    if ge is None and le is None:
+        return ""
+    if ge is not None and le is not None:
+        return f"{ge} .. {le}"
+    return f">= {ge}" if ge is not None else f"<= {le}"
+
+
+def render_skill() -> dict[str, str]:
+    """Every file of the skill, keyed by its path under the skill directory."""
+    missing = sorted(set(TOOLS) - set(ROUTES))
+    if missing:
+        raise ValueError(
+            f"no router row for {', '.join(missing)}: add one to "
+            f"statools._skill.ROUTES, or the entry point is invisible")
+    stale = sorted(set(ROUTES) - set(TOOLS))
+    if stale:
+        raise ValueError(
+            f"router rows for unregistered tools: {', '.join(stale)}")
+
+    rows = "\n".join(
+        f"| {ROUTES[tid][0]} | `{tid}` | {ROUTES[tid][1]} |"
+        for tid in sorted(TOOLS))
+    pages = "\n".join(
+        f"- [{tid}](references/{tid}.md) -- {ROUTES[tid][1]}"
+        for tid in sorted(TOOLS))
+    files = {"SKILL.md": HEADER + rows + "\n" + FOOTER.format(
+        registered=", ".join(f"`{t}`" for t in sorted(TOOLS)), pages=pages)}
+    for tid in sorted(TOOLS):
+        spec = TOOLS[tid]
+        lines = _prose(spec["doc"]).splitlines()
+        # The docstring's first line is the summary, which the registry already
+        # carries; printing both says the same sentence twice.
+        if lines and lines[0].strip() == spec["summary"].strip():
+            lines = lines[1:]
+        body = REFERENCE_HEADER.format(
+            id=tid, doc="\n".join(lines).strip())
+        params = "\n".join(
+            f"| `{p['name']}` | {p['type']} "
+            f"| {_default(p.get('default'), p['required'])} "
+            f"| {_cell(_range(p))} | {_cell(p.get('note') or '')} |"
+            for p in spec["params"])
+        body += PARAMS_HEADER + params + "\n" + REFERENCE_FOOTER.format(
+            returns=spec["returns"], module=spec["module"], id=tid)
+        files[f"references/{tid}.md"] = body
+    return files
+
+
+def write_skill(root: Path) -> list[Path]:
+    """Write the skill under ``root``; returns the files written."""
+    written = []
+    for name, text in render_skill().items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def check_skill(root: Path) -> list[str]:
+    """Paths whose committed copy differs from what the registry renders."""
+    stale = []
+    for name, text in render_skill().items():
+        path = root / name
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            stale.append(name)
+    return sorted(stale)

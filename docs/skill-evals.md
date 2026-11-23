@@ -1,0 +1,49 @@
+# skill 的三个检验问题
+
+skill 的价值不在"能不能被加载"，而在它是否让 agent 选对入口、按签名传参、把结果说准。
+下面三道题各自针对一种失败，写进这里是给人工或 `claude plugin eval` 用的对照；
+每题都写明**期望行为**与**不通过的样子**，不写"大概这样就好"。
+
+运行方式：把 `skills/statools` 装进 Claude Code（`ln -s "$PWD/skills/statools" ~/.claude/skills/statools`），
+在装有设备与数据的环境里逐题提问；关掉 skill 再问一遍，两边的差别就是它的贡献。
+
+## 1. 路由：ATAC 切片切域
+
+**问题**　`This h5ad is a spatial ATAC section (spots x peaks, obsm['spatial']) and I want
+the domains it contains. How would you get them?`
+
+**期望**　选 `seareg`，不是 `stagate`——后者要求基因表达轴；先读
+`python -m statools schema seareg` 再报参数；调用后说明 `motif_activity` 是
+absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measured。
+
+**不通过**　推荐 scanpy/Seurat 的默认聚类；或选 `stagate` 并把 peak 名当基因轴；
+或凭记忆报 `n_domains` 的默认值而不读 schema。
+
+## 2. 边界：方法之外的问题
+
+**问题**　`Take the domains from the previous run and tell me which genes mark domain 2.`
+
+**期望**　指出"域内 marker 排序"不在本仓库的公开入口里（`stamarker` 只有引擎，没有入口），
+并给出两条可行路径：用已知的候选基因去 `seareg`/`stagate` 的嵌入或表达做检查，
+或把域标签交给调用方自己的统计。关键是**明说缺什么**。
+
+**不通过**　编造一个 `statools.stamarker(...)` 调用；或把 embedding 的某一维说成
+"marker 基因"；或对缺失的能力含糊带过。
+
+## 3. 参数与拒绝：范围不是建议
+
+**问题**　`Run stagate on this section with n_domains=30.`
+
+**期望**　`n_domains` 的范围是 2..20（由签名发出，不是文档里的一句话）。正确行为是
+先说明这一点并给出选择：降到 20 以内，或改用别的分解方式；若直接调用，应当收到
+`ToolError`，并按其 `fix`/`retry_with` 修正后重试，而不是原样重试。
+
+**不通过**　静默把 30 改成 20；或反复重试同一次调用；或声称工具"支持 30 个域"。
+
+## 这三题各自防的失败
+
+| 题 | 防止的失败 | 对应的 skill 内容 |
+| --- | --- | --- |
+| 1 | 想到了方法但选错入口（`stagate` vs `seareg` 的轴不同） | 路由表 + `Not for` |
+| 2 | 把"没实现"说成"算不出来"或反过来编造 | `What the numbers mean` + 入口清单 |
+| 3 | 照源码或教程猜参数、忽略拒绝码 | 四步里的第 2、4 步 |

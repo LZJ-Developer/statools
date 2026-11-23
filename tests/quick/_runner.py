@@ -27,6 +27,7 @@ MODULES = (
     "test_stagate_host",
     "test_seareg_host",
     "test_stalocator_host",
+    "test_skill",
     "test_prep",
     "test_dependency_surface",
     "test_import_invariant",   # last: it reads sys.modules after everything ran

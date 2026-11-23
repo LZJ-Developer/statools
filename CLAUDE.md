@@ -75,6 +75,8 @@ source .venv/bin/activate                       # or use .venv/bin/python
 
 python -m statools doctor                       # adapter, driver, optional engines (JSON)
 python -m statools schema                       # every registered tool's signature as JSON
+python -m statools skill                        # render skills/statools/ from the registry
+python -m statools skill --check                # exit 1 when the committed skill is stale
 
 python -m tests.quick                           # device-free unit tier (~2 s)
 python -m tests.quick mnn                       # substring filter on test names
@@ -147,7 +149,9 @@ A tool is "wrapped" only when all five pieces exist (see `docs/api.md`):
    Codes must already be in `errors.CODES` (imported from the product's tool
    cards); add the code there before using it;
 4. a docstring with summary, `Use when`, `Not for`, `Writes`;
-5. a contract test `tests/check_<tool>_api.py`.
+5. a contract test `tests/check_<tool>_api.py`;
+6. a router row in `statools._skill.ROUTES` (the question it answers), which is
+   what puts it in the skill `python -m statools skill` renders.
 
 Two input forms, one result shape: an AnnData-like object (`obs`/`obsm`/
 `layers`, duck-typed — **anndata is never imported**) is written in place and

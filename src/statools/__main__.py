@@ -3,6 +3,8 @@
     python -m statools doctor          # can this machine run the tools at all?
     python -m statools schema          # every registered tool, as JSON
     python -m statools schema stagate  # one tool
+    python -m statools skill           # render the agent skill from the registry
+    python -m statools skill --check   # exit 1 if the committed skill is stale
 
 JSON on stdout, exit 0 only when the answer is "yes" / the schema was emitted.
 ``doctor`` is the first-run check: the usual way a fresh install fails is a
@@ -81,7 +83,28 @@ def main(argv: list[str]) -> int:
         which = argv[1] if len(argv) > 1 else None
         print(json.dumps(schema(which), ensure_ascii=False, indent=2))
         return 0
-    print(f"unknown command {cmd!r}; try: doctor | schema", file=sys.stderr)
+    if cmd == "skill":
+        from pathlib import Path
+
+        from statools._skill import check_skill, write_skill
+
+        rest = argv[1:]
+        root = Path("skills/statools")
+        if "--out" in rest:
+            root = Path(rest[rest.index("--out") + 1])
+        if "--check" in rest:
+            stale = check_skill(root)
+            if stale:
+                print(f"skill is stale: {len(stale)} file(s) differ from the "
+                      f"registry:\n  " + "\n  ".join(stale), file=sys.stderr)
+                print("run: python -m statools skill", file=sys.stderr)
+                return 1
+            print(f"skill matches the registry ({len(check_skill(root))} stale)")
+            return 0
+        written = write_skill(root)
+        print(f"wrote {len(written)} file(s) under {root}")
+        return 0
+    print(f"unknown command {cmd!r}; try: doctor | schema | skill", file=sys.stderr)
     return 2
 
 

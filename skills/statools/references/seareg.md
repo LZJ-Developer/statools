@@ -1,0 +1,70 @@
+# seareg
+
+## Use when
+- The input is a spot x peak count matrix with coordinates (spatial
+  ATAC-seq or CUT&Tag) and the user wants a partition of the section.
+- The user wants the two-layer spot/peak embedding SEAREG propagates,
+  which later questions about a region's open peaks can be read against.
+- The user supplies a peak x motif annotation and wants the motif term
+  included in training.
+
+## Not for
+- Motif *activity* per spot or region: the hidden layer that produces it
+  is not ported; this tool trains the motif table but reports no score.
+- Differential accessibility between two regions: that is a comparison
+  on the measured counts, not a model fit; use the region comparison.
+- Imputed accessibility at unobserved peaks: no imputation is produced.
+- A multi-section joint model (the adaptive depth gate): the multislice
+  model is not covered by this entry point.
+
+## Writes
+- `data.obs['seareg_domain']`: 0-based domain id per spot.
+- `data.obsm['SEAREG']`: the (n, dim) propagated spot embedding.
+  The array form returns the same two arrays in a `Result`.
+
+```python
+>>> import numpy as np
+>>> rng = np.random.default_rng(0)
+>>> gx, gy = np.meshgrid(np.arange(18) * 20.0, np.arange(10) * 20.0)
+>>> coords = np.stack([gx.ravel(), gy.ravel()], axis=1)  # 180 spots, 20 apart
+>>> blob = np.where(coords[:, 0] < 120, 0, np.where(coords[:, 1] < 100, 1, 2))
+>>> x = (rng.random((180, 400)) < 0.1).astype(np.float32)
+>>> x[:, :60] += (blob[:, None] == 0) * 3.0
+>>> x[:, 60:120] += (blob[:, None] == 1) * 3.0
+>>> res = seareg({"x": x, "coords": coords}, n_domains=3, n_epochs=10,
+...               shards=4, cluster=lambda z, k: blob)
+>>> res.embedding.shape[0], res.labels.shape
+(180, (180,))
+>>> res.provenance["tool"], res.provenance["seed"]
+('seareg', 1234)
+```
+
+## Parameters
+
+| name | type | default | range | what it is |
+| --- | --- | --- | --- | --- |
+| `data` | Any | required |  | AnnData-like object whose X is a spot x peak count matrix, or a dict with 'x' and 'coords'. |
+| `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. |
+| `n_domains` | int | `7` | 2 .. 20 | Number of domains to partition the section into. Fitted once at exactly this count, with no BIC search. |
+| `n_epochs` | int | `500` | 10 .. 2000 | Training epochs; each epoch is one optimizer step per shard. A pilot run cuts it to the floor. |
+| `dim` | int | `64` | 8 .. 256 | Width of the spot/peak tables (upstream: 64). |
+| `seed` | int | `1234` |  | Seed for the tables and the sampler; same-seed runs repeat bit for bit on this device path. |
+| `lr` | float | `0.001` | 1e-05 .. 0.1 | Adam learning rate. |
+| `decay` | float | `0.001` | 0.0 .. 1.0 | Weighted ego L2 coefficient on the initial tables. |
+| `spatial_weight` | float | `0.5` | 0.0 .. 5.0 | Scale on the spatial propagation term (upstream's T1-T5 values are 0.2-0.5). |
+| `spatial_neighbors` | int | `3` | 1 .. 20 | Spatial radius graph: the radius is this multiple of the slice's smallest nearest-neighbour distance (upstream: 3-4). |
+| `radius` | float | None | None | 1e-09 .. 1000000000.0 | Radius of the spot graph in coordinate units; None derives it from the slice (spatial_neighbors x the smallest nearest-neighbour distance). |
+| `shards` | int | `10` | 1 .. 200 | One optimizer step per shard. The tutorials use 10 (E13) and 50 (P22); more shards means smaller steps. |
+| `pn_r` | int | `10` | 1 .. 50 | Triplets per sampled (spot, positive peak) group. |
+| `motifs` | typing.Any | None | None |  | Optional binary peak x motif matrix, rows in the input's own peak order (dense or sparse). Supplies the DNA term; None runs without it and says so. |
+| `motif_names` | list[str] | None | None |  | Optional motif ids, one per column of `motifs`; recorded in the summary, never used for arithmetic. |
+| `cluster` | collections.abc.Callable[[numpy.ndarray, int], numpy.ndarray] | None | None |  | Optional (embedding, n_domains) -> labels callable. When None the mclust_py engine (EEE) is used. |
+
+## Returns
+
+`Any`
+
+## Where it lives
+
+`statools.seareg` -- the schema above is emitted from this signature, so
+`python -m statools schema seareg` is the authoritative copy at call time.

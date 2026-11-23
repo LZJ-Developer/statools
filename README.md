@@ -89,7 +89,7 @@ domains = ad.obs["domain"]
 | 生成与表达重建 | STAGE、STADiffuser | 编解码、Wasserstein 项、扩散采样与自编码器 |
 | 图像辅助分析 | STASCAN | VGG16 分类链及其训练计算 |
 | 动态与变异基因 | STAVelo、STAVAG | 速率与 cosine 项；空间变异基因和基因模块 |
-| spot–peak 图表征 | SEAREG | 两层 LightGCN、分组采样 BPR、反向传播、加权 ego L2、空间项与多切片 adaptive depth gate；单切片与 T6 多切片训练链已跑通，尚缺 motif 隐层与公开入口 |
+| spot–peak 图表征 | SEAREG | 两层 LightGCN、分组采样 BPR、反向传播、加权 ego L2、空间项与多切片 adaptive depth gate；公开入口 `statools.seareg` 已接（单切片：域与嵌入），尚缺 motif 隐层 |
 
 `kernels/` 中的实现范围因算法而异：有完整训练回合，也有模型步骤或采样链。
 教程驱动位于 `tools/run_l2_<tool>.py`，算法与验收细节见 [验收记录](docs/acceptance.md)。
@@ -185,7 +185,7 @@ L2 使用机器本地配置的数据路径；`tools/` 不进入 wheel，但部�
 ## 契约：让调用和失败都可解释
 
 - `@tool` 注册类型化函数，`describe()` 从签名及 `Annotated[..., Param(...)]` 生成 schema。
-- `ToolError(code, message, fix, retry_with)` 使用 52 个已定义失败码；未知码在构造时拒绝。
+- `ToolError(code, message, fix, retry_with)` 使用 55 个已定义失败码；未知码在构造时拒绝。
 - AnnData-like 输入就地写回并返回对象；数组字典输入返回工具自己的 `Result`。
   两种输入共享结果语义，各工具的输出字段以 schema 与 docstring 为准。
 - `doctor` 返回设备及可选能力信息，`schema` 返回当前版本支持的工具与参数。
@@ -222,6 +222,30 @@ L2 已有实测，数字与口径见 [验收记录](docs/acceptance.md) 的 SEAR
 
 下一步优先迁移预处理与封装，每完成一个工具就运行对应 L2，再固化输入数据摘要、
 上游版本、参数、指标与设备环境。GPU 性能另行测量，不替代正确性验收。
+
+## 给 agent：skill 从注册表渲染
+
+agent 要用上这些方法，缺的不是参数表——`schema` 已经能生成——而是「什么情况下该想到它、
+什么时候它不对、结果里哪些数是算出来的」。这部分知识写成 skill，放在
+[`skills/statools/`](skills/statools/SKILL.md)：`SKILL.md` 负责把问题路由到入口，
+`references/<id>.md` 是每个工具自己的契约页。
+
+```bash
+python -m statools skill           # 由注册表与 docstring 渲染 skills/statools/
+python -m statools skill --check   # 提交的副本与当前注册表不一致时退出 1
+```
+
+页面不是手写的：工具多一个参数，参考页下一次渲染就多一行；工具被删掉，路由表与参考页
+同时消失。唯一手写的是路由表本身（`statools._skill.ROUTES`：哪个问题交给哪个入口），
+因为那是判断而不是签名能读出来的东西。
+
+装进 Claude Code 只需把目录放进 skills 路径：
+
+```bash
+ln -s "$PWD/skills/statools" ~/.claude/skills/statools
+```
+
+用 `docs/skill-evals.md` 里的三个问题检验它是否真的把 agent 引到了正确的入口。
 
 ## 打包与分发
 

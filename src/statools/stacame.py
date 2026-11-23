@@ -142,10 +142,14 @@ def stacame(
         - Sections of the same species: use staligner (it has no species term).
         - Marker genes: use stamarker.
 
-    Writes, on each AnnData input: ``obsm['X_stacame']`` (the joint latent),
-    ``obs['stacame_domain']`` (labels) and ``uns['statools']`` (provenance),
-    and returns the same dict of objects. For array inputs it returns a
-    :class:`StacameResult` with those arrays keyed by section.
+    Writes
+        - ``obsm['X_stacame']``: the joint latent, one row per spot of that
+          section.
+        - ``obs['stacame_domain']``: domain label per spot, comparable across
+          sections rather than numbered within one.
+        - ``uns['statools']``: provenance.
+        The AnnData form returns the same objects; the array form returns a
+        :class:`StacameResult` with those arrays keyed by section.
 
     >>> import numpy as np
     >>> rng = np.random.RandomState(0)
