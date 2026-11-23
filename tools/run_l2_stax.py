@@ -4,11 +4,13 @@ STAX tutorial 1 reports per-slice ARI on twelve DLPFC sections (mean 0.5763);
 this runs **one** section through the port -- the vendored VAE step, its latent
 mean clustered at 7 -- and scores against the authors' layer annotation.
 
-    python tools/run_l2_stax.py [slice] [n_epochs]
+    python tools/run_l2_stax.py [slice|all] [n_epochs] [seed]
 
 A single section is not the tutorial's twelve-section mean and must not be
 compared as if it were; the number here answers "does the step produce the same
-kind of partition", with the tutorial's per-slice spread as context.
+kind of partition", with the tutorial's per-slice spread as context. `all` runs
+every section whose annotation file is present and prints the mean, which is
+the quantity the tutorial reports (0.5763 over twelve).
 """
 import sys
 import time
@@ -22,7 +24,9 @@ from statools.kernels.stax import Stax
 from statools.stagate import _cluster, _graph, _prepare, _resolve_radius
 
 ROOT = str(root())
-SECTIONS = {"151507": 0.5763}          # stax tutorial 1, twelve-slice mean
+TUTORIAL_MEAN = 0.5763                 # stax tutorial 1, twelve-section mean
+ALL_SECTIONS = ("151507", "151508", "151509", "151510", "151669", "151670",
+                "151671", "151672", "151673", "151674", "151675", "151676")
 N_DOMAINS = 7
 
 
@@ -36,10 +40,7 @@ def truth_labels(path, obs_names):
     return np.array([raw.get(b, "") for b in obs_names])
 
 
-def main(argv):
-    section = argv[1] if len(argv) > 1 else "151507"
-    epochs = int(argv[2]) if len(argv) > 2 else 400
-    seed = int(argv[3]) if len(argv) > 3 else 42
+def one_section(section, epochs, seed):
     adata = ad.read_h5ad(f"{ROOT}/dlpfc/DLPFC_{section}.h5ad")
     x = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
     coords = np.asarray(adata.obsm["spatial"])
@@ -65,9 +66,25 @@ def main(argv):
     seconds = time.perf_counter() - t0
 
     ari = adjusted_rand_score(truth[keep], np.asarray(labels)[keep])
-    print(f"\n{'tutorial (12-slice mean)':>24s}  ARI {SECTIONS[section]:.4f}")
-    print(f"{'port (this slice)':>24s}  ARI {ari:.4f}   "
-          f"{epochs} steps, seed {seed}, {seconds:.1f} s")
+    print(f"  {section}: ARI {ari:.4f}   {epochs} steps, seed {seed}, "
+          f"{seconds:.1f} s")
+    return ari
+
+
+def main(argv):
+    which = argv[1] if len(argv) > 1 else "151507"
+    epochs = int(argv[2]) if len(argv) > 2 else 400
+    seed = int(argv[3]) if len(argv) > 3 else 42
+    sections = ALL_SECTIONS if which == "all" else (which,)
+    aris = [one_section(s, epochs, seed) for s in sections]
+    print(f"\n{'tutorial (12-slice mean)':>24s}  ARI {TUTORIAL_MEAN:.4f}")
+    if len(aris) > 1:
+        print(f"{'port (mean of ' + str(len(aris)) + ')':>24s}  "
+              f"mean ARI {np.mean(aris):.4f}, "
+              f"spread {min(aris):.4f}-{max(aris):.4f}")
+    else:
+        print(f"{'port (this slice)':>24s}  ARI {aris[0]:.4f}   "
+              f"{epochs} steps, seed {seed}")
     return 0
 
 

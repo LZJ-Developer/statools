@@ -18,6 +18,11 @@ The second command is the one whose number is comparable: both sides must be
 clustered by the same engine (mclust EEE, the tutorial's), and only the
 statools environment has mclust_py. The k-means ARI the torch side prints is
 there to show the size of that difference, not to be compared against the port.
+
+``--device cuda`` is for sweeps: 400 full-batch epochs per slice is minutes on
+a CPU. The reference is float32 either way, but the two devices do not agree
+to the digit (151507, k-means: 0.4266 CPU, 0.4101 GPU), so a slice's reference
+value belongs to one device -- name it when the number is quoted.
 """
 import os
 import sys
@@ -56,6 +61,10 @@ def main(argv):
     truth = np.asarray(z["truth"]).astype(str)
     keep = truth != ""
 
+    # every twelve-slice sweep is 400 full-batch epochs per slice, which is
+    # hours on a CPU and seconds on a GPU; the port is float32 either way, so
+    # --device changes the wall clock, not the comparison
+    dev = argv[argv.index("--device") + 1] if "--device" in argv else "cpu"
     graph = Graph(torch.as_tensor(z["src"]), torch.as_tensor(z["dst"]), n,
                   {"feature": x, "batch": torch.zeros(n, dtype=torch.long),
                    "spot_quality": torch.ones(n, dtype=torch.bool),
@@ -64,10 +73,11 @@ def main(argv):
     # Model.fit, full-batch: four Adam groups with norm1 at 10x, clip 10,
     # get_linear_schedule_with_warmup over epochs -- all inside fit
     model.fit(None, None, n_epoch=epochs, lr=1e-3, mode="full_batch",
-              dgl_graph=graph, device="cpu", verbose=False, random_seed=seed)
+              dgl_graph=graph, device=dev, verbose=False, random_seed=seed)
 
     with torch.no_grad():
-        mu = model.encoder(x, graph)[1].cpu().numpy().astype(np.float64)
+        mu = model.encoder(x.to(dev), graph.to(dev))[1].cpu().numpy()
+    mu = mu.astype(np.float64)
     # The clustering has to be the *same* engine on both sides or the two ARIs
     # are not comparable: the tutorial (and the port's `_cluster`) use mclust's
     # EEE model, not k-means. The torch environment has no mclust_py, so the

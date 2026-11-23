@@ -22,7 +22,14 @@ Upstream decodes with `decoder.eval()` on running batch-norm estimates; this
 kernel keeps no running estimates, so `decode` uses the batch's statistics.
 That is a real deviation, not a rounding difference.
 
-    python tools/run_l2_stage.py [n_epochs] [batch]
+The sliced-Wasserstein projections come from numpy's ambient RNG on both sides,
+so the global seed is set to 1234 (the same seed the tutorial passes) before
+training: `tools/run_torch_stage.py` seeds the same stream and therefore draws
+the same 1000 x 2 projection at every step. With the third argument the input,
+the split and both readouts are dumped for that reference run:
+
+    python tools/run_l2_stage.py [n_epochs] [batch] [dump.npz]
+    <torch-env>/bin/python tools/run_torch_stage.py --data dump.npz
 """
 import sys
 import time
@@ -64,6 +71,7 @@ def main(argv):
           f"{matrix.shape[1]} genes, coord range "
           f"{full.min(0).round(2)}..{full.max(0).round(2)}")
 
+    np.random.seed(1234)  # the SWD projection stream; see the docstring
     t0 = time.perf_counter()
     model = Stage(batch=batch, genes=matrix.shape[1], xd=2, seed=1234)
     steps = 0
@@ -115,6 +123,10 @@ def main(argv):
           f"p10 {np.nanpercentile(r, 10):.3f}, p90 {np.nanpercentile(r, 90):.3f}")
     print(f"decoder(coords)    (all {n} spots): median {np.nanmedian(rd):.3f}, "
           f"p10 {np.nanpercentile(rd, 10):.3f}, p90 {np.nanpercentile(rd, 90):.3f}")
+    if len(argv) > 3:
+        np.savez(argv[3], matrix=matrix, coords=full, train=train,
+                 pred=pred, dec=dec)
+        print(f"dumped to {argv[3]}")
     return 0
 
 
