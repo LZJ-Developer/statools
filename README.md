@@ -111,7 +111,7 @@ domains = ad.obs["domain"]
 | `[knn]` | scikit-learn；MNN 的近邻搜索 |
 | `[cluster]` | pymclustR；mclust 聚类 |
 | `[lgbm]` | LightGBM；STAVAG 的提升树统计量 |
-| `[keras]` | h5py；读取 Keras VGG16 权重 |
+| `[keras]` | 只装 `h5py`；读 STASCAN 上游 Keras VGG16 权重（HDF5）。**不安装 Keras / TensorFlow** |
 | `[check]` | 复现检查使用的外部参考依赖，部分检查还需上游源码或数据 |
 
 可选依赖在使用点惰性导入。STAVAG 保留 LightGBM，因为其统计量本身由提升树定义。
@@ -125,6 +125,8 @@ domains = ad.obs["domain"]
 - **写出来**：只有在库的传递依赖远大于那一个公式时才值得。
 - **手写的部分不是为省依赖**：OT 方案与各损失的前向/反向手写，是因为没有 autograd、计算要
   随图落在 WGSL 上——换成 Python 库也就跑不上设备。
+- **Keras 不是依赖**：它只是上游 STASCAN 训练那个 VGG16 时用的框架。本包用 `h5py` 读它导出的
+  权重文件（HDF5 里的一组 numpy 数组），把卷积层按 WGSL 跑；没有任何 `keras` / `tensorflow` 导入。
 
 两条与依赖数量无关、必须守住的约束：模块层只 import `numpy`（导入代价与崩溃面），可选库一律
 在使用点惰性导入（不装也能跑）。
