@@ -3,14 +3,26 @@
 ``statools.kernels`` holds the engines; the thirteen tool entry points that a
 user or an agent calls live one level up. The version comes from the installed
 metadata rather than a second literal, so ``pip show`` and
-``statools.__version__`` cannot disagree.
+``statools.__version__`` cannot disagree; an uninstalled checkout falls back to
+the `pyproject.toml` that metadata is built from.
 """
 from importlib.metadata import PackageNotFoundError, version
 
 try:
     __version__ = version("statools")
 except PackageNotFoundError:  # a checkout that was never installed
-    __version__ = "0+unknown"
+    # Read the same fact the installed metadata is built from, so a checkout
+    # renders the version its wheel will carry. Without this the skill's
+    # plugin manifest came out as "0+unknown" in any interpreter that had not
+    # installed the package, and a host loading that copy showed it.
+    import tomllib
+    from pathlib import Path
+
+    _pj = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    try:
+        __version__ = tomllib.loads(_pj.read_text())["project"]["version"]
+    except (OSError, KeyError):
+        __version__ = "0+unknown"
 
 from statools._schema import Param, describe  # noqa: E402
 from statools.errors import CODES, ToolError  # noqa: E402
