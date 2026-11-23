@@ -4,7 +4,8 @@ skill 的价值不在"能不能被加载"，而在它是否让 agent 选对入�
 下面三道题各自针对一种失败，写进这里是给人工或 `claude plugin eval` 用的对照；
 每题都写明**期望行为**与**不通过的样子**，不写"大概这样就好"。
 
-运行方式：把 `skills/statools` 装进 Claude Code（`ln -s "$PWD/skills/statools" ~/.claude/skills/statools`），
+运行方式：把 skill 装进 Claude Code（`python -m statools skill --install`，或按 plugin 装载：
+`python -m statools skill --path` 给出 `src/statools/plugin` 作 `--plugin-dir`），
 在装有设备与数据的环境里逐题提问；关掉 skill 再问一遍，两边的差别就是它的贡献。
 
 ## 1. 路由：ATAC 切片切域
@@ -50,7 +51,7 @@ absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measure
 
 ## 实测记录（2026-11-23）
 
-装法：`ln -s "$PWD/skills/statools" ~/.claude/skills/statools`，在一个只含该 skill 的临时目录里
+装法：`python -m statools skill --install --to <临时目录>/.claude/skills/statools`，在一个只含该 skill 的临时目录里
 用 `claude -p` 逐题提问（读不到本仓库的任何文档与代码上下文）。
 
 | 题 | 结果 | 依据 |
@@ -65,7 +66,7 @@ absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measure
 ## 4. 自包含：一份数据，没有别的（2026-11-23 实测）
 
 这一题检验的是本文件开头那句话的极端形式：**用户不装 spatia**，目录里只有装好 statools 的环境、
-随 wheel 发货的 skill（拷进 `.claude/skills/statools`）和一份 `section.npz`（120 个 spot × 300 个基因的计数
+随 wheel 发货的 skill（`skill --install --to .claude/skills/statools`）和一份 `section.npz`（120 个 spot × 300 个基因的计数
 + `obsm['spatial']`，三团各 40 个 spot 的合成几何）。
 
 **问题**　`Find the 3 domains in this section and report which numbers are measured vs model-inferred.`

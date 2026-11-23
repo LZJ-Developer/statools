@@ -14,15 +14,25 @@ skill cannot say something a tool does not -- a method that gains a parameter
 gains it in the reference on the next render, and a tool that is removed
 disappears from both.
 
-    python -m statools skill           # render into the package (src/statools/skill)
+The rendered copy is a *plugin*, because that is the shape both ways of loading
+it accept: Claude Code's `--plugin-dir` (and the Agent SDK's `plugins` option,
+which is the same flag) reads ``.claude-plugin/plugin.json`` and looks for
+``skills/<name>/SKILL.md``, while a personal install reads
+``~/.claude/skills/<name>/SKILL.md``. A bare skill directory loads through one
+and not the other, measured: `--plugin-dir` answered from it and the SDK
+session listed no skill at all. So the plugin root ships, and `--install`
+renders the personal layout from the same dict rather than copying it.
+
+    python -m statools skill           # render into the package (src/statools/plugin)
     python -m statools skill --check   # exit 1 if the shipped copy is stale
-    python -m statools skill --install # copy it to ~/.claude/skills/statools
+    python -m statools skill --install # render to ~/.claude/skills/statools
 
 The router rows are the one hand-written part: "which question does this tool
 answer" is judgement, not something a signature can be read for.
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -35,8 +45,13 @@ PACKAGE_RECIPES = Path(__file__).resolve().parent / "recipes"
 
 # The skill ships inside the package, next to the registry it renders from: an
 # install that cannot reach this repository still gets the document an agent
-# reads. `--install` copies it out to where Claude Code looks for skills.
-DEFAULT_ROOT = Path(__file__).resolve().parent / "skill"
+# reads. This is the plugin root -- the shape a host loads whole.
+DEFAULT_ROOT = Path(__file__).resolve().parent / "plugin"
+
+# Where a skill lives inside a plugin root, and where a personal install keeps
+# one. The two differ by this one segment, which is why `bare()` exists.
+SKILL_DIR = "skills/statools"
+MANIFEST = ".claude-plugin/plugin.json"
 
 # One row per registered tool: (the question it answers, why this one).
 # A registered tool without a row fails the render -- an unlisted entry point
@@ -166,10 +181,7 @@ PARAMS_HEADER = """
 | --- | --- | --- | --- | --- |
 """
 
-RECIPE_LINE = """
-The tutorial's path -- the call sequence `tools/run_l2_{id}.py` reproduces --
-is [recipes/{id}.md](../../recipes/{id}.md).
-"""
+RECIPE_HEADING = "\n## The tutorial's path\n\n"
 
 REFERENCE_FOOTER = """
 ## Returns
@@ -294,8 +306,49 @@ def _range(param: dict) -> str:
     return f">= {ge}" if ge is not None else f"<= {le}"
 
 
+def _description() -> str:
+    """The one-line description from the frontmatter, which the manifest repeats.
+
+    The plugin manifest and the skill's frontmatter both describe this skill to
+    a host. Written twice they would drift, so the manifest takes the sentence
+    the frontmatter already states.
+    """
+    for line in HEADER.splitlines():
+        if line.startswith("description: "):
+            return line.split(": ", 1)[1].split(". ", 1)[0] + "."
+    raise ValueError("SKILL.md frontmatter has no description")
+
+
+def _manifest() -> str:
+    from statools import __version__
+
+    return json.dumps({
+        "name": "statools",
+        "version": __version__,
+        "description": _description(),
+    }, indent=2) + "\n"
+
+
+def _recipe(tid: str) -> str:
+    """The tutorial's call sequence, inlined into the tool's page.
+
+    It ships as a file inside the skill rather than a link because the two
+    layouts this skill is read from put the page at different depths; a section
+    travels with the page and cannot point at the wrong level.
+    """
+    path = PACKAGE_RECIPES / f"{tid}.md"
+    if not path.is_file():
+        return ""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    # The first heading names the file it came from, which the section heading
+    # already says on the page.
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    return RECIPE_HEADING + "\n".join(lines).strip() + "\n"
+
+
 def render_skill() -> dict[str, str]:
-    """Every file of the skill, keyed by its path under the skill directory."""
+    """Every file of the plugin, keyed by its path under the plugin root."""
     missing = sorted(set(TOOLS) - set(ROUTES))
     if missing:
         raise ValueError(
@@ -312,8 +365,10 @@ def render_skill() -> dict[str, str]:
     pages = "\n".join(
         f"- [{tid}](references/{tid}.md) -- {ROUTES[tid][1]}"
         for tid in sorted(TOOLS))
-    files = {"SKILL.md": HEADER + rows + "\n" + FOOTER.format(
-        registered=", ".join(f"`{t}`" for t in sorted(TOOLS)), pages=pages)}
+    files = {MANIFEST: _manifest(),
+             f"{SKILL_DIR}/SKILL.md": HEADER + rows + "\n" + FOOTER.format(
+                 registered=", ".join(f"`{t}`" for t in sorted(TOOLS)),
+                 pages=pages)}
     for tid in sorted(TOOLS):
         spec = TOOLS[tid]
         lines = _prose(spec["doc"]).splitlines()
@@ -329,18 +384,31 @@ def render_skill() -> dict[str, str]:
             f"| {_cell(_range(p))} | {_cell(p.get('note') or '')} |"
             for p in spec["params"])
         body += PARAMS_HEADER + params + "\n" + _basis_lines(spec)
-        if (PACKAGE_RECIPES / f"{tid}.md").is_file():
-            body += RECIPE_LINE.format(id=tid)
+        body += _recipe(tid)
         body += REFERENCE_FOOTER.format(
             returns=spec["returns"], module=spec["module"], id=tid)
-        files[f"references/{tid}.md"] = body
+        files[f"{SKILL_DIR}/references/{tid}.md"] = body
     return files
 
 
-def write_skill(root: Path = DEFAULT_ROOT) -> list[Path]:
-    """Write the skill under ``root``; returns the files written."""
+def bare(files: dict[str, str] | None = None) -> dict[str, str]:
+    """The skill laid out where a personal install keeps one.
+
+    ``~/.claude/skills/<name>/SKILL.md`` is the same document one level up from
+    a plugin's ``skills/<name>/``, so the personal layout is the plugin's files
+    with that segment removed -- not a second copy with its own edits.
+    """
+    files = render_skill() if files is None else files
+    prefix = SKILL_DIR + "/"
+    return {name[len(prefix):]: text for name, text in files.items()
+            if name.startswith(prefix)}
+
+
+def write_skill(root: Path = DEFAULT_ROOT,
+                files: dict[str, str] | None = None) -> list[Path]:
+    """Write the skill files under ``root``; returns the files written."""
     written = []
-    for name, text in render_skill().items():
+    for name, text in (render_skill() if files is None else files).items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -356,3 +424,4 @@ def check_skill(root: Path = DEFAULT_ROOT) -> list[str]:
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             stale.append(name)
     return sorted(stale)
+

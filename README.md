@@ -234,6 +234,12 @@ python -m statools doctor            # 有 Vulkan 设备才退出 0
 python -m statools skill --install   # 把 skill 放进 ~/.claude/skills/statools
 ```
 
+如果宿主按 plugin 装载（Claude Code 的 `--plugin-dir`、Agent SDK 的 `plugins` 选项），
+`python -m statools skill --path` 打印 wheel 里那个 plugin 根目录，直接指给它。
+实测：同一个目录，`--plugin-dir` 认，SDK 的 `plugins` 不认——后者要求
+`.claude-plugin/plugin.json` 加 `skills/<name>/SKILL.md` 的标准布局，所以随包发的是这个布局，
+`--install` 写的是同一批文件去掉那层 `skills/statools/`。
+
 之后在 Claude Code 里直接提问（域的划分、跨切片/跨物种对应、参考映射），它会读 skill，
 用 `python -m statools schema <id>` 取参数，调用入口，并按 `summary` / `provenance`
 把结果分成 measured / model-inferred / absent。
@@ -247,13 +253,15 @@ res = statools.stagate({"x": counts, "coords": coords}, n_domains=7)
 
 agent 要用上这些方法，缺的不是参数表——`schema` 已经能生成——而是「什么情况下该想到它、
 什么时候它不对、结果里哪些数是算出来的、一个默认值凭什么改」。这部分知识写成 skill，
-随包发布在 `src/statools/skill/`：`SKILL.md` 把问题路由到入口，`references/<id>.md`
-是每个工具自己的契约页，`recipes/<id>.md` 是教程的调用序列。
+随包发布在 `src/statools/plugin/`（标准 plugin 布局）：`skills/statools/SKILL.md` 把问题
+路由到入口，`skills/statools/references/<id>.md` 是每个工具自己的契约页（含教程调用序列，
+就地内联，因为两种安装布局把这些页放在不同的深度）。
 
 ```bash
 python -m statools skill                      # 由注册表与 docstring 渲染（写进包内）
 python -m statools skill --check              # 包内副本过期时退出 1
-python -m statools skill --install [--to DIR] # 复制到 ~/.claude/skills/statools
+python -m statools skill --path               # 打印 plugin 根目录
+python -m statools skill --install [--to DIR] # 渲染成 ~/.claude/skills/statools
 ```
 
 页面不是手写的：工具多一个参数，参考页下一次渲染就多一行；工具被删掉，路由表与参考页
