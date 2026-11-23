@@ -28,10 +28,21 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _clustering, _graph
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
+
+# The radius-graph geometry is shared with SEAREG, which builds the same kind of
+# graph on the same coordinates. The old private names stay bound here because
+# eight L2 drivers and a quick test import them from this module.
+_pairwise_chunk = _graph.pairwise_chunk
+_chunk_rows = _graph.chunk_rows
+_nn_spacing = _graph.nn_spacing
+_radius_edges = _graph.radius_edges
+CHUNK_BYTES = _graph.CHUNK_BYTES
+EDGE_LIMIT = _graph.EDGE_LIMIT
 
 # The vendored Trainer's shape (STAGATE/Train_STAGATE.py, upstream ae1158c):
 # hidden_dims=[512, 30], Adam lr 1e-3 / weight_decay 1e-4, grad clip 5.
@@ -45,18 +56,6 @@ TARGET_SUM = 1e4
 # The upstream commit the product's card names; recorded so a result can be
 # traced to the code it reproduces.
 UPSTREAM_COMMIT = "ae1158ca8cf1eb6bb8ee198298552d44c9ac21db"
-
-# One chunk of the pairwise-distance pass is at most this large. The radius
-# graph is O(n^2) work but must stay O(n) memory: at 100k spots a full matrix is
-# 80 GB, and the chunk row count is what keeps the temporary arrays bounded.
-CHUNK_BYTES = 64 << 20
-
-# A radius this dense is refused before its edge list is materialised. The
-# admissible median degree is 30, so anything at 64 directed edges per spot is
-# already outside the window by a wide margin and the exact median is not worth
-# the allocation.
-EDGE_LIMIT = 64
-
 
 @dataclass
 class Result:
@@ -353,69 +352,6 @@ def _scanpy_hvg(x, k):
 
 
 # ---------------------------------------------------------------- graph
-def _pairwise_chunk(coords, start, stop):
-    """Squared distances from ``coords[start:stop]`` to every spot.
-
-    The expanded form (|a|^2 + |b|^2 - 2 a.b) costs one chunk x n temporary
-    instead of the chunk x n x 2 a broadcast difference would allocate.
-    """
-    sq = (coords * coords).sum(axis=1)
-    d2 = sq[start:stop, None] + sq[None, :] - 2.0 * (coords[start:stop] @ coords.T)
-    # the expansion can round a zero distance slightly negative
-    np.maximum(d2, 0.0, out=d2)
-    return d2
-
-
-def _chunk_rows(n):
-    # 16 bytes per element: the matmul result and the squared-distance array
-    # are both alive at once, so the budget is two float64 temporaries.
-    return max(1, min(n, int(CHUNK_BYTES / (16 * max(n, 1)))))
-
-
-def _nn_spacing(coords):
-    """Median nearest-neighbour distance, measured on this slice.
-
-    Chunked for the same reason the graph is: the quantity is a median of n
-    rows of an n-column distance matrix, not the matrix.
-    """
-    n = coords.shape[0]
-    best = np.full(n, np.inf)
-    for start in range(0, n, _chunk_rows(n)):
-        stop = min(start + _chunk_rows(n), n)
-        d2 = _pairwise_chunk(coords, start, stop)
-        rows = np.arange(stop - start)
-        d2[rows, np.arange(start, stop)] = np.inf  # a spot is not its own neighbour
-        best[start:stop] = d2.min(axis=1)
-    return float(np.median(np.sqrt(best)))
-
-
-def _radius_edges(coords, radius):
-    """Directed neighbour edges ``i -> j`` for ``0 < |i - j| <= radius``.
-
-    Every pair appears in both directions, as ``radius_neighbors`` does for a
-    symmetric metric; self-loops are added by the trainer, not here, so the
-    degree statistics describe actual neighbours.
-    """
-    n = coords.shape[0]
-    r2 = float(radius) ** 2
-    limit = max(EDGE_LIMIT * n, 1_000_000)
-    src, dst = [], []
-    total = 0
-    for start in range(0, n, _chunk_rows(n)):
-        stop = min(start + _chunk_rows(n), n)
-        d2 = _pairwise_chunk(coords, start, stop)
-        ii, jj = np.nonzero(d2 <= r2)
-        keep = ii + start != jj
-        ii = ii[keep] + start
-        jj = jj[keep]
-        total += ii.size
-        if total > limit:
-            return None, None, total
-        src.append(ii.astype(np.uint32))
-        dst.append(jj.astype(np.uint32))
-    return np.concatenate(src), np.concatenate(dst), total
-
-
 def _resolve_radius(coords, radius):
     """``(radius, nn_p50_or_None)``; None derives it from the measured spacing."""
     if radius is not None:
@@ -553,68 +489,10 @@ def _denoise(rec, n):
 
 
 # ------------------------------------------------------------- clustering
-def _cluster(z, n_domains, cluster):
-    """``(labels, summary)``; a supplied callable replaces the engine."""
-    if not np.isfinite(z).all():
-        raise ToolError(
-            "nonfinite_embedding",
-            "the embedding contains NaN or inf",
-            fix="training diverged; re-run with fewer epochs or another seed",
-            retry_with={"n_epochs": 100},
-        )
-    n = z.shape[0]
-    if cluster is not None:
-        labels = cluster(z, int(n_domains))
-        labels = np.asarray(labels)
-        if labels.ndim != 1 or labels.shape[0] != n:
-            raise ToolError(
-                "invalid_clustering_method",
-                f"the cluster callable returned shape {labels.shape} for {n} spots",
-                fix="return one integer label per spot (a 1-D array of length n)",
-            )
-        return labels.astype(np.int64), {
-            "method": "custom", "n_domains_requested": int(n_domains)}
-    return _mclust_labels(z, n_domains)
-
-
-def _mclust_labels(z, n_domains):
-    """Fit mclust's EEE model at exactly ``n_domains``.
-
-    Deliberately not a GMM written here: the card names mclust EEE, and a
-    different model would make the partition disagree with the tool's own
-    documented behaviour. Labels come back 1-based, as R's are.
-    """
-    try:
-        from mclust_py import Mclust, em_control
-    except ImportError as exc:
-        raise ToolError(
-            "unknown_clustering_engine",
-            "cluster=None needs the mclust engine and mclust_py is not installed",
-            fix="pip install statools[cluster], or pass cluster= with your own "
-                "(embedding, n_domains) -> labels callable",
-        ) from exc
-    # Mclust starts from an agglomerative pass, and that pass -- not the EM --
-    # is the cost: minutes on a 3,611-spot embedding versus about a second with
-    # the exact closed-form initialisation in `_hcvvv`. It changes no result;
-    # it only stops the public entry point from looking like it has hung.
-    from statools._hcvvv import install as install_fast_init
-
-    install_fast_init()
-    fit = Mclust(np.asarray(z), G=[int(n_domains)], model_names=("EEE",),
-                 control=em_control(itmax=200))
-    labels = np.asarray(fit.classification).astype(np.int64)
-    if labels.shape[0] != z.shape[0]:
-        raise ToolError(
-            "invalid_clustering_method",
-            f"mclust returned {labels.shape[0]} labels for {z.shape[0]} spots",
-            fix="this is an engine contract mismatch, not an input problem",
-        )
-    return labels - 1, {
-        "method": "mclust-EEE",
-        "n_domains_requested": int(n_domains),
-        "converged": getattr(fit, "converged", None),
-        "iterations": getattr(fit, "iterations", None),
-    }
+# The engine is shared with SEAREG; the old names stay bound here because the
+# L2 drivers import them from this module.
+_cluster = _clustering.cluster
+_mclust_labels = _clustering.mclust_labels
 
 
 # ---------------------------------------------------------------- write
