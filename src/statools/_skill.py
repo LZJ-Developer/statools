@@ -27,6 +27,10 @@ from pathlib import Path
 
 from statools._registry import TOOLS
 
+# Where the tutorial recipes live, relative to this package: they are docs of
+# the repository, not of an installed wheel, so a wheel renders without them.
+ROOT_RECIPES = Path(__file__).resolve().parents[2] / "docs" / "recipes"
+
 # One row per registered tool: (the question it answers, why this one).
 # A registered tool without a row fails the render -- an unlisted entry point
 # is invisible to the agent the skill exists for.
@@ -88,7 +92,9 @@ the install step -- the tools run on the GPU path and have no CPU fallback.
    "not for" clause does not describe your question.
 2. **Read its contract**: `python -m statools schema <id>`. Done when every
    parameter you pass came from that output, not from memory or a tutorial
-   written against an older API.
+   written against an older API -- and, for a default the tool's page lists
+   under *Choosing the defaults*, when you can say what made your value right
+   for this slice.
 3. **Check its preconditions against the data you hold**: the coordinates key,
    the count matrix, `n_obs`. Done when each one is true on this object, or you
    have said which one is not.
@@ -151,6 +157,11 @@ PARAMS_HEADER = """
 
 | name | type | default | range | what it is |
 | --- | --- | --- | --- | --- |
+"""
+
+RECIPE_LINE = """
+The tutorial's path -- the call sequence `tools/run_l2_{id}.py` reproduces --
+is [docs/recipes/{id}.md](../../../docs/recipes/{id}.md).
 """
 
 REFERENCE_FOOTER = """
@@ -221,6 +232,40 @@ def _cell(text) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def _basis_lines(spec: dict) -> str:
+    """How a caller justifies leaving a default, one line per parameter.
+
+    Three kinds, one vocabulary: a default derived from the slice (`scale`),
+    read from a table (`lookup`), or defensible only by naming evidence
+    (`claim`). A parameter with none of these is a fact of the method and is
+    passed as it stands.
+    """
+    lines = []
+    for p in spec["params"]:
+        basis = p.get("basis")
+        if not basis:
+            continue
+        kind = basis.get("kind")
+        if kind == "scale":
+            lo, hi = basis["factor"]
+            aim = basis.get("aim")
+            aim_text = f"; aim {aim[0]}--{aim[1]}" if aim else ""
+            lines.append(f"- `{p['name']}` -- {lo}--{hi} x the measured "
+                         f"`{basis['from']}`{aim_text}.")
+        elif kind == "lookup":
+            values = ", ".join(f"{k} -> {v}" for k, v in basis["values"].items())
+            lines.append(f"- `{p['name']}` -- by `{basis['by']}`: {values}.")
+        elif kind == "claim":
+            evidence = "; ".join(basis.get("evidence", []))
+            lines.append(f"- `{p['name']}` -- no computable basis; name the "
+                         f"evidence: {evidence}.")
+    if not lines:
+        return ""
+    return ("\n## Choosing the defaults\n\nThe defaults below are choices, not "
+            "facts of the method. Leaving one means saying what made it the "
+            "value for this slice.\n\n" + "\n".join(lines) + "\n")
+
+
 def _default(value, required=False) -> str:
     if required:
         return "required"
@@ -276,7 +321,11 @@ def render_skill() -> dict[str, str]:
             f"| {_default(p.get('default'), p['required'])} "
             f"| {_cell(_range(p))} | {_cell(p.get('note') or '')} |"
             for p in spec["params"])
-        body += PARAMS_HEADER + params + "\n" + REFERENCE_FOOTER.format(
+        body += PARAMS_HEADER + params + "\n" + _basis_lines(spec)
+        recipe = ROOT_RECIPES / f"{tid}.md"
+        if recipe.is_file():
+            body += RECIPE_LINE.format(id=tid)
+        body += REFERENCE_FOOTER.format(
             returns=spec["returns"], module=spec["module"], id=tid)
         files[f"references/{tid}.md"] = body
     return files

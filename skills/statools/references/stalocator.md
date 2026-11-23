@@ -70,6 +70,9 @@ True
 | `rad_cutoff` | float | None | None | >= 0.0 | A predicted position counts as mapped when it is within this distance of a real spot, in coordinate units. None uses the section's measured median nearest-neighbour spacing. |
 | `seed` | int | `123` |  | Seeds the weight draw, the batch sampler and the sliced-Wasserstein projections. |
 
+The tutorial's path -- the call sequence `tools/run_l2_stalocator.py` reproduces --
+is [docs/recipes/stalocator.md](../../../docs/recipes/stalocator.md).
+
 ## Returns
 
 `Any`

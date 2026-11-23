@@ -93,7 +93,11 @@ def seareg(
     n_domains: Annotated[int, Param(
         description="Number of domains to partition the section into. Fitted "
                     "once at exactly this count, with no BIC search.",
-        ge=2, le=20)] = 7,
+        ge=2, le=20,
+        basis={"kind": "claim", "evidence": [
+            "an obs column whose levels you would accept as the answer",
+            "a sweep that records the value chosen and why it stopped",
+            "a stated biological prior"]})] = 7,
     n_epochs: Annotated[int, Param(
         description="Training epochs; each epoch is one optimizer step per "
                     "shard. A pilot run cuts it to the floor.",
@@ -111,11 +115,16 @@ def seareg(
         ge=0.0, le=1.0)] = DECAY,
     spatial_weight: Annotated[float, Param(
         description="Scale on the spatial propagation term (upstream's T1-T5 "
-                    "values are 0.2-0.5).", ge=0.0, le=5.0)] = 0.5,
+                    "values are 0.2-0.5).", ge=0.0, le=5.0,
+        basis={"kind": "lookup", "by": "assay", "values": {
+            "P22 ATAC": "0.5", "E13 ATAC": "0.5", "Tonsil ATAC": "0.2",
+            "multislice embryo": "0.3"}})] = 0.5,
     spatial_neighbors: Annotated[int, Param(
         description="Spatial radius graph: the radius is this multiple of the "
                     "slice's smallest nearest-neighbour distance (upstream: "
-                    "3-4).", ge=1, le=20)] = 3,
+                    "3-4).", ge=1, le=20,
+        basis={"kind": "scale", "from": "nn_min", "factor": [2, 20],
+               "aim": [3, 4]})] = 3,
     radius: Annotated[float | None, Param(
         description="Radius of the spot graph in coordinate units; None derives "
                     "it from the slice (spatial_neighbors x the smallest "

@@ -75,7 +75,11 @@ def stacame(
                     "pandas DataFrame; at most `n_homo` rows are used.")],
     n_domains: Annotated[int, Param(
         description="Domains per section. Clustering is fitted once at exactly "
-                    "this count.", ge=2, le=20)] = 9,
+                    "this count.", ge=2, le=20,
+        basis={"kind": "claim", "evidence": [
+            "an obs column whose levels you would accept as the answer",
+            "a sweep that records the value chosen and why it stopped",
+            "a stated biological prior"]})] = 9,
     n_epochs: Annotated[int, Param(
         description="Joint-phase epochs; the tool's whole joint budget.",
         ge=10, le=5000)] = 1500,

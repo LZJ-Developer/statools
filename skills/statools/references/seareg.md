@@ -60,6 +60,14 @@
 | `motif_names` | list[str] | None | None |  | Optional motif ids, one per column of `motifs`; recorded in the summary, never used for arithmetic. |
 | `cluster` | collections.abc.Callable[[numpy.ndarray, int], numpy.ndarray] | None | None |  | Optional (embedding, n_domains) -> labels callable. When None the mclust_py engine (EEE) is used. |
 
+## Choosing the defaults
+
+The defaults below are choices, not facts of the method. Leaving one means saying what made it the value for this slice.
+
+- `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; a sweep that records the value chosen and why it stopped; a stated biological prior.
+- `spatial_weight` -- by `assay`: P22 ATAC -> 0.5, E13 ATAC -> 0.5, Tonsil ATAC -> 0.2, multislice embryo -> 0.3.
+- `spatial_neighbors` -- 2--20 x the measured `nn_min`; aim 3--4.
+
 ## Returns
 
 `Any`

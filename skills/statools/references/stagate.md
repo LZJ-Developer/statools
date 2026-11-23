@@ -57,6 +57,17 @@
 | `seed` | int | `42` |  | Seed for the autoencoder's initial weights; same-seed runs are repeatable. |
 | `cluster` | collections.abc.Callable[[numpy.ndarray, int], numpy.ndarray] | None | None |  | Optional (embedding, n_domains) -> labels callable. When None the mclust_py engine (EEE) is used. |
 
+## Choosing the defaults
+
+The defaults below are choices, not facts of the method. Leaving one means saying what made it the value for this slice.
+
+- `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; a sweep that records the value chosen and why it stopped; a stated biological prior.
+- `radius` -- 1.1--3 x the measured `nn_p50`; aim 1.5--2.5.
+- `hvg_flavor` -- no computable basis; name the evidence: T1_DLPFC ranks raw counts with highly_variable_genes(flavor='seurat_v3', n_top_genes=3000) before normalising; measured on a 1,000-gene Stereo-seq frame (X max 37): seurat_v3 raised inside scanpy's LOESS with near singularities and left no result, while seurat ran to completion.
+
+The tutorial's path -- the call sequence `tools/run_l2_stagate.py` reproduces --
+is [docs/recipes/stagate.md](../../../docs/recipes/stagate.md).
+
 ## Returns
 
 `Any`

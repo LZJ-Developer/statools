@@ -28,7 +28,9 @@ the install step -- the tools run on the GPU path and have no CPU fallback.
    "not for" clause does not describe your question.
 2. **Read its contract**: `python -m statools schema <id>`. Done when every
    parameter you pass came from that output, not from memory or a tutorial
-   written against an older API.
+   written against an older API -- and, for a default the tool's page lists
+   under *Choosing the defaults*, when you can say what made your value right
+   for this slice.
 3. **Check its preconditions against the data you hold**: the coordinates key,
    the count matrix, `n_obs`. Done when each one is true on this object, or you
    have said which one is not.

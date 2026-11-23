@@ -71,3 +71,22 @@ def test_the_body_and_the_description_stay_within_their_budgets():
                        if line.startswith("description:"))
     assert len(description) <= 1024, len(description)
     assert len(text.splitlines()) < 500, len(text.splitlines())
+
+
+def test_a_choice_becomes_a_basis_on_the_page():
+    # `n_domains` has no computable basis; the page must say so and name what
+    # evidence would settle it, or an agent changes it silently.
+    page = render_skill()["references/stagate.md"]
+    assert "## Choosing the defaults" in page
+    assert "no computable basis" in page
+    # `radius` is a scale of a measured quantity, and both the source and the
+    # aim travel -- a factor without the measurement it multiplies is a guess.
+    assert "the measured `nn_p50`" in page
+
+
+def test_basis_travels_in_the_schema_too():
+    from statools._registry import schema
+
+    params = {p["name"]: p for p in schema("seareg")["params"]}
+    assert params["spatial_weight"]["basis"]["kind"] == "lookup"
+    assert params["spatial_neighbors"]["basis"]["from"] == "nn_min"

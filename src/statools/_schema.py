@@ -23,6 +23,12 @@ class Param:
     le: float | None = None
     choices: tuple[str, ...] | None = None
     unit: str = ""
+    # How a caller justifies leaving the default, when the default is a choice
+    # rather than a fact of the method. Three kinds, because a default can be
+    # derived from the slice (``scale``), read from a table (``lookup``) or
+    # defensible only by naming evidence (``claim``). An agent that changes a
+    # parameter without one of these is guessing, and the skill says so.
+    basis: dict | None = None
 
 
 def _type_name(tp) -> str:
@@ -84,6 +90,8 @@ def describe(fn, *, tool_id: str | None = None) -> dict:
             entry["enum"] = list(meta.choices)
         if meta.unit:
             entry["unit"] = meta.unit
+        if meta.basis:
+            entry["basis"] = meta.basis
         params.append(entry)
 
     doc = inspect.getdoc(fn) or ""

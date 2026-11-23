@@ -93,13 +93,19 @@ def stagate(
     n_domains: Annotated[int, Param(
         description="Number of domains to partition the section into. Fitted "
                     "once at exactly this count, with no BIC search.",
-        ge=2, le=20)] = 7,
+        ge=2, le=20,
+        basis={"kind": "claim", "evidence": [
+            "an obs column whose levels you would accept as the answer",
+            "a sweep that records the value chosen and why it stopped",
+            "a stated biological prior"]})] = 7,
     radius: Annotated[int | None, Param(
         description="Radius-graph cutoff in coordinate units. None derives it "
                     "from the measured nearest-neighbour spacing (~2x nn_p50); "
                     "a radius leaving the graph's median degree outside [2, 30] "
                     "is refused with the radius to retry.",
-        ge=1, le=1000, unit="coordinate units")] = None,
+        ge=1, le=1000, unit="coordinate units",
+        basis={"kind": "scale", "from": "nn_p50", "factor": [1.1, 3],
+               "aim": [1.5, 2.5]})] = None,
     n_epochs: Annotated[int, Param(
         description="Training epochs; the tool's whole budget. A pilot run cuts "
                     "it to the floor to check the slice gets through.",
@@ -112,7 +118,14 @@ def stagate(
         description="'seurat' normalises then ranks genes by variance; "
                     "'seurat_v3' ranks raw counts with scanpy's LOESS and needs "
                     "statools[prep].",
-        choices=("seurat", "seurat_v3"))] = "seurat",
+        choices=("seurat", "seurat_v3"),
+        basis={"kind": "claim", "evidence": [
+            ("T1_DLPFC ranks raw counts with "
+             "highly_variable_genes(flavor='seurat_v3', n_top_genes=3000) "
+             "before normalising"),
+            ("measured on a 1,000-gene Stereo-seq frame (X max 37): seurat_v3 "
+             "raised inside scanpy's LOESS with near singularities and left no "
+             "result, while seurat ran to completion")]})] = "seurat",
     seed: Annotated[int, Param(
         description="Seed for the autoencoder's initial weights; same-seed runs "
                     "are repeatable.")] = 42,
