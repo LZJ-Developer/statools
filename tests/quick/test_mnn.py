@@ -1,10 +1,11 @@
 """STAligner's mutual-nearest-neighbour construction, on the host.
 
 ``kernels/mnn.py`` is numpy only, so this file needs no device. The oracle is a
-brute-force Python implementation written here, not the module's own helpers;
-the two places where the module has a rule rather than an arithmetic identity
--- the tie-break in :func:`kneighbors` and the two orders in
-:func:`create_dictionary` -- are asserted literally from the source.
+brute-force Python implementation written here, not the module's own helpers.
+:func:`kneighbors` delegates the search to sklearn (upstream's own estimator),
+so the test asserts what the port owns -- which rows, in distance order -- and
+leaves the order *within* a tie to the library; the two orders in
+:func:`create_dictionary` are asserted literally from the source.
 """
 import numpy as np
 
@@ -17,7 +18,8 @@ def _sq(a, b):
 
 
 def _brute_knn(src, dst, k):
-    """Ascending distance, ties by ascending dst row -- the documented rule."""
+    """Ascending distance, ties by ascending dst row. Only used on inputs whose
+    distances are distinct, where any correct order agrees with sklearn's."""
     return [[j for _, j in sorted((_sq(s, d), j) for j, d in enumerate(dst))[:k]]
             for s in src]
 
@@ -35,13 +37,17 @@ def test_kneighbors_matches_a_brute_force_answer():
     assert np.issubdtype(got.dtype, np.integer)
 
 
-def test_kneighbors_breaks_a_tie_by_ascending_row():
+def test_kneighbors_orders_by_distance_and_leaves_ties_to_sklearn():
     # dst = [3, 1, 2, 1] from src 0: squared distances 9, 1, 4, 1. The two
-    # distance-1 rows are 1 and 3; ascending row index puts 1 first, and the
-    # distance-4 row 2 comes before the distance-9 row 0.
+    # distance-1 rows are 1 and 3 and their order is sklearn's, not the port's
+    # -- and it is not stable across versions either (1.9.1 puts 1 first,
+    # 1.7.2 puts 3 first), which is why the search is delegated rather than
+    # owned. What the port owns is the set and the distance order: the tied
+    # pair first, then the distance-4 row 2, then the distance-9 row 0.
     got = mnn.kneighbors([[0.0, 0.0]],
                          [[3.0, 0.0], [1.0, 0.0], [2.0, 0.0], [1.0, 0.0]], 4)
-    assert got.tolist() == [[1, 3, 2, 0]]
+    assert set(got[0, :2].tolist()) == {1, 3}
+    assert got[0, 2:].tolist() == [2, 0]
 
 
 def test_kneighbors_rejects_the_same_inputs_sklearn_does():
