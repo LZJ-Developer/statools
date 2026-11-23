@@ -1,8 +1,8 @@
 # stacame: the tutorial's path
 
 The call sequence of the authors' tutorial (`stacame/Tutorial1_DLPFC.md`), in the order it
-runs it. `tools/run_l2_stacame.py` reproduces this path on a tutorial
-section; the numbers it produces are in `docs/acceptance.md`.
+runs it. the source repository's `tools/run_l2_stacame.py` reproduces this path on a tutorial
+section; the numbers it produces are in that repository's `docs/acceptance.md`.
 
 1. `STACAME_processer = STACAME.STACAME_processer(root_data_path=root_data_path,` -- *Process of datasets*
    Configures the processer: per-section radius spatial graph, ortholog column, normalisation and HVG counts..

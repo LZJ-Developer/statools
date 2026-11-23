@@ -1,8 +1,8 @@
 # stalocator: the tutorial's path
 
 The call sequence of the authors' tutorial (`stalocator/T2_human_MTG_DLPFC.md`), in the order it
-runs it. `tools/run_l2_stalocator.py` reproduces this path on a tutorial
-section; the numbers it produces are in `docs/acceptance.md`.
+runs it. the source repository's `tools/run_l2_stalocator.py` reproduces this path on a tutorial
+section; the numbers it produces are in that repository's `docs/acceptance.md`.
 
 1. `adata_sc=sc.read_h5ad(os.path.join(sc_data_path,"Reference_MTG_RNAseq_all-nuclei.2022-06-07.h5ad"))` -- *Read data*
    Load the scRNA-seq reference as an AnnData carrying obs['celltype']; the runner reads the card's `reference` h5ad the same way (stalocator.py:232)..

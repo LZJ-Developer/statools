@@ -67,7 +67,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; a sweep that records the value chosen and why it stopped; a stated biological prior.
 
 The tutorial's path -- the call sequence `tools/run_l2_stacame.py` reproduces --
-is [docs/recipes/stacame.md](../../../docs/recipes/stacame.md).
+is [recipes/stacame.md](../../recipes/stacame.md).
 
 ## Returns
 

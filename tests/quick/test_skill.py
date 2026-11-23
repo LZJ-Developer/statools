@@ -6,13 +6,10 @@ signature does not have, or omits a tool the registry exposes, teaches the agent
 a wrong call. Rendering the pages from `TOOLS` makes that impossible by
 construction; these tests hold the committed copy to what a render produces now.
 """
-from pathlib import Path
-
 from statools._registry import TOOLS
-from statools._skill import ROUTES, check_skill, render_skill
+from statools._skill import DEFAULT_ROOT, ROUTES, check_skill, render_skill
 
-ROOT = Path(__file__).resolve().parents[2]
-SKILL = ROOT / "skills" / "statools"
+SKILL = DEFAULT_ROOT
 
 
 def test_every_registered_tool_has_a_reference_page():

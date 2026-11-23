@@ -14,8 +14,9 @@ skill cannot say something a tool does not -- a method that gains a parameter
 gains it in the reference on the next render, and a tool that is removed
 disappears from both.
 
-    python -m statools skill           # write skills/statools/
-    python -m statools skill --check   # exit 1 if the committed copy is stale
+    python -m statools skill           # render into the package (src/statools/skill)
+    python -m statools skill --check   # exit 1 if the shipped copy is stale
+    python -m statools skill --install # copy it to ~/.claude/skills/statools
 
 The router rows are the one hand-written part: "which question does this tool
 answer" is judgement, not something a signature can be read for.
@@ -27,9 +28,15 @@ from pathlib import Path
 
 from statools._registry import TOOLS
 
-# Where the tutorial recipes live, relative to this package: they are docs of
-# the repository, not of an installed wheel, so a wheel renders without them.
-ROOT_RECIPES = Path(__file__).resolve().parents[2] / "docs" / "recipes"
+# The tutorial recipes ship inside the package: a user who installs the wheel
+# has no repository, and the call sequence is method knowledge, not project
+# documentation.
+PACKAGE_RECIPES = Path(__file__).resolve().parent / "recipes"
+
+# The skill ships inside the package, next to the registry it renders from: an
+# install that cannot reach this repository still gets the document an agent
+# reads. `--install` copies it out to where Claude Code looks for skills.
+DEFAULT_ROOT = Path(__file__).resolve().parent / "skill"
 
 # One row per registered tool: (the question it answers, why this one).
 # A registered tool without a row fails the render -- an unlisted entry point
@@ -161,7 +168,7 @@ PARAMS_HEADER = """
 
 RECIPE_LINE = """
 The tutorial's path -- the call sequence `tools/run_l2_{id}.py` reproduces --
-is [docs/recipes/{id}.md](../../../docs/recipes/{id}.md).
+is [recipes/{id}.md](../../recipes/{id}.md).
 """
 
 REFERENCE_FOOTER = """
@@ -322,8 +329,7 @@ def render_skill() -> dict[str, str]:
             f"| {_cell(_range(p))} | {_cell(p.get('note') or '')} |"
             for p in spec["params"])
         body += PARAMS_HEADER + params + "\n" + _basis_lines(spec)
-        recipe = ROOT_RECIPES / f"{tid}.md"
-        if recipe.is_file():
+        if (PACKAGE_RECIPES / f"{tid}.md").is_file():
             body += RECIPE_LINE.format(id=tid)
         body += REFERENCE_FOOTER.format(
             returns=spec["returns"], module=spec["module"], id=tid)
@@ -331,7 +337,7 @@ def render_skill() -> dict[str, str]:
     return files
 
 
-def write_skill(root: Path) -> list[Path]:
+def write_skill(root: Path = DEFAULT_ROOT) -> list[Path]:
     """Write the skill under ``root``; returns the files written."""
     written = []
     for name, text in render_skill().items():
@@ -342,7 +348,7 @@ def write_skill(root: Path) -> list[Path]:
     return written
 
 
-def check_skill(root: Path) -> list[str]:
+def check_skill(root: Path = DEFAULT_ROOT) -> list[str]:
     """Paths whose committed copy differs from what the registry renders."""
     stale = []
     for name, text in render_skill().items():

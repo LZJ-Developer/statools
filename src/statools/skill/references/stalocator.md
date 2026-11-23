@@ -71,7 +71,7 @@ True
 | `seed` | int | `123` |  | Seeds the weight draw, the batch sampler and the sliced-Wasserstein projections. |
 
 The tutorial's path -- the call sequence `tools/run_l2_stalocator.py` reproduces --
-is [docs/recipes/stalocator.md](../../../docs/recipes/stalocator.md).
+is [recipes/stalocator.md](../../recipes/stalocator.md).
 
 ## Returns
 

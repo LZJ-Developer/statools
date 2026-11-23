@@ -3,8 +3,9 @@
     python -m statools doctor          # can this machine run the tools at all?
     python -m statools schema          # every registered tool, as JSON
     python -m statools schema stagate  # one tool
-    python -m statools skill           # render the agent skill from the registry
-    python -m statools skill --check   # exit 1 if the committed skill is stale
+    python -m statools skill           # render the agent skill into the package
+    python -m statools skill --check   # exit 1 if the shipped skill is stale
+    python -m statools skill --install # copy it to ~/.claude/skills/statools
 
 JSON on stdout, exit 0 only when the answer is "yes" / the schema was emitted.
 ``doctor`` is the first-run check: the usual way a fresh install fails is a
@@ -86,12 +87,22 @@ def main(argv: list[str]) -> int:
     if cmd == "skill":
         from pathlib import Path
 
-        from statools._skill import check_skill, write_skill
+        from statools._skill import DEFAULT_ROOT, check_skill, write_skill
 
         rest = argv[1:]
-        root = Path("skills/statools")
+        root = DEFAULT_ROOT
         if "--out" in rest:
             root = Path(rest[rest.index("--out") + 1])
+        if "--install" in rest:
+            # Where Claude Code reads project and personal skills. A user who
+            # installed the wheel has no repository to symlink from, so the
+            # command copies the rendered files out.
+            target = (Path(rest[rest.index("--to") + 1]) if "--to" in rest
+                      else Path.home() / ".claude" / "skills" / "statools")
+            written = write_skill(target)
+            print(f"installed {len(written)} file(s) under {target}")
+            print("restart Claude Code or run /reload-skills to pick it up")
+            return 0
         if "--check" in rest:
             stale = check_skill(root)
             if stale:

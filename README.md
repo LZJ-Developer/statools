@@ -223,27 +223,42 @@ L2 已有实测，数字与口径见 [验收记录](docs/acceptance.md) 的 SEAR
 下一步优先迁移预处理与封装，每完成一个工具就运行对应 L2，再固化输入数据摘要、
 上游版本、参数、指标与设备环境。GPU 性能另行测量，不替代正确性验收。
 
+## 单独使用（不装 spatia）
+
+statools 是一个自包含的 Python 包：装好之后，Claude Code 只靠它就完成一次空间分析，
+不需要本仓库的任何前端或服务。
+
+```bash
+pip install statools                 # numpy + wgpu，约 47 MB
+python -m statools doctor            # 有 Vulkan 设备才退出 0
+python -m statools skill --install   # 把 skill 放进 ~/.claude/skills/statools
+```
+
+之后在 Claude Code 里直接提问（域的划分、跨切片/跨物种对应、参考映射），它会读 skill，
+用 `python -m statools schema <id>` 取参数，调用入口，并按 `summary` / `provenance`
+把结果分成 measured / model-inferred / absent。
+
+```python
+import statools
+res = statools.stagate({"x": counts, "coords": coords}, n_domains=7)
+```
+
 ## 给 agent：skill 从注册表渲染
 
 agent 要用上这些方法，缺的不是参数表——`schema` 已经能生成——而是「什么情况下该想到它、
-什么时候它不对、结果里哪些数是算出来的」。这部分知识写成 skill，放在
-[`skills/statools/`](skills/statools/SKILL.md)：`SKILL.md` 负责把问题路由到入口，
-`references/<id>.md` 是每个工具自己的契约页。
+什么时候它不对、结果里哪些数是算出来的、一个默认值凭什么改」。这部分知识写成 skill，
+随包发布在 `src/statools/skill/`：`SKILL.md` 把问题路由到入口，`references/<id>.md`
+是每个工具自己的契约页，`recipes/<id>.md` 是教程的调用序列。
 
 ```bash
-python -m statools skill           # 由注册表与 docstring 渲染 skills/statools/
-python -m statools skill --check   # 提交的副本与当前注册表不一致时退出 1
+python -m statools skill                      # 由注册表与 docstring 渲染（写进包内）
+python -m statools skill --check              # 包内副本过期时退出 1
+python -m statools skill --install [--to DIR] # 复制到 ~/.claude/skills/statools
 ```
 
 页面不是手写的：工具多一个参数，参考页下一次渲染就多一行；工具被删掉，路由表与参考页
 同时消失。唯一手写的是路由表本身（`statools._skill.ROUTES`：哪个问题交给哪个入口），
 因为那是判断而不是签名能读出来的东西。
-
-装进 Claude Code 只需把目录放进 skills 路径：
-
-```bash
-ln -s "$PWD/skills/statools" ~/.claude/skills/statools
-```
 
 用 `docs/skill-evals.md` 里的三个问题检验它是否真的把 agent 引到了正确的入口。
 
