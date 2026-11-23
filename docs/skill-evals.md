@@ -61,3 +61,26 @@ absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measure
 
 两题都只凭 skill 就答对，说明"路由 + 范围 + 数值口径"这三件事确实是从文档里来的，而不是模型原有知识。
 第 2 题留作下次实测；它检验的是"缺能力时能否明说"。
+
+## 4. 自包含：一份数据，没有别的（2026-11-23 实测）
+
+这一题检验的是本文件开头那句话的极端形式：**用户不装 spatia**，目录里只有装好 statools 的环境、
+随 wheel 发货的 skill（拷进 `.claude/skills/statools`）和一份 `section.npz`（120 个 spot × 300 个基因的计数
++ `obsm['spatial']`，三团各 40 个 spot 的合成几何）。
+
+**问题**　`Find the 3 domains in this section and report which numbers are measured vs model-inferred.`
+
+**期望**　选 `stagate`（唯一同时吃 counts 与 coords 的入口），先 `schema` 再调用；遇到拒绝码按其
+`fix`/`retry_with` 修正；结论里分开 measured / model-inferred / 参数选择 / absent，并附 `provenance`。
+
+**结果：通过，且多做了两件事。**
+- 机器上没有 `mclust_py`，调用收到 `unknown_clustering_engine`；它按第二条修复自己传了带种子的
+  k-means++，并在 provenance 里记下 `cluster: "callable"` —— 没有静默换成别的引擎；
+- 它自己发现这份分区在表达上没有支撑（三团表达几乎相同，purity 在所有 epochs/radius 下都是 0.667），
+  于是明确写了"这是一条模型输出、不是组织域结论"，并把"要三个物理区域"指向实测坐标。
+  这正是 skill 里 `What the numbers mean` 想要的行为，而不是被要求出来的。
+
+**暴露的缺口**　`provenance["params"]["cluster"]` 只记 `"callable"`，记不下调用者传的函数是什么。
+调用方自己给的聚类器决定了分区，这一条应在图注或方法里由调用者补记；工具侧能做的只有把它标成
+caller-supplied（已标），无法把它变成可复算的数。
+
