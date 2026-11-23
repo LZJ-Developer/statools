@@ -215,9 +215,9 @@ Two rules that make the comparison meaningful:
 | STAGATE | `Train_STAGATE.py` | h5ad + spatial graph | whole epoch | **done**: ARI 0.5814 vs upstream 0.5147 |
 | STAligner | `train_STAligner.py` | two sections + MNN pairs (MNN construction is now `kernels/mnn.py`) | whole epoch + triplet | MNN construction ported (`check_mnn`); L2 needs the tutorial's two-section data |
 | STACAME | `train_STACAME.py` | two species/modalities + MNN triples (MNN construction is now `kernels/mnn.py`) | joint round | MNN construction ported (`check_mnn`); L2 needs the tutorial's multi-species data |
-| STAGE | `model.py` | h5ad + HVG + coords | whole step | needs `get_data` |
-| STAX | `trainer.py` | h5ad + LSI | whole epoch | needs LSI |
-| STAMarker | `pipeline.py` | h5ad + config | classifier + saliency | needs clustering (mclust) |
+| STAGE | `model.py` | h5ad + HVG + coords | whole step | **runs** (`run_l2_stage.py 200`, 600 steps, 4.8 s, 151507): per-gene Pearson median 0.165 encoder round trip / 0.152 `decoder(coords)`, against a 1-hop spatial-mean control of 0.067. The tutorial prints no number, so this is its protocol on its input, not a reproduction — L2 needs an upstream rerun at the pinned commit |
+| STAX | `trainer.py` | h5ad + LSI | whole epoch | **single-slice T1 done**: `run_l2_stax.py 151507 400`, 13.9 s, ARI 0.5206 against the tutorial's twelve-slice mean 0.5763 (one slice is not the mean; the tutorial's per-slice spread is the context). The LSI-fed variant is not run |
+| STAMarker | `pipeline.py` | h5ad + config | classifier + saliency | **done for one member**: `run_l2_stamarker.py 400`, 9.2 s on 151507, ARI 0.5078 against the tutorial's 5-member 0.5282 (the port runs one member, so the gap is the ensemble, as the driver's header says). mclust is an optional engine and is installed here; the L2 driver clusters with the tool's own `_cluster` |
 | STASCAN | `run_STASCAN.py` | Space Ranger positions + H&E image | VGG16 stack | needs image tiling (PIL/skimage) |
 | STAMapper | `pipeline.py` | scRNA + ST pair | whole step, 5 relations + 12 heads | needs the scRNA + ST pair |
 | STALocator | `model.py` | scRNA + ST pair | whole GAN round, 9 losses, OT plan | needs the pair and `preprocess` |
@@ -226,6 +226,8 @@ Two rules that make the comparison meaningful:
 | STAMO | `stamo.py` | two modalities + guidance graph | the whole step and the host side: guidance graph, minibatch collate, `Trainer`, epoch loop — the whole graph encodes, the fetched edges score | needs the tutorial's two-modality data and guidance graph |
 | STAVAG | `STAVAG.py` | AnnData + coordinates | the whole fit: LightGBM's gain importance per axis, the shuffled baseline, the empirical null, modules | the statistic is upstream's own (gain, not a rank proxy), and `check_stavag` compares it against upstream's `DVG_detection` / `TVG_detection` / `gene_modules` in-process at a pinned seed; L2 still needs the tutorial's expression matrix |
 | SEAREG | `train.py`, `multislice/balanced.py` | counts + motifs → graph (`tools/seareg_graphs.py`) | whole epoch: single-slice group sampler, and T6's four-slice loop with the adaptive depth gate | **T6 measured** (500 epochs, bpr 0.15536 vs recorded 0.15345; domains inside the recipe's run-to-run envelope, below the proposed 0.8 bar — see below). T1 300 epochs 0.46498 vs 0.44455, the gap being initialization. T2–T5 run for timing; the motif hidden layer and the public entry point are not ported |
+
+The three 2026-11-23 rows were run torch-free, the way a user runs them: `PYTHONPATH=src:. python tools/run_l2_<tool>.py` in an interpreter with wgpu + anndata (the workbench's `.venv`), no torch installed in it.
 
 Every row's port runs and is checked. What the last column names is what L2
 still needs to *feed* it — data preparation and the pieces listed as not ported,
