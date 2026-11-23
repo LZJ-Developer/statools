@@ -3,8 +3,10 @@
 The tutorial prints no accuracy: it plots the velocity field and a
 `velocity_graph`. So the bar is the tutorial's own input and parameters on the
 port's kernel, plus the numbers the tutorial *does* pin down structurally:
-3,430 of 3,455 spots survive the gene filter, 19,954 spatial edges at
-`rad_cutoff=150`, 1,000 genes, 5.82 neighbours per cell, 1,000 epochs.
+3,430 of 3,455 spots sit in the annotated set its loom is intersected with,
+19,954 spatial edges at `rad_cutoff=150` (that count excludes the self-loops
+`Cal_Spatial_Net` drops), 1,000 genes, 5.82 neighbours per cell, 1,000 epochs.
+The run prints all four; they match.
 
     python tools/run_l2_stavelo.py [n_epochs] [n_genes]
 
@@ -27,7 +29,23 @@ from statools.kernels.stavelo import Veloc
 from statools.stagate import _graph
 
 CASE =(data("tutorial/stavelo/DLPFC_151676_velo_in_tissue.h5ad"))
+ANNOT = data("tutorial/stagate/Data/DLPFC_annotations/151676_truth.txt")
 RAD = 150.0
+
+
+def _annotated():
+    """Barcodes whose layer field is not empty, ``-1`` suffix and all.
+
+    The file lists all 3,455 barcodes; the 25 with nothing in the second
+    column are the ones the tutorial's ``isna() == False`` drops.
+    """
+    names = set()
+    with open(ANNOT) as fh:
+        for line in fh:
+            barcode, _, layer = line.rstrip("\n").partition("\t")
+            if layer.strip():
+                names.add(barcode)
+    return names
 
 
 def pick_genes(s, u, n_genes):
@@ -57,6 +75,16 @@ def main(argv):
         if a.startswith("--dump="):
             dump = a.split("=", 1)[1]
     adata = ad.read_h5ad(CASE)
+    # the tutorial's spot set is its loom intersected with the *annotated*
+    # Visium spots (cells 4-5: drop the layer-less, then keep those in the
+    # loom). That is 3,430 of the file's 3,455; the 25 without a layer are in
+    # the file but not in the tutorial's run, and keeping them is what moved
+    # the graph from 19,954 edges to 23,495
+    annot = _annotated()
+    keep = np.array([str(n) + "-1" in annot for n in adata.obs_names])
+    print(f"{keep.sum()} of {adata.n_obs} spots carry a layer annotation "
+          "(the tutorial's spot set)")
+    adata = adata[keep].copy()
     coords = np.asarray(adata.obsm["spatial"], np.float64)
     n0 = adata.n_obs
     s = sparse.csr_matrix(adata.layers["spliced"], dtype=np.float64)
@@ -66,11 +94,15 @@ def main(argv):
     print(f"{n0} spots -> {n} after filter ({n_after_filter} genes pass "
           f"min_shared_counts=2) -> {s.shape[1]} genes")
 
-    # spatial graph at the tutorial's cutoff, with self-loops as upstream adds
+    # spatial graph at the tutorial's cutoff, with self-loops as upstream adds.
+    # `Cal_Spatial_Net` drops `Distance > 0` rows from what it prints, so the
+    # tutorial's 19,954 counts the directed edges without the 3,430 loops;
+    # `_graph` carries both, and the two numbers below are the same graph.
     src, dst, _deg, _med = _graph(coords, RAD)
-    print(f"graph: radius {RAD:.0f}, {src.size} directed edges, "
-          f"{src.size / n:.2f} per cell (tutorial: 19954 edges, 3430 cells, "
-          f"5.82/cell)")
+    loops = int((src == dst).sum())
+    print(f"graph: radius {RAD:.0f}, {src.size - loops} directed edges + "
+          f"{loops} self-loops, {(src.size - loops) / n:.2f} per cell "
+          f"(tutorial: 19954 edges, 3430 cells, 5.82/cell)")
     # The observed moments come from the Spatial_Net rows alone. `_graph` also
     # appends the identity -- `Data`'s G + I, for message passing -- and feeding
     # those loops into W inverts the target: a self-loop's distance is 0, so its
@@ -149,7 +181,7 @@ def main(argv):
     print(f"smooth mean cos(v, neighbour-mean v) {smooth.mean():.3f}")
     print(f"\n{'tutorial':>22s}  no number (velocity field + velocity_graph)")
     print(f"{'port':>22s}  3430/19954/1000 structural bar: "
-          f"{n}/{src.size}/{F}")
+          f"{n}/{src.size - loops}/{F}")
     return 0
 
 
