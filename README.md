@@ -115,6 +115,19 @@ domains = ad.obs["domain"]
 | `[check]` | 复现检查使用的外部参考依赖，部分检查还需上游源码或数据 |
 
 可选依赖在使用点惰性导入。STAVAG 保留 LightGBM，因为其统计量本身由提升树定义。
+
+**依赖只做一次优化，那一次已经做完。** 收益来自把 torch/CUDA 换成 numpy + wgpu——一个数量级；
+除此之外不再为了"少一个依赖"去手写成熟实现，按 Amdahl，投入不在瓶颈上就没有回报。留下一条库的
+判据是它承担的是真活，而不是"一个公式拉进整棵树"：
+
+- **留下**：LightGBM（统计量就是提升树）、scanpy + scikit-misc（`seurat_v3` 的 LOESS）、
+  scikit-learn（MNN 的近邻）、mclust_py（EEE）、h5py（Keras 权重文件）。
+- **写出来**：只有在库的传递依赖远大于那一个公式时才值得。
+- **手写的部分不是为省依赖**：OT 方案与各损失的前向/反向手写，是因为没有 autograd、计算要
+  随图落在 WGSL 上——换成 Python 库也就跑不上设备。
+
+两条与依赖数量无关、必须守住的约束：模块层只 import `numpy`（导入代价与崩溃面），可选库一律
+在使用点惰性导入（不装也能跑）。
 OT 求解器及模型损失由项目实现；绘图交给调用方，不引入 matplotlib/seaborn、
 numba、Cython 或自定义编译扩展。AnnData-like 通过鸭子类型接入，库不直接导入 anndata。
 

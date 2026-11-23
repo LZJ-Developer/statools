@@ -13,8 +13,15 @@ it". So the surface is asserted, two ways:
   each entry names the one thing it is reached for. Adding a library therefore
   means editing one list on purpose, which is the point.
 
-The alternative — no guard, "we will remember" — is what turns a 10 MB wheel
-into a 9.7 GB stack one helper at a time.
+The policy behind the list is not "fewer libraries": the one dependency win
+this port was built for — torch/CUDA out, numpy + wgpu in — is already taken,
+and hand-writing a mature implementation to drop one more is work off the
+bottleneck. What this test protects is the two costs that do not depend on how
+many libraries there are: importing the package must not import them (a module
+level `import pandas` makes `import statools` slow and fragile for everyone),
+and an install without an extra must still run everything else. A library
+reached for real work goes in LAZY; a library pulled in for one formula is the
+case to write out instead.
 """
 import ast
 import pathlib
