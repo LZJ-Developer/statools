@@ -25,6 +25,7 @@ MODULES = (
     "test_stamo_host",
     "test_stamo_fit",
     "test_stagate_host",
+    "test_seareg_host",
     "test_stalocator_host",
     "test_prep",
     "test_dependency_surface",

@@ -15,8 +15,8 @@ from statools.errors import CODES, ToolError
 
 # ------------------------------------------------------------------- errors
 def test_every_published_code_is_accepted_by_construction():
-    # The docstring's count: 52 slugs over the 13 tool cards.
-    assert len(CODES) == 52
+    # The docstring's count: 55 slugs over the 14 tool cards.
+    assert len(CODES) == 55
     # Known slugs from different cards, spot-checked so this is not only a
     # count: a code that exists but is spelled differently would still count.
     for code in ("too_few_spots", "empty_graph", "hvg_failed",

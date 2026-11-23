@@ -1,0 +1,875 @@
+"""SEAREG's domain path as a public entry point: propagation, sampled BPR, domains.
+
+The engine is ``kernels/seareg.py`` (two-layer LightGCN over the spot/peak block
+adjacency, grouped sampled BPR, Adam, optional spatial and motif terms). This
+module is the host side the tutorials' drivers did by hand for one fixed case:
+
+* read a spot x peak count matrix and its coordinates;
+* filter peaks the way the upstream preprocessing does (genomic intervals whose
+  binary cell frequency stays inside ``[max(1, n*r), n*(1-r)]``);
+* build the three graphs -- the block adjacency, the radius graph on the
+  coordinates, and (when motifs are supplied) the peak/motif block;
+* run the same schedule the tutorials use (one optimizer step per shard,
+  negatives refreshed on a schedule, resharding every 100 epochs);
+* cluster the propagated spot embedding into domains.
+
+What is *not* here, and why the docstring says so. The motif *hidden layer* the
+authors use for motif activity is not ported, so this tool trains the motif
+table when motifs are supplied (it is part of the model) but does not report a
+per-motif activity. Domains and embeddings are model-inferred; the peak counts
+this tool reads are measured; nothing is imputed.
+
+Two input forms, one result, same as every other public tool: an AnnData-like
+object is written in place and returned, a dict of arrays returns a Result.
+"""
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
+from typing import Annotated, Any
+
+import numpy as np
+
+from statools import _clustering, _graph
+from statools._registry import tool
+from statools._schema import Param
+from statools.errors import ToolError
+
+# The upstream commit the product's card names. The port's L2 drivers record the
+# same number.
+UPSTREAM_COMMIT = "1da441924384f12a68d04c2e554d7976a64daf10"
+
+# Upstream's model and optimiser settings (seareg/train.py, model.py): 64-d
+# tables, Adam at 1e-3, ego L2 1e-3, motif-decay 1e-5 with alpha 0.5, global
+# gradient clip 0.5 and the motif-row cap at 2x the floor.
+DIM = 64
+LR = 1e-3
+DECAY = 1e-3
+DNA_DECAY = 1e-5
+DNA_ALPHA = 0.5
+CLIP = 0.5
+KMER_CAP = 2.0
+# `graph.py`'s weight on the motif term.
+DNA_WEIGHT = 0.1
+
+# The authors' peak filter (`preprocessing.py`): these are the two ratios, not
+# a tunable knob. A peak seen in too few spots cannot be a positive, and one
+# seen in nearly every spot cannot tell any two regions apart.
+PEAK_RATIO_SMALL = 0.01
+PEAK_RATIO_LARGE = 0.005
+SMALL_SLICE = 2500
+
+
+@dataclass
+class Result:
+    """What the array form returns: the latent, the partition, and the record."""
+
+    embedding: np.ndarray
+    labels: np.ndarray
+    summary: dict
+    provenance: dict
+
+
+def _package_version() -> str:
+    try:
+        return version("statools")
+    except PackageNotFoundError:  # a checkout that was never installed
+        return "0+unknown"
+
+
+@tool
+def seareg(
+    data: Annotated[Any, Param(
+        description="AnnData-like object whose X is a spot x peak count "
+                    "matrix, or a dict with 'x' and 'coords'.")],
+    *,
+    spatial_key: Annotated[str, Param(
+        description="obsm key holding the spot coordinates, in the slice's own "
+                    "coordinate units.")] = "spatial",
+    n_domains: Annotated[int, Param(
+        description="Number of domains to partition the section into. Fitted "
+                    "once at exactly this count, with no BIC search.",
+        ge=2, le=20)] = 7,
+    n_epochs: Annotated[int, Param(
+        description="Training epochs; each epoch is one optimizer step per "
+                    "shard. A pilot run cuts it to the floor.",
+        ge=10, le=2000)] = 500,
+    dim: Annotated[int, Param(
+        description="Width of the spot/peak tables (upstream: 64).",
+        ge=8, le=256)] = DIM,
+    seed: Annotated[int, Param(
+        description="Seed for the tables and the sampler; same-seed runs repeat "
+                    "bit for bit on this device path.")] = 1234,
+    lr: Annotated[float, Param(
+        description="Adam learning rate.", ge=1e-5, le=1e-1)] = LR,
+    decay: Annotated[float, Param(
+        description="Weighted ego L2 coefficient on the initial tables.",
+        ge=0.0, le=1.0)] = DECAY,
+    spatial_weight: Annotated[float, Param(
+        description="Scale on the spatial propagation term (upstream's T1-T5 "
+                    "values are 0.2-0.5).", ge=0.0, le=5.0)] = 0.5,
+    spatial_neighbors: Annotated[int, Param(
+        description="Spatial radius graph: the radius is this multiple of the "
+                    "slice's smallest nearest-neighbour distance (upstream: "
+                    "3-4).", ge=1, le=20)] = 3,
+    radius: Annotated[float | None, Param(
+        description="Radius of the spot graph in coordinate units; None derives "
+                    "it from the slice (spatial_neighbors x the smallest "
+                    "nearest-neighbour distance).", ge=1e-9, le=1e9)] = None,
+    shards: Annotated[int, Param(
+        description="One optimizer step per shard. The tutorials use 10 (E13) "
+                    "and 50 (P22); more shards means smaller steps.", ge=1, le=200)] = 10,
+    pn_r: Annotated[int, Param(
+        description="Triplets per sampled (spot, positive peak) group.", ge=1, le=50)] = 10,
+    motifs: Annotated[Any | None, Param(
+        description="Optional binary peak x motif matrix, rows in the input's "
+                    "own peak order (dense or sparse). Supplies the DNA term; "
+                    "None runs without it and says so.")] = None,
+    motif_names: Annotated[list[str] | None, Param(
+        description="Optional motif ids, one per column of `motifs`; recorded "
+                    "in the summary, never used for arithmetic.")] = None,
+    cluster: Annotated[Callable[[np.ndarray, int], np.ndarray] | None, Param(
+        description="Optional (embedding, n_domains) -> labels callable. When "
+                    "None the mclust_py engine (EEE) is used.")] = None,
+) -> Any:
+    """Identify spatial domains on a spatial-ATAC section with SEAREG's LightGCN.
+
+    Use when
+        - The input is a spot x peak count matrix with coordinates (spatial
+          ATAC-seq or CUT&Tag) and the user wants a partition of the section.
+        - The user wants the two-layer spot/peak embedding SEAREG propagates,
+          which later questions about a region's open peaks can be read against.
+        - The user supplies a peak x motif annotation and wants the motif term
+          included in training.
+    Not for
+        - Motif *activity* per spot or region: the hidden layer that produces it
+          is not ported; this tool trains the motif table but reports no score.
+        - Differential accessibility between two regions: that is a comparison
+          on the measured counts, not a model fit; use the region comparison.
+        - Imputed accessibility at unobserved peaks: no imputation is produced.
+        - A multi-section joint model (the adaptive depth gate): the multislice
+          model is not covered by this entry point.
+    Writes
+        - ``data.obs['seareg_domain']``: 0-based domain id per spot.
+        - ``data.obsm['SEAREG']``: the (n, dim) propagated spot embedding.
+        The array form returns the same two arrays in a :class:`Result`.
+
+    >>> import numpy as np
+    >>> rng = np.random.default_rng(0)
+    >>> gx, gy = np.meshgrid(np.arange(18) * 20.0, np.arange(10) * 20.0)
+    >>> coords = np.stack([gx.ravel(), gy.ravel()], axis=1)  # 180 spots, 20 apart
+    >>> blob = np.where(coords[:, 0] < 120, 0, np.where(coords[:, 1] < 100, 1, 2))
+    >>> x = (rng.random((180, 400)) < 0.1).astype(np.float32)
+    >>> x[:, :60] += (blob[:, None] == 0) * 3.0
+    >>> x[:, 60:120] += (blob[:, None] == 1) * 3.0
+    >>> res = seareg({"x": x, "coords": coords}, n_domains=3, n_epochs=10,
+    ...               shards=4, cluster=lambda z, k: blob)
+    >>> res.embedding.shape[0], res.labels.shape
+    (180, (180,))
+    >>> res.provenance["tool"], res.provenance["seed"]
+    ('seareg', 1234)
+    """
+    t0 = time.perf_counter()
+
+    counts, coords, names, target, n_spot, n_vars = _read_input(data, spatial_key)
+    x, keep = _filter_peaks(counts, names, n_spot, n_vars)
+    n_spot, n_peak = x["n_spot"], x["n_peak"]
+    if n_peak < 10:
+        raise ToolError(
+            "no_open_peaks",
+            f"{n_peak} peaks survived the frequency filter; the model needs a "
+            "peak axis to propagate over",
+            fix="check that X is a spot x peak matrix and that the peaks have "
+                "genomic interval names (chr:start-end)",
+        )
+
+    motif = _motif_edges(motifs, n_vars, keep)
+    if motif is None:
+        dna = motif_deg = peak_motif_degree = None
+    else:
+        dna = _block_adjacency(motif["rows"], motif["cols"], n_peak,
+                               motif["n_motif"])
+        # Two different degrees, and they are not interchangeable: `rd` scales
+        # the DNA term by how many motifs a *peak* carries (graph.py's
+        # dna_peak), while `kmer_reg` weights each *motif* by how many peaks
+        # carry it.
+        peak_motif_degree = np.bincount(
+            motif["rows"], minlength=n_peak).astype(np.float32)
+        motif_deg = np.bincount(
+            motif["cols"], minlength=motif["n_motif"]).astype(np.float32)
+
+    adj = _block_adjacency(x["rows"], x["cols"], n_spot, n_peak)
+    spatial, spatial_degree, graph_stats = _spatial_graph(
+        coords, spatial_neighbors, radius)
+    rs = float(np.mean(np.sqrt(
+        np.maximum(spatial_degree, 1e-8) /
+        np.maximum(x["spot_degree"], 1e-8)))) * float(spatial_weight)
+    rd = 0.0 if motif is None else float(np.mean(np.sqrt(
+        np.maximum(peak_motif_degree, 1e-8) /
+        np.maximum(x["peak_degree"], 1e-8)))) * DNA_WEIGHT
+
+    z, training = _train(
+        x, adj, spatial, dna, motif_deg, rs, rd,
+        n_epochs=int(n_epochs), dim=int(dim), seed=int(seed), lr=float(lr),
+        decay=float(decay), shards=int(shards), pn_r=int(pn_r),
+    )
+
+    labels, clustering = _clustering.cluster(
+        _readout(z), int(n_domains), cluster)
+
+    sizes = {str(int(v)): int((labels == v).sum()) for v in np.unique(labels)}
+    summary = {
+        "n_spot": int(n_spot),
+        "n_peak": int(n_peak),
+        "peaks_filtered": int(n_vars - n_peak),
+        "positives": int(x["rows"].size),
+        "domains": {"n": len(sizes), "sizes": sizes},
+        "clustering": clustering,
+        "graph": graph_stats,
+        "spatial": {"weight": float(spatial_weight), "rs": rs},
+        "motifs": (None if motif is None else {
+            "n": int(motif["n_motif"]),
+            "edges": int(motif["rows"].size),
+            "rd": rd,
+            "activity": "not computed: the motif hidden layer is not ported",
+        }),
+        "training": training,
+        "evidence": {
+            "domains": "model-inferred (SEAREG latent, partitioned at n_domains)",
+            "embedding": "model-inferred",
+            "peaks": "measured counts; no imputation",
+            "motif_activity": "not available",
+        },
+        "device": training["device"],
+    }
+    provenance = {
+        "tool": "seareg",
+        "version": _package_version(),
+        "seed": int(seed),
+        "params": {
+            "spatial_key": spatial_key,
+            "n_domains": int(n_domains),
+            "n_epochs": int(n_epochs),
+            "dim": int(dim),
+            "lr": float(lr),
+            "decay": float(decay),
+            "spatial_weight": float(spatial_weight),
+            "spatial_neighbors": int(spatial_neighbors),
+            "radius": graph_stats["radius"],
+            "shards": int(shards),
+            "pn_r": int(pn_r),
+            "seed": int(seed),
+            "motifs": motif is not None,
+            "cluster": "callable" if cluster is not None else "mclust_py",
+        },
+        "model": {"dim": int(dim), "lr": float(lr), "decay": float(decay),
+                  "dna_decay": DNA_DECAY, "dna_alpha": DNA_ALPHA,
+                  "grad_clip": CLIP, "kmer_cap": KMER_CAP},
+        "device": training["device"],
+        "upstream_commit": UPSTREAM_COMMIT,
+        "graph": graph_stats,
+        "runtime_s": round(time.perf_counter() - t0, 3),
+    }
+
+    if target is None:
+        return Result(embedding=z, labels=labels, summary=summary,
+                      provenance=provenance)
+    target.obsm["SEAREG"] = z
+    target.obs["seareg_domain"] = labels
+    target.uns["statools"] = provenance
+    # The run's own numbers (peak filter, graph, BPR, sizes) travel with the
+    # object so the product's runner can record them without re-deriving them
+    # from the labels; `uns['statools']` stays the provenance shape every tool
+    # writes.
+    target.uns["seareg"] = summary
+    return target
+
+
+# ---------------------------------------------------------------- input
+def _read_input(data, spatial_key):
+    """``(counts, coords, peak_names, object_or_None, n_vars)``.
+
+    ``counts`` is ``(rows, cols, data)`` in COO form without going through
+    scipy: an AnnData's X is duck-typed for ``tocoo``, a dense array is scanned
+    once. The peak axis is the model's second axis, so its names matter.
+    """
+    if all(hasattr(data, a) for a in ("obs", "obsm", "layers")):
+        if spatial_key not in data.obsm:
+            available = sorted(k for k in data.obsm
+                               if np.asarray(data.obsm[k]).ndim == 2)
+            raise ToolError(
+                "missing_spatial",
+                f"obsm has no {spatial_key!r} entry; found {available or 'none'}",
+                fix="store the spot coordinates in obsm['spatial'], or pass "
+                    "spatial_key with the key that holds them",
+                retry_with={"spatial_key": available[0]} if available else None,
+            )
+        coords = np.asarray(data.obsm[spatial_key])
+        matrix = data.X
+        n_vars = int(getattr(data, "n_vars", 0))
+        names = None
+        var = getattr(data, "var_names", None)
+        if var is not None:
+            try:
+                names = [str(v) for v in var]
+            except TypeError:
+                names = None
+        target = data
+    else:
+        if not isinstance(data, dict):
+            raise ToolError(
+                "invalid_data_type",
+                f"expected an AnnData-like object or a dict, got "
+                f"{type(data).__name__}",
+                fix="pass {'x': counts, 'coords': coordinates}, or an object "
+                    "with obs/obsm/layers",
+            )
+        matrix = data.get("x")
+        coords = data.get("coords", data.get(spatial_key))
+        if matrix is None:
+            raise ToolError(
+                "invalid_data_type",
+                "the array form needs data['x'] (spots x peaks counts)",
+                fix="pass the peak count matrix under 'x'",
+            )
+        if coords is None:
+            raise ToolError(
+                "missing_spatial",
+                "the array form needs data['coords'] (n x 2 coordinates)",
+                fix="pass the spot coordinates under 'coords'",
+            )
+        names = data.get("peaks")
+        names = None if names is None else [str(v) for v in names]
+        n_vars = 0
+        target = None
+
+    rows, cols, data_vals = _coo(matrix)
+    shape = getattr(matrix, "shape", None)
+    n_spot = int(shape[0]) if shape is not None else int(rows.max()) + 1
+    n_vars = n_vars or (int(shape[1]) if shape is not None else int(cols.max()) + 1)
+    if rows.size and int(rows.max()) >= n_spot:
+        raise ToolError(
+            "invalid_data_type",
+            f"a non-zero entry names spot {int(rows.max())}, but the matrix has "
+            f"{n_spot} rows",
+            fix="the matrix's shape and its non-zero rows disagree",
+        )
+    coords = np.asarray(coords, np.float64)
+
+    if rows.size == 0:
+        raise ToolError(
+            "no_open_peaks", "the count matrix has no non-zero entries",
+            fix="pass a spot x peak count matrix with at least one open peak",
+        )
+    if coords.ndim != 2 or coords.shape[0] != n_spot or coords.shape[1] < 2:
+        raise ToolError(
+            "missing_spatial",
+            f"coordinates have shape {coords.shape} for {n_spot} spots; "
+            "expected (n_spots, 2)",
+            fix="pass one x/y row per spot",
+        )
+    if not np.isfinite(coords[:, :2]).all():
+        raise ToolError(
+            "missing_spatial", "coordinates contain NaN or inf",
+            fix="drop or impute the missing coordinates before calling",
+        )
+    if n_spot < 100:
+        raise ToolError(
+            "too_few_spots",
+            f"{n_spot} spots; the tool's precondition is 100",
+            fix="pass a section with at least 100 spots",
+        )
+    if not np.isfinite(data_vals).all():
+        raise ToolError(
+            "invalid_data_type", "the count matrix contains NaN or inf",
+            fix="drop or impute non-finite counts before calling",
+        )
+    if data_vals.min() < 0:
+        raise ToolError(
+            "invalid_data_type", "the count matrix has negative values",
+            fix="pass raw non-negative counts",
+        )
+    return (rows.astype(np.int64), cols.astype(np.int64), data_vals), \
+        coords[:, :2], names, target, n_spot, n_vars
+
+
+def _coo(matrix):
+    """``(row, col, data)`` of a sparse or dense matrix, without importing scipy.
+
+    Duplicates are summed and self-cancelling entries dropped, so the peak
+    frequency and the spot degree both count a peak once per spot.
+    """
+    if hasattr(matrix, "tocoo"):
+        coo = matrix.tocoo()
+        rows = np.asarray(coo.row, np.int64)
+        cols = np.asarray(coo.col, np.int64)
+        vals = np.asarray(coo.data, np.float64)
+    else:
+        dense = np.asarray(matrix)
+        if dense.ndim != 2:
+            raise ToolError(
+                "invalid_data_type",
+                f"the count matrix has shape {dense.shape}; expected 2-D",
+                fix="pass a spots x peaks matrix",
+            )
+        rows, cols = np.nonzero(dense)
+        vals = np.asarray(dense[rows, cols], np.float64)
+    if rows.size:
+        keys = rows * (int(cols.max()) + 1) + cols
+        order = np.argsort(keys, kind="stable")
+        keys, rows, cols, vals = keys[order], rows[order], cols[order], vals[order]
+        first = np.r_[True, keys[1:] != keys[:-1]]
+        if not first.all():
+            summed = np.add.reduceat(vals, np.flatnonzero(first))
+            keep = np.flatnonzero(first)
+            rows, cols, vals = rows[keep], cols[keep], summed
+    keep = vals > 0
+    return rows[keep], cols[keep], vals[keep]
+
+
+def _filter_peaks(counts, names, n_spot, n_vars):
+    """The upstream peak filter, and the arrays the sampler reads.
+
+    A peak is kept when its binary cell frequency lies inside the upstream
+    window and -- when names are present -- it is a genomic interval. The
+    window depends on the section's size, not on a default: 1% at 2,500 spots
+    or fewer, 0.5% above.
+    """
+    rows, cols, _ = counts
+    freq = np.bincount(cols, minlength=n_vars)
+    ratio = PEAK_RATIO_SMALL if n_spot <= SMALL_SLICE else PEAK_RATIO_LARGE
+    low = max(1, int(n_spot * ratio))
+    high = int(n_spot * (1 - ratio))
+    keep = (freq >= low) & (freq <= high)
+    window = {"low": int(low), "high": int(high), "ratio": float(ratio)}
+
+    if names is not None:
+        if len(names) != n_vars:
+            raise ToolError(
+                "invalid_peak_names",
+                f"{len(names)} peak names for {n_vars} columns",
+                fix="one genomic interval per column, e.g. chr1:100-200",
+            )
+        genomic = np.array([_interval(v) is not None for v in names], bool)
+        if not genomic.any():
+            raise ToolError(
+                "invalid_peak_names",
+                "no column is named as a genomic interval "
+                f"(first: {names[:3]!r})",
+                fix="name the peaks chr:start-end (or chr-start-end); a gene "
+                    "matrix is not the input this tool models",
+            )
+        keep &= genomic
+        window["genomic_names"] = True
+    else:
+        window["genomic_names"] = False
+
+    index = np.full(n_vars, -1, np.int64)
+    index[keep] = np.arange(int(keep.sum()))
+    sel = index[cols] >= 0
+    rows = rows[sel]
+    kept_cols = index[cols[sel]]
+    n_peak = int(keep.sum())
+    spot_degree = np.bincount(rows, minlength=n_spot).astype(np.float32)
+    peak_degree = np.bincount(kept_cols, minlength=n_peak).astype(np.float32)
+    return {
+        "rows": rows.astype(np.int64),
+        "cols": kept_cols.astype(np.int64),
+        "n_spot": n_spot,
+        "n_peak": n_peak,
+        "kept": keep,
+        "spot_degree": spot_degree,
+        "peak_degree": peak_degree,
+        "window": window,
+    }, keep
+
+
+_INTERVAL = re.compile(r"(chr.+?)[:_-](\d+)[_-](\d+)")
+
+
+def _interval(name):
+    """``chr:start-end`` / ``chr-start-end`` / ``chr_start_end``; None otherwise.
+
+    The three spellings are the same interval. Upstream's data bundle writes
+    peaks with underscores in ``motifs.h5`` and dashes in ``counts.h5ad``, so a
+    regex that accepts one and refuses the other would fail the join for a
+    reason that has nothing to do with the biology.
+    """
+    match = _INTERVAL.fullmatch(str(name))
+    if match is None:
+        return None
+    chrom, start, stop = match.groups()
+    return (chrom, int(start), int(stop))
+
+
+def _motif_edges(motifs, n_vars, keep):
+    """Binary peak x motif edges, rows filtered onto the kept peak axis."""
+    if motifs is None:
+        return None
+    if hasattr(motifs, "tocoo"):
+        coo = motifs.tocoo()
+        rows = np.asarray(coo.row, np.int64)
+        cols = np.asarray(coo.col, np.int64)
+        n_motif = int(coo.shape[1])
+    else:
+        dense = np.asarray(motifs)
+        if dense.ndim != 2:
+            raise ToolError(
+                "motif_peak_mismatch",
+                f"motifs has shape {dense.shape}; expected peaks x motifs",
+                fix="pass a 2-D binary peak x motif matrix",
+            )
+        rows, cols = np.nonzero(dense)
+        n_motif = int(dense.shape[1])
+    if rows.size and int(rows.max()) >= n_vars:
+        raise ToolError(
+            "motif_peak_mismatch",
+            f"motif rows go to {int(rows.max())}, but the input has {n_vars} "
+            "peaks",
+            fix="align the motif rows to the input's peak order")
+    if not n_motif:
+        raise ToolError(
+            "motif_peak_mismatch", "the motif matrix has no columns",
+            fix="pass one column per motif, or omit motifs")
+    keep_rows = keep[rows] if rows.size else np.zeros(0, bool)
+    index = np.full(n_vars, -1, np.int64)
+    index[keep] = np.arange(int(keep.sum()))
+    return {"rows": index[rows[keep_rows]], "cols": cols[keep_rows],
+            "n_motif": n_motif}
+
+
+def _normalise_edges(src, dst, n):
+    """``D^-1/2 A D^-1/2`` for an edge list that is already symmetric.
+
+    The radius graph hands back both directions of every pair, so only the
+    degrees are computed here. Building the transpose as well would duplicate
+    every edge, double every degree, and halve every weight -- the same product,
+    at twice the memory.
+    """
+    deg = np.bincount(src, minlength=n).astype(np.float32)
+    inv = (1.0 / np.sqrt(np.maximum(deg, 1e-8))).astype(np.float32)
+    return (src.astype(np.uint32), dst.astype(np.uint32),
+            (inv[src] * inv[dst]).astype(np.float32))
+
+
+def _block_adjacency(rows, cols, n_left, n_right):
+    """Symmetric ``D^-1/2 (A + A^T) D^-1/2`` edges between two blocks.
+
+    ``rows`` index the left block (spots, or peaks for the motif block) and are
+    already relative to it; ``cols`` index the right block. The result is the
+    full edge list over the union of both axes, which is what the engine's
+    propagation reads.
+    """
+    right = cols + n_left
+    src = np.concatenate([rows, right])
+    dst = np.concatenate([right, rows])
+    deg = np.bincount(src, minlength=n_left + n_right).astype(np.float32)
+    inv = (1.0 / np.sqrt(np.maximum(deg, 1e-8))).astype(np.float32)
+    att = (inv[src] * inv[dst]).astype(np.float32)
+    # The right axis width is not recoverable from the edges (a motif with no
+    # peak would vanish); callers that need it keep it in the summary.
+    return src.astype(np.uint32), dst.astype(np.uint32), att
+
+
+def _spatial_graph(coords, neighbors, radius):
+    """The radius graph the spatial term propagates over, and its statistics."""
+    smallest = _graph.nn_min_distance(coords)
+    if not np.isfinite(smallest) or smallest <= 0:
+        raise ToolError(
+            "empty_graph",
+            f"the smallest nearest-neighbour distance is {smallest!r}; no "
+            "radius separates the spots",
+            fix="check the coordinate unit; every spot may sit on one point",
+        )
+    used = float(radius) if radius is not None else float(neighbors) * smallest
+    if used <= 0:
+        raise ToolError(
+            "implausible_radius", f"radius {used!r} is not positive",
+            fix="pass a positive radius in the coordinates' own unit")
+    # The authors' rule is a multiple of the *smallest* nearest-neighbour
+    # distance, which is a lattice's spacing and an outlier on irregular spots.
+    # When it leaves the graph empty the retry is the slice's median spacing,
+    # measured here rather than guessed.
+    p50 = _graph.nn_spacing(coords)
+    retry = {"radius": round(2.0 * p50, 6)} if np.isfinite(p50) and p50 > 0 else None
+    src, dst, total = _graph.radius_edges(coords, used)
+    if src is None:
+        raise ToolError(
+            "empty_graph",
+            f"radius {used:g} gives {total} directed edges, more than the "
+            f"graph's {_graph.EDGE_LIMIT} x spots ceiling",
+            fix="lower spatial_neighbors, or pass radius explicitly",
+            retry_with={"spatial_neighbors": max(1, int(neighbors) - 1)},
+        )
+    if total == 0:
+        raise ToolError(
+            "empty_graph",
+            f"radius {used:g} has no neighbours",
+            fix="raise spatial_neighbors or pass a larger radius",
+            retry_with=retry,
+        )
+    degree = np.bincount(src, minlength=coords.shape[0]).astype(np.float32)
+    median = float(np.median(degree))
+    if median < 1:
+        raise ToolError(
+            "empty_graph",
+            f"radius {used:g} ({neighbors} x the smallest spacing "
+            f"{smallest:.3g}) leaves a median degree of {median:g}; the "
+            f"slice's median nearest-neighbour distance is {p50:.3g}",
+            fix="the smallest spacing is an outlier here, so the upstream "
+                "multiple is too small; pass radius= or raise spatial_neighbors",
+            retry_with=retry,
+        )
+    adj = _normalise_edges(src, dst, coords.shape[0])
+    return adj, degree, {
+        "rule": "radius = spatial_neighbors x smallest nearest-neighbour distance"
+                if radius is None else "radius supplied",
+        "nn_min": round(float(smallest), 6),
+        "nn_p50": round(float(p50), 6),
+        "radius": round(float(used), 6),
+        "edges": int(total),
+        "median_degree": round(median, 3),
+    }
+
+
+# ---------------------------------------------------------------- training
+class _Sampler:
+    """Upstream's epoch sampler: same streams, shards, and negative draws.
+
+    Transcribed from ``seareg/sampling.py`` through the driver's copy in
+    ``tools/seareg_case.py``: a per-user seeded shuffle, a shard split of each
+    user's positives, a reshard every ``reshard_every`` epochs, a negative
+    refresh every ``negative_refresh``, and a collision-rejecting negative
+    draw against the observed positives.
+    """
+
+    def __init__(self, x, *, seed, shards, pn_r, reshard_every=100,
+                 negative_refresh=10):
+        self.n_spot, self.n_peak = x.shape
+        self.seed, self.shards, self.pn_r = int(seed), int(shards), int(pn_r)
+        self.reshard_every, self.negative_refresh = reshard_every, negative_refresh
+        rows, cols = x.nonzero()
+        self.keys = np.sort(rows.astype(np.int64) * self.n_peak + cols)
+        seeds = np.random.SeedSequence(self.seed).spawn(self.n_spot)
+        indptr, indices = x.indptr, x.indices
+        self.fixed, self.initial = [], []
+        for u in range(self.n_spot):
+            rng = np.random.default_rng(seeds[u])
+            pos = indices[indptr[u]:indptr[u + 1]].astype(np.int64, copy=True)
+            rng.shuffle(pos)
+            self.fixed.append(pos)
+            self.initial.append(np.array_split(rng.permutation(len(pos)),
+                                               self.shards)
+                                if len(pos) else [np.empty(0, np.int64)] * self.shards)
+        self._key = None
+        self._batches = None
+        self._raw_key = None
+        self._raw_cache = None
+        self._adj_key = None
+        self._adj = {}
+
+    def _observed(self, users, peaks):
+        q = users * self.n_peak + peaks
+        i = np.searchsorted(self.keys, q)
+        return (i < len(self.keys)) & (
+            self.keys[np.minimum(i, len(self.keys) - 1)] == q)
+
+    def _raws(self, reshard):
+        if self._raw_key == reshard:
+            return self._raw_cache
+        c = self
+        seeds = (np.random.SeedSequence([c.seed, 0xABCDEF01, reshard]).spawn(c.n_spot)
+                 if reshard else None)
+        chunks = [np.array_split(np.random.default_rng(seeds[u]).permutation(len(ps)),
+                                 c.shards)
+                  if reshard else c.initial[u] for u, ps in enumerate(c.fixed)]
+        raws, ids = [], np.arange(c.n_spot, dtype=np.int64)
+        for s in range(c.shards):
+            idx = [chunk[s] for chunk in chunks]
+            cnt = np.fromiter((len(i) for i in idx), np.int64, c.n_spot)
+            raws.append(np.stack([np.repeat(ids, cnt),
+                                  np.concatenate([p[i] for p, i in zip(c.fixed, idx)])])
+                        if cnt.sum() else None)
+        self._raw_key, self._raw_cache = reshard, raws
+        return raws
+
+    def at_epoch(self, epoch):
+        c = self
+        reshard = (epoch // c.reshard_every) * c.reshard_every if c.reshard_every else 0
+        neg_epoch = max(reshard, (epoch // c.negative_refresh) * c.negative_refresh
+                        if c.negative_refresh else 0)
+        if (reshard, neg_epoch) == self._key:
+            return self._batches
+        raws = self._raws(reshard)
+        seeds = np.random.SeedSequence([c.seed, 0x9E3779B9, neg_epoch]).spawn(c.shards)
+        tasks = [(shard, raw, seeds[shard]) for shard, raw in enumerate(raws)
+                 if raw is not None]
+        if len(tasks) > 1:
+            with ThreadPoolExecutor(max_workers=min(8, len(tasks))) as ex:
+                drawn = list(ex.map(lambda t: self._negatives(
+                    np.repeat(t[1][0], c.pn_r), np.random.default_rng(t[2])), tasks))
+        else:
+            drawn = [self._negatives(np.repeat(t[1][0], c.pn_r),
+                                     np.random.default_rng(t[2])) for t in tasks]
+        batches = []
+        for (shard, raw, _), neg in zip(tasks, drawn):
+            users = np.repeat(raw[0], c.pn_r)
+            positive = np.repeat(raw[1], c.pn_r)
+            if self._adj_key != reshard:
+                self._adj_key, self._adj = reshard, {}
+            if shard not in self._adj:
+                src, dst, att = _block_adjacency(
+                    raw[0], raw[1], c.n_spot, c.n_peak)
+                self._adj[shard] = (src, dst, att)
+            batches.append({"users": users, "positive": positive,
+                            "negative": neg, "adjacency": self._adj[shard],
+                            "groups": users.size // c.pn_r})
+        self._key, self._batches = (reshard, neg_epoch), batches
+        return batches
+
+    def _negatives(self, users, rng):
+        neg = rng.integers(0, self.n_peak, size=len(users), dtype=np.int64)
+        hit = self._observed(users, neg)
+        attempt = 0
+        while hit.any():
+            i = np.flatnonzero(hit)
+            draw = rng.integers(0, self.n_peak, size=len(i), dtype=np.int64)
+            neg[i] = draw
+            hit[i] = self._observed(users[i], draw)
+            attempt += 1
+            if attempt > 1000:
+                raise ToolError(
+                    "no_open_peaks",
+                    "the negative draw could not find a free peak after 1000 "
+                    "attempts; the matrix is too dense for sampled BPR",
+                    fix="raise the peak filter ceiling or shard the input",
+                )
+        return neg
+
+
+def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
+           lr, decay, shards, pn_r):
+    """The single-slice loop from ``tools/run_l2_seareg.py``, for any section."""
+    from statools.kernels.core import Device
+    from statools.kernels.seareg import LightGCN, _batch_bytes
+
+    n_spot, n_peak = x["n_spot"], x["n_peak"]
+    n_motif = 0 if dna is None else int(motif_deg.size)
+
+    # A CSR view of the binary matrix, which is all the sampler reads.
+    order = np.lexsort((x["cols"], x["rows"]))
+    rows, cols = x["rows"][order], x["cols"][order]
+    counts = np.bincount(rows, minlength=n_spot)
+    indptr = np.r_[0, np.cumsum(counts)].astype(np.int64)
+    csr = _CSRView(indptr, cols.astype(np.int64), n_spot, n_peak)
+
+    groups = int(x["rows"].size) // shards + 1
+    need_mb = int(_batch_bytes(groups, groups * pn_r) * shards * 1.3 / 2 ** 20) + 64
+    dev = Device(0)
+    model = LightGCN(dev, n_spot, n_peak, dim=dim, seed=seed, n_kmer=n_motif,
+                     batch_budget_mb=need_mb)
+    if dna is not None:
+        model.set_dna(dna[0], dna[1], dna[2] * np.float32(rd))
+        w = np.maximum(motif_deg, 1.0) ** DNA_ALPHA
+        w = w / (w.mean() + 1e-12)
+        model.set_kmer_reg((DNA_DECAY * w / n_motif).astype(np.float32))
+    model.set_spatial(spatial[0], spatial[1], spatial[2] * np.float32(rs))
+    sampler = _Sampler(csr, seed=seed, shards=shards, pn_r=pn_r,
+                       negative_refresh=10)
+    full = model.prepare_graph(*adj, tag="sr_gfull")
+
+    graphs, ego_cache, history = {}, {}, []
+    model.set_ego_decay(decay)
+    for epoch in range(n_epochs):
+        t0 = time.perf_counter()
+        batches = sampler.at_epoch(epoch)
+        for shard, b in enumerate(batches):
+            reshard = (epoch // 100) * 100
+            neg_epoch = max(reshard, (epoch // 10) * 10)
+            key = (reshard, shard)
+            if key not in graphs:
+                graphs[key] = model.prepare_graph(*b["adjacency"],
+                                                  tag=f"sr_g{shard}")
+            model.use_graph(graphs[key])
+            ekey = (key, neg_epoch)
+            if ekey not in ego_cache:
+                users = b["users"].astype(np.uint32)
+                pos = b["positive"].astype(np.uint32)
+                neg = b["negative"].astype(np.uint32)
+                T = users.size
+                ego_cache[ekey] = (users.reshape(T // pn_r, pn_r)[:, 0].copy(),
+                                   pos.reshape(T // pn_r, pn_r)[:, 0].copy(),
+                                   neg, T)
+            gu, gp, neg, T = ego_cache[ekey]
+            model.batch(ekey, gu, gp, neg, 1.0 / T)
+            model.step(lr=lr, weight_decay=0.0, ego=True, clip=CLIP,
+                       kmer_cap=KMER_CAP)
+            dev.sync()
+        bpr = model.read_loss() / len(batches)
+        history.append({"epoch": epoch + 1, "steps": len(batches),
+                        "bpr": float(bpr),
+                        "seconds": round(time.perf_counter() - t0, 4)})
+
+    model.use_graph(full)
+    model.propagate()
+    dev.sync()
+    z = dev.read("sr_uout", (n_spot, dim)).astype(np.float32)
+
+    steady = history[1:] or history
+    steps = sum(r["steps"] for r in steady)
+    wall = sum(r["seconds"] for r in steady)
+    training = {
+        "epochs": int(n_epochs),
+        "steps": int(steps),
+        "shards": int(shards),
+        "pn_r": int(pn_r),
+        "batch": {"reshard_every": 100, "negative_refresh": 10},
+        "final_bpr": round(float(history[-1]["bpr"]), 6),
+        "ms_step_steady": round(1000 * wall / steps, 3) if steps else None,
+        "wall_s": round(sum(r["seconds"] for r in history), 3),
+        "dim": int(dim),
+        "device": _device_name(dev),
+        "determinism": "seeded tables + sampler; the device path has no atomics",
+    }
+    return z, training
+
+
+class _CSRView:
+    """The three CSR fields the sampler reads, from arrays we already have."""
+
+    def __init__(self, indptr, indices, n_spot, n_peak):
+        self.indptr, self.indices = indptr, indices
+        self.shape = (n_spot, n_peak)
+
+    def nonzero(self):
+        rows = np.repeat(np.arange(self.shape[0], dtype=np.int64),
+                         np.diff(self.indptr))
+        return rows, self.indices
+
+
+def _readout(z):
+    """Row-L2 then PCA20, the authors' first two readout steps.
+
+    The last step differs on purpose and is recorded: the authors bisect Louvain
+    to exactly K communities; the product clusters at exactly K with mclust EEE,
+    the same engine its other domain cards name. Both are "the embedding
+    partitioned at K"; neither is a BIC search.
+    """
+    values = np.asarray(z, np.float64)
+    norm = np.sqrt((values ** 2).sum(axis=1, keepdims=True))
+    values = values / np.maximum(norm, 1e-12)
+    k = int(min(20, values.shape[0] - 1, values.shape[1]))
+    centered = values - values.mean(axis=0, keepdims=True)
+    _, _, vt = np.linalg.svd(centered, full_matrices=False)
+    return (centered @ vt[:k].T).astype(np.float64)
+
+
+def _device_name(dev):
+    try:
+        return str(dev.adapter.info.get("device"))
+    except Exception:  # noqa: BLE001 - a name is not worth failing a run
+        return "wgpu"

@@ -78,7 +78,6 @@ python -m statools schema                       # every registered tool's signat
 
 python -m tests.quick                           # device-free unit tier (~2 s)
 python -m tests.quick mnn                       # substring filter on test names
-python tools/data_check.py                      # local dataset present/shape check (0/77/1/2)
 
 python -m tests.check_epoch                     # one L0 differential check (needs a GPU)
 python -m tests.check_all                       # every tests/check_*.py, 900 s each
@@ -91,10 +90,7 @@ uvx ruff check src tests tools                  # lint (ruff is not installed in
 
 There is no pytest and no test dependency: `tests/quick` is a hand-rolled
 runner over plain `test_*` functions, and every `tests/check_*.py` is a script
-whose **exit code is the verdict** — 0 pass, 77 skip (a reference or fixture is
-absent; the skipped part is unverified and is *not* a pass), anything else
-fail. `check_all` counts those four states separately and `--strict` makes a
-skip fail. `check_all` runs each check in a child
+whose **exit code is the verdict**. `check_all` runs each check in a child
 process with a deadline because a GPU shader with a zero grid stride stops the
 queue instead of erroring — a hang must be reported as a failed check, not as a
 terminal that never returns.
@@ -110,7 +106,7 @@ Three layers, and the boundary between them is the main thing to understand:
 
 | Layer | Location | Responsibility |
 | --- | --- | --- |
-| Public entry points | `src/statools/<tool>.py` | Typed signature, host preprocessing, graph construction, calls the engine, clustering, in-place write-back, provenance. Only `stagate`, `stalocator`, `stacame` exist so far; the rest of the thirteen are engines only. |
+| Public entry points | `src/statools/<tool>.py` | Typed signature, host preprocessing, graph construction, calls the engine, clustering, in-place write-back, provenance. `stagate`, `stalocator`, `stacame` and `seareg` exist so far; the rest of the fourteen are engines only. |
 | Engines | `src/statools/kernels/<tool>.py` | WGSL shaders plus a Python driver class (`Epoch`, `Stage`, `Stax`, `Step`, …). One kernel module may contain several model halves. |
 | Shared machinery | `src/statools/kernels/core.py` | `Device`, `Graph`, strided GEMM/vec4 GEMM, convolution + backward, per-edge passes, reductions, optimisers, bind-group cache. |
 

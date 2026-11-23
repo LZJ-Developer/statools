@@ -12,7 +12,7 @@ public contract, not an implementation detail.
 """
 from __future__ import annotations
 
-# Generated from the product's config/tools/*.json (13 cards, 2026-11-13).
+# Generated from the product's config/tools/*.json (14 cards, 2026-11-22).
 # Adding a tool means adding its codes here first; `ToolError` refuses unknown
 # ones so a typo cannot become a new contract by accident.
 CODES = frozenset({
@@ -34,6 +34,10 @@ CODES = frozenset({
     "empty_velocity_graph", "velocity_pseudotime_missing",
     "velocity_embedding_shape", "missing_gene_embedding", "missing_layer",
     "imputation_shape_mismatch", "nonfinite_imputation",
+    # SEAREG (issue #94): the peak axis is the model's second axis, so "no
+    # peaks survived", "the names are not genomic intervals" and "motifs do
+    # not sit on this peak axis" are its own failures, not a gene-matrix one.
+    "no_open_peaks", "invalid_peak_names", "motif_peak_mismatch",
 })
 
 
