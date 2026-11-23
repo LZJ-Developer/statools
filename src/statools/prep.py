@@ -153,6 +153,52 @@ def _seurat_v3(x, k: int) -> np.ndarray:
     return np.flatnonzero(mask)
 
 
+def reduce_lsi(counts, n_components: int = 50,
+               random_state: int = 42) -> np.ndarray:
+    """``(n, n_components - 1)`` LSI embedding, Seurat v3's ATAC recipe.
+
+    The order is upstream STAX's ``STA.pp.lsi``, because each step changes the
+    answer: TF-IDF over the **counts** (term frequency per spot, inverse
+    document frequency per gene), row L1 normalisation, ``log1p`` of the result
+    times ``1e4``, a randomized SVD at ``n_components``, then a per-row
+    z-score (``ddof=1``) and the **first component dropped** -- it tracks depth
+    rather than biology. The input stays sparse through the TF-IDF and the SVD.
+
+    ``statools[knn]`` brings scikit-learn, which supplies the L1 normaliser and
+    the randomized SVD upstream calls; without it this raises ``ToolError``
+    with that instruction rather than a bare ImportError.
+    """
+    import scipy.sparse as sp
+
+    try:
+        from sklearn.preprocessing import Normalizer
+        from sklearn.utils.extmath import randomized_svd
+    except ImportError as exc:
+        raise ToolError(
+            "lsi_unavailable",
+            "LSI's L1 normalisation and randomized SVD are scikit-learn's, the "
+            "same calls upstream makes, and scikit-learn is not installed",
+            fix="pip install statools[knn]",
+            retry_with=None,
+        ) from exc
+    x = sp.csr_matrix(counts) if not sp.issparse(counts) else counts.tocsr()
+    x = x.astype(np.float64)
+    rows = np.asarray(x.sum(axis=1), np.float64).ravel()
+    rows[rows == 0] = 1.0
+    # upstream divides by the gene total as it is, so a gene that never appears
+    # gets idf = inf; it also has no stored entries to multiply, which is why
+    # that inf never reaches the product
+    idf = x.shape[0] / np.asarray(x.sum(axis=0), np.float64).ravel()
+    x = sp.diags(1.0 / rows) @ x
+    x = x.multiply(idf[None, :]).tocsr()
+    x = Normalizer(norm="l1").fit_transform(x)
+    x = (x * TARGET_SUM).log1p()
+    u = randomized_svd(x, int(n_components), random_state=random_state)[0]
+    u -= u.mean(axis=1, keepdims=True)
+    u /= u.std(axis=1, ddof=1, keepdims=True)
+    return np.ascontiguousarray(u[:, 1:])
+
+
 def reduce_pca(matrix, n_comps: int, scale: bool = True) -> np.ndarray:
     """``n_comps`` principal components of ``matrix`` (scaled by default).
 

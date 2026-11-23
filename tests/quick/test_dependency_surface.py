@@ -42,6 +42,8 @@ LAZY = {
     "mclust_py": "the EEE clustering the tool cards name",
     "h5py": "the Keras VGG16 weight file",
     "sklearn": "the k nearest neighbours behind the MNN pairing",
+    "scipy": "the sparse matrices LSI's TF-IDF and SVD stay on; it arrives "
+             "with either statools[prep] or statools[knn]",
     "lightgbm": "STAVAG's gradient-boosted importance, as upstream",
 }
 

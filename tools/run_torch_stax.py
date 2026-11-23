@@ -65,7 +65,9 @@ def main(argv):
     # hours on a CPU and seconds on a GPU; the port is float32 either way, so
     # --device changes the wall clock, not the comparison
     dev = argv[argv.index("--device") + 1] if "--device" in argv else "cpu"
-    graph = Graph(torch.as_tensor(z["src"]), torch.as_tensor(z["dst"]), n,
+    # the port's graph tensors are uint32; torch indices must be int64
+    graph = Graph(torch.as_tensor(z["src"].astype(np.int64)),
+                  torch.as_tensor(z["dst"].astype(np.int64)), n,
                   {"feature": x, "batch": torch.zeros(n, dtype=torch.long),
                    "spot_quality": torch.ones(n, dtype=torch.bool),
                    "index": torch.arange(n, dtype=torch.long)})
@@ -84,13 +86,18 @@ def main(argv):
     # latent goes to a file and the statools side clusters it:
     #
     #     python tools/run_torch_stax.py --ari /tmp/stax_mu_42.npz
+    n_domains = int(argv[argv.index("--n-domains") + 1]) \
+        if "--n-domains" in argv else 7
     out = argv[argv.index("--mu") + 1] if "--mu" in argv else None
     if out is None:
         base, ext = os.path.splitext(data)
         out = f"{base}_mu{seed}{ext}"
-    np.savez(out, mu=mu, truth=z["truth"])
+    # coords travel with the latent so the `--ari` side can apply the
+    # tutorial's radius-50 label smoothing, which is part of its protocol
+    extra = {"coords": z["coords"]} if "coords" in z.files else {}
+    np.savez(out, mu=mu, truth=z["truth"], n_domains=n_domains, **extra)
     print(f"\nupstream latent mean and labels -> {out}")
-    labels = KMeans(7, n_init=10, random_state=0).fit_predict(mu)
+    labels = KMeans(n_domains, n_init=10, random_state=0).fit_predict(mu)
     ari = adjusted_rand_score(truth[keep], labels[keep])
     print(f"{'upstream, k-means (not the tutorial engine)':>44s}  "
           f"ARI {ari:.4f}   seed {seed}")
@@ -107,9 +114,17 @@ def ari(argv):
     mu = z["mu"].astype(np.float64)
     truth = np.asarray(z["truth"]).astype(str)
     keep = truth != ""
-    labels, info = _cluster(mu, 7, None)
-    ari = adjusted_rand_score(truth[keep], np.asarray(labels)[keep])
-    print(f"upstream latent, {info['method']}  ARI {ari:.4f}")
+    n_domains = int(z["n_domains"]) if "n_domains" in z.files else 7
+    labels, info = _cluster(mu, n_domains, None)
+    labels = np.asarray(labels)
+    ari = adjusted_rand_score(truth[keep], labels[keep])
+    print(f"upstream latent, {info['method']}  ARI {ari:.4f} raw")
+    if "coords" in z.files:
+        from tools.run_l2_stax import smooth
+
+        ari_s = adjusted_rand_score(truth[keep],
+                                    smooth(labels, z["coords"])[keep])
+        print(f"upstream latent, {info['method']}  ARI {ari_s:.4f} smoothed")
     return 0
 
 

@@ -108,7 +108,7 @@ domains = ad.obs["domain"]
 | --- | --- |
 | 基础安装 | `numpy`、`wgpu` |
 | `[prep]` | scanpy、scikit-misc；例如 `seurat_v3` HVG |
-| `[knn]` | scikit-learn；MNN 的近邻搜索 |
+| `[knn]` | scikit-learn；MNN 的近邻搜索，以及 LSI 的 L1 归一化与随机 SVD |
 | `[cluster]` | pymclustR；mclust 聚类 |
 | `[lgbm]` | LightGBM；STAVAG 的提升树统计量 |
 | `[keras]` | 只装 `h5py`；读 STASCAN 上游 Keras VGG16 权重（HDF5）。**不安装 Keras / TensorFlow** |
@@ -121,7 +121,7 @@ domains = ad.obs["domain"]
 判据是它承担的是真活，而不是"一个公式拉进整棵树"：
 
 - **留下**：LightGBM（统计量就是提升树）、scanpy + scikit-misc（`seurat_v3` 的 LOESS）、
-  scikit-learn（MNN 的近邻）、mclust_py（EEE）、h5py（Keras 权重文件）。
+  scikit-learn（MNN 的近邻、LSI 的归一化与 SVD）、mclust_py（EEE）、h5py（Keras 权重文件）。
 - **写出来**：只有在库的传递依赖远大于那一个公式时才值得。
 - **手写的部分不是为省依赖**：OT 方案与各损失的前向/反向手写，是因为没有 autograd、计算要
   随图落在 WGSL 上——换成 Python 库也就跑不上设备。
@@ -140,7 +140,7 @@ numba、Cython 或自定义编译扩展。AnnData-like 通过鸭子类型接入�
 | 入口层 | `src/statools/<tool>.py` | 参数、数据检查、预处理、构图、训练编排、结果写回与溯源 |
 | 引擎层 | `src/statools/kernels/<tool>.py` | WGSL shader 与 Python 驱动类；实现算法特有计算 |
 | 共享层 | `src/statools/kernels/core.py` | Device、Graph、GEMM、卷积、规约、优化器与绑定缓存 |
-| 数据契约 | `src/statools/prep.py` | 归一化、HVG、PCA，以及 `Prep` 数据和状态 |
+| 数据契约 | `src/statools/prep.py` | 归一化、HVG、PCA、LSI，以及 `Prep` 数据和状态 |
 
 `prep` 固定三条不变式：spot 行序保持输入顺序；选中基因的列序保持输入基因顺序；
 HVG 方法改变选中集合，不能隐式改变输出排列。

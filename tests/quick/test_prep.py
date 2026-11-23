@@ -100,3 +100,26 @@ def test_prepare_carries_counts_for_the_selected_columns():
     # and x is the full-row normalisation, not a renormalisation of the subset
     full = normalise(COUNTS, 1e4)
     assert np.allclose(prep.x, full[:, select_hvg(COUNTS, 2, "seurat")])
+
+
+def test_lsi_drops_the_first_component_and_is_deterministic():
+    import scipy.sparse as sp
+
+    from statools.prep import reduce_lsi
+
+    rng = np.random.RandomState(3)
+    x = sp.random(60, 40, density=0.3, random_state=rng, format="csr")
+    x.data = rng.poisson(3.0, size=x.nnz).astype(np.float64)
+    x.eliminate_zeros()
+    got = reduce_lsi(x, 12, random_state=1)
+    assert got.shape == (60, 11)          # n_components - 1
+    assert np.isfinite(got).all()
+    # the same counts as a dense array give the same embedding
+    assert np.allclose(got, reduce_lsi(x.toarray(), 12, random_state=1))
+    # a gene in no spot and a spot with no counts are the two edge cases the
+    # TF-IDF divides by
+    dead = x.tolil()
+    dead[:, 0] = 0
+    dead[0, :] = 0
+    out = reduce_lsi(dead.tocsr(), 12, random_state=1)
+    assert np.isfinite(out).all()
