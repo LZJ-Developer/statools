@@ -39,18 +39,35 @@ def _type_name(tp) -> str:
     return getattr(tp, "__name__", str(tp))
 
 
+def annotated_of(tp) -> tuple[object, Param]:
+    """The declared type and its ``Param``, wherever ``typing`` put the Annotated.
+
+    A module with ``from __future__ import annotations`` has its hints
+    re-evaluated, and typing distributes an ``Annotated`` inside a union:
+    ``Annotated[float | None, Param(...)]`` comes back as
+    ``Optional[Annotated[float, Param(...)]]``. Reading only the top level
+    therefore drops the Param there -- and with it the note, the range and the
+    unit the agent reads -- from every optional parameter of every tool. The
+    union's other member is ``None``, and ``required``/``default`` already say
+    the parameter may be omitted, so the type stays the declared one.
+    """
+    if typing.get_origin(tp) is typing.Annotated:
+        base, *rest = typing.get_args(tp)
+        return base, next((r for r in rest if isinstance(r, Param)), Param())
+    for arg in typing.get_args(tp):
+        if typing.get_origin(arg) is typing.Annotated:
+            base, *rest = typing.get_args(arg)
+            return base, next((r for r in rest if isinstance(r, Param)), Param())
+    return tp, Param()
+
+
 def describe(fn, *, tool_id: str | None = None) -> dict:
     """Emit a tool's contract from its signature and docstring."""
     hints = typing.get_type_hints(fn, include_extras=True)
     sig = inspect.signature(fn)
     params = []
     for name, p in sig.parameters.items():
-        tp = hints.get(name, p.annotation)
-        meta = Param()
-        base = tp
-        if typing.get_origin(tp) is typing.Annotated:
-            base, *rest = typing.get_args(tp)
-            meta = next((r for r in rest if isinstance(r, Param)), Param())
+        base, meta = annotated_of(hints.get(name, p.annotation))
         entry = {
             "name": name,
             "type": _type_name(base),
