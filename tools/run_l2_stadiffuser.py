@@ -110,13 +110,17 @@ def main(argv):
         if step in (0, 9, dn_steps - 1):
             print(f"  denoise step {step + 1:4d}  loss {hist[-1]:.4f}")
     dn_s = time.perf_counter() - t1
-    base = float(np.mean(noise ** 2))
     print(f"\n{'tutorial':>22s}  no number (denoised map + Pearson violin)")
     print(f"{'port AE':>22s}  recon per-gene Pearson median "
           f"{np.nanmedian(r):.3f}   ({ae_s:.1f} s)")
-    print(f"{'port denoiser':>22s}  loss {hist[0]:.4f} -> {hist[-1]:.4f} "
-          f"in {dn_steps} steps ({dn_s:.1f} s); predicting zero scores "
-          f"~{base:.3f}")
+    if hist:
+        # unit-variance noise, so predicting zero scores mean(noise^2) ~ 1
+        base = float(np.mean(noise ** 2))
+        print(f"{'port denoiser':>22s}  loss {hist[0]:.4f} -> {hist[-1]:.4f} "
+              f"in {dn_steps} steps ({dn_s:.1f} s); predicting zero scores "
+              f"~{base:.3f}")
+    else:
+        print(f"{'port denoiser':>22s}  skipped (0 steps)")
     return 0
 
 

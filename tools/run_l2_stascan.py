@@ -117,7 +117,7 @@ def crops(pos, keep):
 
 
 def main(argv):
-    epochs = int(argv[1]) if len(argv) > 1 else 50
+    epochs = int(argv[1]) if len(argv) > 1 else 200
     batch = int(argv[2]) if len(argv) > 2 else 32
     path = default_weights()
     if path is None:
