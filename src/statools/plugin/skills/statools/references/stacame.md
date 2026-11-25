@@ -20,17 +20,26 @@
   The AnnData form returns the same objects; the array form returns a
   `StacameResult` with those arrays keyed by section.
 
+The clustering engine is part of the result. `cluster` names it
+(`"mclust_eee"`, the tutorials' engine, is the default) and
+`provenance['params']['cluster']` carries the resolved name; quote that
+name whenever you quote a domain count or an ARI, because another engine
+partitions the same latent differently. A callable is a test hook and must
+be named with `cluster_name`.
+
 ```python
 >>> import numpy as np
 >>> rng = np.random.RandomState(0)
 >>> genes = [f"g{i}" for i in range(60)]
 >>> secs = {name: {"x": rng.poisson(2.0, size=(n, 60)).astype("float32"),
-...                "coords": rng.uniform(0, 400, size=(n, 2))}
+...                "coords": rng.uniform(0, 400, size=(n, 2)),
+...                "genes": genes}
 ...         for name, n in (("mouse", 70), ("human", 60))}
 >>> res = stacame(secs, homolog_map={"mouse": genes, "human": genes},
 ...               n_domains=2, n_epochs=5, pretrain_epochs=0, n_hvg=50,
 ...               n_homo=20, hvg_flavor="seurat",
-...               cluster=lambda z, k: np.zeros(len(z), int))
+...               cluster=lambda z, k: np.zeros(len(z), int),
+...               cluster_name="test_zeros")
 >>> sorted(res.labels), res.embedding["human"].shape
 (['human', 'mouse'], (60, 30))
 ```
@@ -41,7 +50,7 @@
 | --- | --- | --- | --- | --- |
 | `data` | dict | required |  | Two or more sections, keyed by species or section name. Each value is an AnnData-like object (counts in .X or .layers['counts'], coordinates in .obsm['spatial']) or a dict with 'x' (spots x genes counts) and 'coords'. |
 | `homolog_map` | Any | required |  | Homolog table: one column per key of `data`, one row per homolog group, giving that species' gene name in that column. Rows whose genes are missing from a section are dropped. A list of tuples, a dict of columns, or a pandas DataFrame; at most `n_homo` rows are used. |
-| `n_domains` | int | `9` | 2 .. 20 | Domains per section. Clustering is fitted once at exactly this count. |
+| `n_domains` | int | None | `9` | 2 .. 20 | Domains per section. The default is the count the authors' tutorial uses. None asks the engine's BIC sweep over G in 4..12 to choose per section; that sweep does not recover an annotation's own count, so treat it as a reading. |
 | `n_epochs` | int | `1500` | 10 .. 5000 | Joint-phase epochs; the tool's whole joint budget. |
 | `pretrain_epochs` | int | `500` | 0 .. 2000 | Per-species STAGATE pretraining epochs. The network is built for the first species and continued on the next, as upstream does. |
 | `n_hvg` | int | `150` | 50 .. 5000 | Genes per species ranked by variance; the homolog genes are subtracted from that ranking to form the species-specific block. |
@@ -58,13 +67,14 @@
 | `gan_beta` | float | `10.0` | 0.0 .. 100.0 | Weight of the adversarial term. |
 | `gan_epoch` | int | `5` | 1 .. 20 | Discriminator steps per joint epoch. |
 | `seed` | int | `666` |  | Seed for weights, the MNN negatives and the joint shuffle. |
-| `cluster` | collections.abc.Callable[[numpy.ndarray, int], numpy.ndarray] | None | None |  | Optional (embedding, n_domains) -> labels callable. When None the mclust_py engine (EEE) is used. |
+| `cluster` | str | `mclust_eee` | mclust_eee | Clustering engine that turns each section's latent into domains. 'mclust_eee' is the engine the tutorials use; it is the default. The engine is part of the result: quote it with every domain number, because another engine partitions the same latent differently. A callable is accepted for tests and doctests only and must be named with cluster_name. |
+| `cluster_name` | str | None | None |  | Name recorded for a custom cluster callable. Required when cluster is callable and refused when cluster names a built-in engine; the name travels in the provenance next to the domains it produced. |
 
 ## Choosing the defaults
 
 The defaults below are choices, not facts of the method. Leaving one means saying what made it the value for this slice.
 
-- `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; a sweep that records the value chosen and why it stopped; a stated biological prior.
+- `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; the tutorial's count, so an ARI is comparable to a published one; a stated biological prior.
 
 ## The tutorial's path
 

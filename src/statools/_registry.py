@@ -1,4 +1,4 @@
-"""The thirteen public entry points, registered where they are defined.
+"""The fourteen public entry points, registered where they are defined.
 
 A registry rather than a hand-kept list: the schema an agent reads and the
 function a caller invokes are then the same object, so they cannot disagree.

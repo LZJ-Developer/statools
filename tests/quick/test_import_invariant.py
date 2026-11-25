@@ -20,13 +20,19 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # The host halves the unit tier imports. ``statools`` itself pulls in
-# ``errors``, ``_schema``, ``_registry`` and the two entry points.
+# ``errors``, ``_schema``, ``_registry`` and the entry points.
 HOST_MODULES = (
     "statools",
     "statools.errors",
     "statools._schema",
+    "statools.stadiffuser",
     "statools.stagate",
+    "statools.staligner",
     "statools.stalocator",
+    "statools.stamapper",
+    "statools.stamarker",
+    "statools.stamo",
+    "statools.stax",
     "statools.kernels.core",
     "statools.kernels.mnn",
     "statools.kernels.stamo",

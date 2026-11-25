@@ -1,0 +1,339 @@
+--- a/STA/plot/plot_untils.py
++++ b/STA/plot/plot_untils.py
+@@ -5,7 +5,13 @@
+ import matplotlib.pyplot as plt
+ import seaborn as sns
+
+-from adjustText import adjust_text
++# adjustText is only used inside plot_cell_gene(), a plotting helper this
++# workbench never runs. As a hard import it makes `import STA` fail on an
++# environment that has no adjustText, for every task including domains.
++try:
++    from adjustText import adjust_text
++except ImportError:  # optional: plotting only
++    adjust_text = None
+ from matplotlib.patches import Rectangle
+ from matplotlib import rcParams
+ from PIL import Image
+--- a/STA/tools/clustering.py
++++ b/STA/tools/clustering.py
+@@ -11,28 +11,38 @@
+ 
+ 
+ def refine_label(adata, radius=50, key='label'):
+-    n_neigh = radius
+-    new_type = []
+-    old_type = adata.obs[key].values
+-
+-    # calculate distance
+-    position = adata.obsm['spatial']
+-    distance = ot.dist(position, position, metric='euclidean')
+-
+-    n_cell = distance.shape[0]
+-
+-    for i in range(n_cell):
+-        vec = distance[i, :]
+-        index = vec.argsort()
+-        neigh_type = []
+-        for j in range(1, n_neigh + 1):
+-            neigh_type.append(old_type[index[j]])
+-        max_type = max(neigh_type, key=neigh_type.count)
+-        new_type.append(max_type)
++    """Give every spot the majority label among its `radius` nearest spots.
+ 
+-    new_type = [str(i) for i in list(new_type)]
++    The original built the full n x n Euclidean matrix (`ot.dist`) and
++    argsorted one row of it per spot. Only the first `radius` entries after the
++    spot itself are ever read, so a k+1 neighbour search returns the same set
++    in the same order without the matrix: 106 MB at 3,639 spots became 5.1 GB
++    at 25,208 and would be 80 GB at 100k, which is a slice size the viewer
++    shows.
++
++    Ties keep the label of the nearer neighbour, which is what
++    `max(neigh, key=neigh.count)` did: the first label, in neighbour order, to
++    reach the maximum count wins.
++    """
++    from sklearn.neighbors import NearestNeighbors
+ 
+-    return new_type
++    n_neigh = radius
++    old_type = np.asarray(adata.obs[key].values)
++    position = np.asarray(adata.obsm['spatial'])
++    n_cell = position.shape[0]
++    if n_cell < 2:
++        return [str(v) for v in old_type]
++    k = min(n_neigh + 1, n_cell)
++    index = NearestNeighbors(n_neighbors=k).fit(position).kneighbors(
++        position, return_distance=False)
++    labels, codes = np.unique(old_type.astype(str), return_inverse=True)
++    neigh = codes[index[:, 1:]]          # nearest first, self excluded
++    counts = np.zeros((n_cell, labels.shape[0]), dtype=np.int32)
++    np.add.at(counts, (np.repeat(np.arange(n_cell), neigh.shape[1]), neigh.ravel()), 1)
++    rows = np.arange(n_cell)
++    best = counts[rows[:, None], neigh] == counts.max(axis=1)[:, None]
++    chosen = neigh[rows, best.argmax(axis=1)]
++    return [str(v) for v in labels[chosen]]
+ 
+ 
+ def mclust_R(adata, n_clusters, model_names='EEE', used_embedding='X_pca', radius=50, random_seed=42, smooth=True):
+
+--- a/STA/model/layer.py
++++ b/STA/model/layer.py
+@@ -4,7 +4,7 @@
+ import torch
+ from torch import nn as nn
+ from torch.distributions import Normal
+-from dgl.nn.pytorch import GATConv
++from .graph import GATConv
+ 
+ 
+ class DSBatchNorm(nn.Module):
+--- a/STA/model/model_untils.py
++++ b/STA/model/model_untils.py
+@@ -5,6 +5,8 @@
+ import torch
+ from torch.utils.data import Dataset
+ from torch.utils.data import DataLoader
++
++from .graph import Graph
+ 
+ 
+ def my_collate(batch):
+@@ -26,7 +28,6 @@
+ 
+ 
+ def generate_dataloader(adata, batch_size=64, train_shuffle=True, random_seed=42):
+-    import dgl
+     from scipy.sparse import coo_matrix
+     # random seed
+     random.seed(random_seed)
+@@ -36,57 +37,41 @@
+     coo = coo_matrix(adata.uns['adj'])
+     row = torch.from_numpy(coo.row).to(torch.long)
+     col = torch.from_numpy(coo.col).to(torch.long)
+-    dgl_graph = dgl.graph(tuple([row, col]))
+-    # feature
+-    dgl_graph.ndata['feature'] = torch.tensor(adata.X.todense(), dtype=torch.float32)
+-    dgl_graph.ndata['batch'] = torch.tensor(adata.obs.loc[:, 'batch'].cat.codes.to_numpy(), dtype=torch.int64)
+-    dgl_graph.ndata['index'] = torch.tensor(np.arange(0, len(adata)), dtype=torch.int64)
+     spot_quality = adata.obs.loc[:, 'spot_quality'].to_numpy()
+     spot_quality = [True if item == 'real' else False for item in spot_quality]
+-    dgl_graph.ndata['spot_quality'] = torch.tensor(spot_quality, dtype=torch.bool)
++    graph = Graph(row, col, len(adata), ndata={
++        'feature': torch.tensor(adata.X.todense(), dtype=torch.float32),
++        'batch': torch.tensor(adata.obs.loc[:, 'batch'].cat.codes.to_numpy(), dtype=torch.int64),
++        'index': torch.tensor(np.arange(0, len(adata)), dtype=torch.int64),
++        'spot_quality': torch.tensor(spot_quality, dtype=torch.bool),
++    })
+ 
++    # The sampled mini-batch path went with dgl: ShaDowKHopSampler has no
++    # equivalent here, and nothing reached it anyway -- the runner passes
++    # batch_size = n_obs, so `batch_size < len(adata)` was never true.
+     if batch_size < len(adata):
+-        # mini batch, dataset & dataloader
+-        sampler_list = [5, 5, 5, 5]  # TODO
+-        sampler = dgl.dataloading.ShaDowKHopSampler(sampler_list)
+-        train_nids = dgl_graph.ndata['index']
+-        # dataloader
+-        train_loader = dgl.dataloading.DataLoader(dgl_graph,
+-                                                  train_nids,
+-                                                  sampler,
+-                                                  batch_size=batch_size,
+-                                                  shuffle=train_shuffle,
+-                                                  drop_last=False)
+-        test_loader = dgl.dataloading.DataLoader(dgl_graph,
+-                                                 train_nids,
+-                                                 sampler,
+-                                                 batch_size=batch_size,
+-                                                 shuffle=False,
+-                                                 drop_last=False)
+-        mode = 'mini_batch'
+-    elif batch_size >= len(adata):
+-        # full batch
+-        st_dataset = FullBatchDataset(dgl_graph)
+-        train_loader = DataLoader(
+-            st_dataset,
+-            batch_size=1,
+-            collate_fn=my_collate,
+-            drop_last=False,
+-            shuffle=False,
+-            num_workers=0
++        raise NotImplementedError(
++            'STA is full-batch only; pass batch_size >= n_obs'
+         )
+-        test_loader = DataLoader(
+-            st_dataset,
+-            batch_size=1,
+-            collate_fn=my_collate,
+-            drop_last=False,
+-            shuffle=False,
+-            num_workers=0
+-        )
+-        mode = 'full_batch'
+-    else:
+-        raise NotImplementedError
+-    return train_loader, test_loader, dgl_graph, mode
++    st_dataset = FullBatchDataset(graph)
++    train_loader = DataLoader(
++        st_dataset,
++        batch_size=1,
++        collate_fn=my_collate,
++        drop_last=False,
++        shuffle=False,
++        num_workers=0
++    )
++    test_loader = DataLoader(
++        st_dataset,
++        batch_size=1,
++        collate_fn=my_collate,
++        drop_last=False,
++        shuffle=False,
++        num_workers=0
++    )
++    mode = 'full_batch'
++    return train_loader, test_loader, graph, mode
+ 
+ 
+ def _get_linear_schedule_with_warmup_lr_lambda(current_step: int, *, num_warmup_steps: int, num_training_steps: int):
+--- a/STA/model/trainer.py
++++ b/STA/model/trainer.py
+@@ -3,6 +3,11 @@
+ import numpy as np
+ import os
+ import random
++
++# Required before the first cuBLAS call when deterministic algorithms are on;
++# torch raises on the first matmul otherwise. Set here, at import, because
++# STAX() turns the flag on after the caller has already touched the device.
++os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+ 
+ from .model import Model
+ from .model_untils import generate_dataloader
+@@ -50,6 +55,12 @@
+     torch.manual_seed(random_seed)
+     torch.cuda.manual_seed_all(random_seed)
+     np.random.seed(random_seed)
++    # dgl's message-passing kernel accumulated each destination's in-edges in a
++    # fixed order; torch's `index_add_` uses atomics on CUDA and does not.
++    # Measured on this card: two runs of the same seed differed by ARI 0.982
++    # without this line and are identical with it. It costs ~3x on the index
++    # reduction (0.08 -> 0.27 ms) and nothing measurable in an epoch.
++    torch.use_deterministic_algorithms(True)
+ 
+     assert n_epoch >= 1
+     assert batch_size >= 1
+--- /dev/null
++++ b/STA/model/graph.py
+@@ -0,0 +1,112 @@
++"""The two things STA used dgl for, carried here instead.
++
++`STA` imported dgl for a graph to hold one slice's spatial adjacency and for
++`dgl.nn.pytorch.GATConv`. Both are small, and dgl is not: the wheel is 823 MB,
++it ships cu124 binaries while the tool lock pins torch 2.8.0+cu128, and it has
++to be rebuilt for every torch release. The card never used dgl's sampler --
++`generate_dataloader` only entered that branch when `batch_size` was smaller
++than the slice, and the runner always passes `batch_size=n_obs`.
++
++`GATConv` is a port of dgl's `gatconv.py`, same operations in the same order:
++one `Linear` to `heads*out`, `attn_l`/`attn_r` dotted with the projection,
++LeakyReLU on the sum, a softmax over each destination's in-edges per head, a
++weighted `index_add_`, then bias. The parameter names and the order they are
++initialised in are kept identical, so a fixed seed builds the same weights and
++`decoder.conv1.fc.weight` -- read by `trainer.py` for `gene_embedding` -- still
++exists.
++"""
++import torch as th
++from torch import nn
++
++
++class Graph:
++    """What STA needs from a graph: two endpoint tensors and node data."""
++
++    def __init__(self, src, dst, num_nodes, ndata=None):
++        self.src = src
++        self.dst = dst
++        self.num_nodes = int(num_nodes)
++        self.ndata = dict(ndata or {})
++
++    def edges(self):
++        return self.src, self.dst
++
++    def to(self, device):
++        return Graph(
++            self.src.to(device),
++            self.dst.to(device),
++            self.num_nodes,
++            {k: v.to(device) for k, v in self.ndata.items()},
++        )
++
++
++def _segment_softmax(e, dst, num_nodes):
++    """Softmax over each destination node's in-edges, per head.
++
++    Written so a node with no in-edges cannot produce NaN: both the max and the
++    denominator are only read at positions that an edge points to.
++    """
++    rows, heads = num_nodes, e.size(-1)
++    # A max is order-independent, so atomics cannot change its value; torch has
++    # simply no certified kernel for it. Let only this reduction past the
++    # determinism guard, so the row-wise sum below keeps it.
++    was = th.are_deterministic_algorithms_enabled()
++    th.use_deterministic_algorithms(False)
++    try:
++        mx = th.full((rows, heads), th.finfo(e.dtype).min, dtype=e.dtype, device=e.device)
++        mx.index_reduce_(0, dst, e, "amax", include_self=True)
++    finally:
++        th.use_deterministic_algorithms(was)
++    ex = th.exp(e - mx[dst])
++    denom = th.zeros(rows, heads, dtype=e.dtype, device=e.device)
++    denom.index_add_(0, dst, ex)
++    return ex / denom[dst]
++
++
++class GATConv(nn.Module):
++    """Single-relation graph attention, matching `dgl.nn.pytorch.GATConv`."""
++
++    def __init__(self, in_feats, out_feats, num_heads=1, bias=True,
++                 activation=None, negative_slope=0.2, feat_drop=0.0, attn_drop=0.0):
++        super().__init__()
++        self._num_heads = num_heads
++        self._out_feats = out_feats
++        self.fc = nn.Linear(in_feats, out_feats * num_heads, bias=False)
++        self.attn_l = nn.Parameter(th.empty(1, num_heads, out_feats))
++        self.attn_r = nn.Parameter(th.empty(1, num_heads, out_feats))
++        self.feat_drop = nn.Dropout(feat_drop)
++        self.attn_drop = nn.Dropout(attn_drop)
++        self.leaky_relu = nn.LeakyReLU(negative_slope)
++        if bias:
++            self.bias = nn.Parameter(th.empty(num_heads * out_feats))
++        else:
++            self.register_buffer("bias", None)
++        self.reset_parameters()
++        self.activation = activation
++
++    def reset_parameters(self):
++        gain = nn.init.calculate_gain("relu")
++        nn.init.xavier_normal_(self.fc.weight, gain=gain)
++        nn.init.xavier_normal_(self.attn_l, gain=gain)
++        nn.init.xavier_normal_(self.attn_r, gain=gain)
++        if self.bias is not None:
++            nn.init.constant_(self.bias, 0)
++
++    def forward(self, graph, feat):
++        h = self.feat_drop(feat)
++        feat_src = self.fc(h).view(-1, self._num_heads, self._out_feats)
++        el = (feat_src * self.attn_l).sum(dim=-1).unsqueeze(-1)
++        er = (feat_src * self.attn_r).sum(dim=-1).unsqueeze(-1)
++        src, dst = graph.edges()
++        e = self.leaky_relu(el[src] + er[dst]).squeeze(-1)
++        a = self.attn_drop(_segment_softmax(e, dst, graph.num_nodes)).unsqueeze(-1)
++        out = th.zeros(
++            graph.num_nodes, self._num_heads, self._out_feats,
++            dtype=feat_src.dtype, device=feat_src.device,
++        )
++        out.index_add_(0, dst, feat_src[src] * a)
++        if self.bias is not None:
++            out = out + self.bias.view(1, self._num_heads, self._out_feats)
++        if self.activation is not None:
++            out = self.activation(out)
++        return out

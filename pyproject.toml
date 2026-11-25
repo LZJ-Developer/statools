@@ -80,3 +80,5 @@ exclude = ["*.png", "dist/", ".venv/"]
 
 [tool.ruff]
 line-length = 100
+# Vendored upstream sources kept for the L0t comparisons: not ours to lint.
+extend-exclude = ["upstream"]

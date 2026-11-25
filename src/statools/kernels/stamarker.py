@@ -23,10 +23,11 @@ from statools.kernels.core import fbits, U
 
 
 class Classifier:
-    def __init__(self, dev, z, y, hidden=(30, 40, 30), n_class=7, seed=0, lr=1e-3):
+    def __init__(self, dev, z, y, hidden=(30, 40, 30), n_class=7, seed=0, lr=1e-3,
+                 wd=0.0):
         self.dev = dev
         self.n, self.L = z.shape
-        self.lr, self.t = lr, 0
+        self.lr, self.wd, self.t = lr, wd, 0
         self.dims = [self.L, *hidden, n_class]
         self.k = len(self.dims) - 1
         rng = np.random.RandomState(seed)
@@ -60,7 +61,14 @@ class Classifier:
         self.b["dpre"] = dev.buf((self.n, c))
 
     # ---- one full-batch step ------------------------------------------
-    def step(self, z):
+    def step(self, z, read_loss=True):
+        """Forward, backward and one Adam step.
+
+        ``read_loss`` may be False when the caller does not need the value:
+        reading it waits for the queue, and at 300 epochs the sync dominates a
+        tutorial-sized run that has no use for the number. The arithmetic and
+        the optimiser state are identical either way.
+        """
         dev, n = self.dev, self.n
         self.t += 1
         c1, c2 = 1 - 0.9 ** self.t, 1 - 0.999 ** self.t
@@ -101,13 +109,15 @@ class Classifier:
         for i in range(self.k):
             cur, nxt = self.dims[i], self.dims[i + 1]
             dev.dispatch(cp, "adam", [f"w{i}", f"m_w{i}", f"v_w{i}", f"gw{i}", "stat"],
-                         U(cur * nxt, fbits(self.lr), fbits(0.0), fbits(c1), fbits(c2)),
+                         U(cur * nxt, fbits(self.lr), fbits(self.wd), fbits(c1), fbits(c2)),
                          (cur * nxt + 63) // 64, scope=self.b)
             dev.dispatch(cp, "adam", [f"b{i}", f"m_b{i}", f"v_b{i}", f"gb{i}", "stat"],
-                         U(nxt, fbits(self.lr), fbits(0.0), fbits(c1), fbits(c2)),
+                         U(nxt, fbits(self.lr), fbits(self.wd), fbits(c1), fbits(c2)),
                          (nxt + 63) // 64, scope=self.b)
         cp.end()
         dev.submit(enc)
+        if not read_loss:
+            return None
         return float(dev.read("loss", (1,), self.b)[0])
 
     def forward_only(self, z):

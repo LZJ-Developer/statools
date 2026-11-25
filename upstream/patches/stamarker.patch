@@ -1,0 +1,405 @@
+diff --git a/stamarker/dataset.py b/stamarker/dataset.py
+index 14398d6..b96f073 100644
+--- a/stamarker/dataset.py
++++ b/stamarker/dataset.py
+@@ -57,6 +57,9 @@ class SpatialDataModule(pl.LightningDataModule):
+                  num_neighbors: List[int] = None,
+                  num_workers=None,
+                  pin_memory=False) -> None:
++        # PL 2.x reads datamodule flags (e.g. allow_zero_length_dataloader_with_multiple_devices)
++        # from attributes set by LightningDataModule.__init__.
++        super().__init__()
+         self.batch_size = batch_size
+         self.full_batch = full_batch
+         self.has_y = False
+@@ -69,6 +72,11 @@ class SpatialDataModule(pl.LightningDataModule):
+ 
+     def prepare_data(self, n_top_genes: int = 3000, rad_cutoff: float = 50,
+                      show_net_stats: bool = False, min_cells=50, min_counts=None) -> None:
++        # PL 2.x calls this hook again on every Trainer.fit (with these defaults,
++        # rad_cutoff=50). Re-running it would re-filter, re-normalize and double
++        # log1p the already prepared data and rebuild an empty graph.
++        if getattr(self, "_prepared", False):
++            return
+         sc.pp.calculate_qc_metrics(self.ann_data, inplace=True)
+         sc.pp.filter_genes(self.ann_data, min_cells=min_cells)
+         if min_counts is not None:
+@@ -76,7 +84,12 @@ class SpatialDataModule(pl.LightningDataModule):
+         print("After filtering: ", self.ann_data.shape)
+         # Normalization
+         sc.pp.highly_variable_genes(self.ann_data, flavor="seurat_v3", n_top_genes=n_top_genes)
+-        self.ann_data = self.ann_data[:, self.ann_data.var['highly_variable']]
++        # .copy() is required: assigning a dense X onto the boolean-mask view is
++        # rejected by modern anndata, leaving X sparse.
++        self.ann_data = self.ann_data[:, self.ann_data.var['highly_variable']].copy()
++        # Densify only the HVG subset; the full 33k-gene matrix stays sparse (was densified in make_spatial_data).
++        if not isinstance(self.ann_data.X, np.ndarray):
++            self.ann_data.X = self.ann_data.X.toarray()
+         sc.pp.normalize_total(self.ann_data, target_sum=1e4)
+         sc.pp.log1p(self.ann_data)
+         compute_spatial_net(self.ann_data, rad_cutoff=rad_cutoff)
+@@ -87,6 +100,7 @@ class SpatialDataModule(pl.LightningDataModule):
+         self.train_dataset = Data(edge_index=torch.LongTensor(np.array([edge_list[0], edge_list[1]])),
+                                   x=torch.FloatTensor(self.ann_data.X),
+                                   y=None)
++        self._prepared = True
+ 
+     def train_dataloader(self):
+         if self.full_batch:
+diff --git a/stamarker/models.py b/stamarker/models.py
+index 2ba5961..f8ca1c0 100644
+--- a/stamarker/models.py
++++ b/stamarker/models.py
+@@ -74,6 +74,7 @@ class intSTAGATE(BaseModule):
+         self.auto_encoder_epochs = None
+         self.gradient_clipping = gradient_clipping
+         self.pred_labels = None
++        self.train_losses = []
+         self.save_hyperparameters()
+ 
+     def configure_optimizers(self) -> (dict, dict):
+@@ -97,6 +98,7 @@ class intSTAGATE(BaseModule):
+         torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.gradient_clipping)
+         opt_auto_encoder.step()
+         self.log("Training auto-encoder|Reconstruction errors", loss.item(), prog_bar=True)
++        self.train_losses.append(float(loss.item()))
+         self.logger.experiment.add_scalar('auto_encoder/loss', loss.item(), self.current_epoch)
+ 
+     def on_train_epoch_end(self) -> None:
+@@ -108,7 +110,7 @@ class intSTAGATE(BaseModule):
+     def validation_step(self, batch, batch_idx):
+         pass
+ 
+-    def validation_epoch_end(self, outputs):
++    def on_validation_epoch_end(self):
+         pass
+ 
+ 
+@@ -153,6 +155,9 @@ class StackClassifier(BaseModule):
+         self.test_prop = None
+         self.confusion = None
+         self.balanced = None
++        # PL 2.x no longer hands epoch outputs to the epoch hooks; collect them here.
++        self._train_outputs = []
++        self._val_outputs = []
+         self.save_hyperparameters()
+ 
+     def prepare(self,
+@@ -206,9 +211,14 @@ class StackClassifier(BaseModule):
+         opt.step()
+         _, correct = _compute_correct(output["score"], batch.y)
+         self.log(f"Training {self.architecture} classifier|Cross entropy", loss.item(), prog_bar=True)
+-        return {"loss": loss, "correct": correct}
++        result = {"loss": loss, "correct": correct}
++        self._train_outputs.append(result)
++        return result
+ 
+-    def training_epoch_end(self, outputs):
++    def on_train_epoch_end(self) -> None:
++        outputs, self._train_outputs = self._train_outputs, []
++        if not outputs:
++            return
+         time = self.timer.toc('train')
+         self.logger.experiment.add_scalar(f'classifier-{self.architecture}/train_time', time, self.current_epoch)
+         all_loss = torch.stack([x["loss"] for x in outputs])
+@@ -226,9 +236,15 @@ class StackClassifier(BaseModule):
+             output = self.model(batch.x)
+             loss = F.cross_entropy(output["score"], batch.y)
+         pred_labels, correct = _compute_correct(output["score"], batch.y)
+-        return {"loss": loss, "correct": correct, "pred_labels": pred_labels, "true_labels": batch.y}
+-
+-    def validation_epoch_end(self, outputs):
++        result = {"loss": loss, "correct": correct, "pred_labels": pred_labels,
++                  "true_labels": batch.y}
++        self._val_outputs.append(result)
++        return result
++
++    def on_validation_epoch_end(self) -> None:
++        outputs, self._val_outputs = self._val_outputs, []
++        if not outputs:
++            return
+         all_loss = torch.stack([x["loss"] for x in outputs])
+         all_correct = np.sum([x["correct"] for x in outputs])
+         pred_labels = torch.cat([x["pred_labels"] for x in outputs]).cpu().detach().numpy()
+diff --git a/stamarker/pipeline.py b/stamarker/pipeline.py
+index 1985ef8..1ed3bf8 100644
+--- a/stamarker/pipeline.py
++++ b/stamarker/pipeline.py
+@@ -7,14 +7,16 @@ import shutil
+ import logging
+ import glob
+ import sys
++import json
+ import numpy as np
+ import pandas as pd
+ import scipy
+ import scanpy as sc
+-from pytorch_lightning.loggers import TensorBoardLogger
++from pytorch_lightning.loggers import CSVLogger
+ from scipy.cluster import hierarchy
+ from .models import intSTAGATE, StackClassifier
+-from .utils import plot_clustered_consensus_matrix, compute_consensus_matrix, Timer
++from .utils import (plot_clustered_consensus_matrix, compute_consensus_matrix,
++                    consensus_distances, Timer)
+ from .dataset import SpatialDataModule
+ from .modules import STAGATEClsModule
+ import logging
+@@ -23,12 +25,38 @@ FORMAT = "%(asctime)s %(levelname)s %(message)s"
+ logging.basicConfig(format=FORMAT, datefmt='%Y-%m-%d %H:%M:%S')
+ 
+ 
++class _ExperimentCompat:
++    """TensorBoard is not installed, so the models' add_scalar calls are dropped.
++
++    Everything else (log_metrics and friends used by `self.log`) is forwarded
++    to CSVLogger's own writer.
++    """
++
++    def __init__(self, writer):
++        self._writer = writer
++
++    def add_scalar(self, *args, **kwargs):
++        pass
++
++    def __getattr__(self, name):
++        return getattr(self._writer, name)
++
++
++class CSVLoggerCompat(CSVLogger):
++    """CSVLogger with the small slice of the TensorBoard API the models use."""
++
++    @property
++    def experiment(self):
++        return _ExperimentCompat(CSVLogger.experiment.fget(self))
++
++
+ def make_spatial_data(ann_data):
+     """
+     Make SpatialDataModule object from Scanpy annData object
+     """
+     data_module = SpatialDataModule()
+-    ann_data.X = ann_data.X.toarray()
++    # Do not densify here: prepare_data() subsets to HVGs first, so only the
++    # ~3000-gene matrix is ever dense (the raw matrix is 3639x33538).
+     data_module.ann_data = ann_data
+     return data_module
+ 
+@@ -88,7 +116,7 @@ class STAMarker:
+         if cluster_method == "louvain":
+             run_louvain(data_module, version_dir, cluster_params)
+         elif cluster_method == "mclust":
+-            run_mclust(data_module, version_dir, cluster_params)
++            run_mclust(data_module, version_dir, **cluster_params)
+         else:
+             raise ValueError("Unknown clustering method")
+ 
+@@ -105,7 +133,7 @@ class STAMarker:
+             # delete the figure
+             del figure
+         else:
+-            linkage_matrix = hierarchy.linkage(cons_mat, method='average', metric='euclidean')
++            linkage_matrix = hierarchy.linkage(consensus_distances(cons_mat), method='average', metric='euclidean')
+             consensus_labels = hierarchy.fcluster(linkage_matrix, n_clusters, criterion='maxclust')
+         consensus_labels = convert_labels(consensus_labels)
+         self.consensus_labels = consensus_labels    
+@@ -128,9 +156,7 @@ class STAMarker:
+         classifier.prepare(stagate, data_module.train_dataset, target_y,
+                            balanced=config["mlp"]["balanced"], test_prop=config["mlp"]["test_prop"])
+         classifier.set_optimizer_params(config["mlp"]["optimizer"], config["mlp"]["scheduler"])
+-        logger = TensorBoardLogger(save_dir=self.save_dir, name=None,
+-                                   default_hp_metric=False,
+-                                   version=seed)
++        logger = CSVLoggerCompat(save_dir=self.save_dir, name="csv", version=seed)
+         trainer = pl.Trainer(logger=logger, **config["classifier_trainer"])
+         timer.tic("clf")
+         trainer.fit(classifier)
+@@ -139,6 +165,8 @@ class STAMarker:
+             f.write("\n")
+             f.write("{}, clf_time, {:.2f}, ".format(seed, clf_time / 60))
+         trainer.save_checkpoint(os.path.join(version_dir, "checkpoints", "mlp.ckpt"))
++        if classifier.confusion is not None:
++            np.save(os.path.join(version_dir, "val_confusion.npy"), classifier.confusion)
+         target_y = classifier.dataset.target_y.numpy()
+         # all_props = class_proportions(target_y)
+         # val_props = class_proportions(target_y[classifier.val_dataset.indices])
+@@ -185,9 +213,7 @@ class STAMarker:
+         if os.path.exists(version_dir):
+             shutil.rmtree(version_dir)
+         os.makedirs(version_dir, exist_ok=True)
+-        logger = TensorBoardLogger(save_dir=self.save_dir, name=None,
+-                                   default_hp_metric=False,
+-                                   version=seed)
++        logger = CSVLoggerCompat(save_dir=self.save_dir, name="csv", version=seed)
+         model = intSTAGATE(**config["stagate"]["params"])
+         model.set_optimizer_params(config["stagate"]["optimizer"], config["stagate"]["scheduler"])
+         trainer = pl.Trainer(logger=logger, **config["stagate_trainer"])
+@@ -197,9 +223,16 @@ class STAMarker:
+         fit_time = timer.toc("fit")
+         with open(os.path.join(version_dir, "runtime.csv"), "w+") as f:
+             f.write("{}, fit_time, {:.2f}, ".format(seed, fit_time / 60))
++        with open(os.path.join(version_dir, "train_summary.json"), "w") as f:
++            losses = model.train_losses
++            json.dump({"n_steps": len(losses),
++                       "loss_first": losses[0] if losses else None,
++                       "loss_last": losses[-1] if losses else None,
++                       "loss_min": min(losses) if losses else None,
++                       "loss_curve": losses}, f)
+         trainer.save_checkpoint(os.path.join(version_dir, "checkpoints", "stagate.ckpt"))
+         del model, trainer
+-        if config["stagate_trainer"]["gpus"] > 0:
++        if config["stagate_trainer"].get("accelerator") == "gpu":
+             torch.cuda.empty_cache()
+         logging.info(f"Finshed running version {seed}")
+ 
+@@ -239,25 +272,43 @@ def mclust_R(representation, n_clusters, r_seed=2022, model_name="EEE"):
+     """
+     Clustering using the mclust algorithm.
+     The parameters are the same as those in the R package mclust.
++
++    Returns (labels, backend). backend always names what produced the labels:
++    mclust_py, or the sklearn GMM that took over when pymclustR raised. Without
++    it the saved partition is indistinguishable from mclust output.
+     """
+     np.random.seed(r_seed)
+-    import rpy2.robjects as ro
+-    from rpy2.robjects import numpy2ri
+-    numpy2ri.activate()
+-    ro.r.library("mclust")
+-    r_random_seed = ro.r['set.seed']
+-    r_random_seed(r_seed)
+-    rmclust = ro.r['Mclust']
+-    res = rmclust(representation, n_clusters, model_name)
+-    mclust_res = np.array(res[-2])
+-    numpy2ri.deactivate()
+-    return mclust_res.astype('int')
+-
+-
+-def run_mclust(data_module, version_dir, n_clusters, name="cluster_labels"):
++    # rpy2/R are not installed in the torch venv; pymclustR is a pure-Python
++    # port of CRAN mclust with the same G / modelNames contract and returns
++    # 1-based labels like R's `res$classification`.
++    try:
++        from mclust_py import Mclust
++        result = Mclust(np.asarray(representation), G=int(n_clusters),
++                        model_names=[model_name])
++        return np.asarray(result.classification, dtype="int"), {
++            "backend": "mclust", "model": model_name, "n_clusters": int(n_clusters),
++        }
++    except Exception as exc:  # singular covariance or a pymclustR failure
++        logging.warning("pymclustR failed (%s); falling back to sklearn GMM", exc)
++        from sklearn.mixture import GaussianMixture
++        gmm = GaussianMixture(n_components=int(n_clusters), covariance_type="full",
++                              random_state=r_seed)
++        return gmm.fit_predict(np.asarray(representation)).astype("int"), {
++            "backend": "gmm", "model": model_name, "n_clusters": int(n_clusters),
++        }
++
++
++def run_mclust(data_module, version_dir, n_clusters, model_name="EEE", r_seed=2020,
++               name="cluster_labels"):
+     stagate = intSTAGATE.load_from_checkpoint(os.path.join(version_dir, "checkpoints", "stagate.ckpt"))
+     embedding = stagate(data_module.train_dataset.x, data_module.train_dataset.edge_index)[0].cpu().detach().numpy()
+-    labels = mclust_R(embedding, n_clusters)
++    labels, backend = mclust_R(embedding, n_clusters, r_seed=r_seed, model_name=model_name)
++    # Always written, on both branches: a run that says what it used can be
++    # checked, while a missing file then means only "old run, before this
++    # record existed" — never a silent pass for a substituted backend.
++    with open(os.path.join(version_dir, "clustering_backend.json"), "w") as f:
++        json.dump(backend, f)
++    np.save(os.path.join(version_dir, "embedding.npy"), embedding)
+     save_path = os.path.join(version_dir, "{}.npy".format(name))
+     np.save(save_path, labels.astype("int"))
+     print("Save MClust results to {}".format(save_path))
+diff --git a/stamarker/utils.py b/stamarker/utils.py
+index 6e95b24..62e6b2e 100644
+--- a/stamarker/utils.py
++++ b/stamarker/utils.py
+@@ -15,10 +15,53 @@ import sklearn.neighbors
+ from typing import List
+ 
+ 
++def consensus_distances(cmat):
++    """Pairwise euclidean distances of a consensus matrix, without the repeats.
++
++    `hierarchy.linkage(cmat)` computes these itself, one row at a time, with no
++    BLAS call: 8.5 s for a 3,639-spot slice, and the cost is O(n^3), so about
++    45 minutes at 25k spots. But a consensus matrix is mostly repeated rows --
++    a row is fixed by a cell's label in each model, so the 3,639 spots here
++    hold 76 distinct rows -- and identical rows have identical distances to
++    everything. Deduplicating first turns the n^3 term into u^3 (u <= the
++    product of the models' cluster counts) plus one gather: 8.5 s -> 0.08 s.
++
++    The answer is bitwise what scipy computes. pdist over the unique rows is
++    the same arithmetic on the same values, and a repeated row takes its
++    twin's distances. That is the whole point: a merge tree depends on the
++    *order* of the distances, and recomputing them another way (|a|^2+|b|^2-2a.b
++    on a GEMM looked free) reorders exact ties -- it kept C1's labels but moved
++    them on a tie-heavy matrix. See algorithms/common/tests/check_consensus.py.
++    """
++    X = np.ascontiguousarray(cmat, dtype=np.float64)
++    n = X.shape[0]
++
++    # The key only has to agree on identical rows: rows that tie on it but
++    # differ are split by the exact comparison below, so a collision costs
++    # speed, never correctness.
++    order = np.argsort(X.sum(axis=1), kind='stable')
++    ordered = X[order]
++    same = np.all(ordered[1:] == ordered[:-1], axis=1)
++    unique_rows = ordered[np.concatenate(([True], ~same))]
++    if unique_rows.shape[0] == n:                   # nothing repeated: no win
++        return distance.pdist(X, 'euclidean')
++    inverse = np.empty(n, dtype=np.intp)
++    inverse[order] = np.concatenate(([0], np.cumsum(~same)))
++
++    # Gathered row by row: the pairs are n(n-1)/2, and building their index
++    # arrays would cost more memory than the output itself.
++    distances = distance.squareform(distance.pdist(unique_rows, 'euclidean'))
++    out = np.empty(n * (n - 1) // 2)
++    for i in range(n - 1):
++        base = n * i - i * (i + 1) // 2
++        out[base:base + (n - i - 1)] = distances[inverse[i], inverse[i + 1:]]
++    return out
++
++
+ def plot_clustered_consensus_matrix(cmat, n_clusters, method="average", resolution=0.5,
+                                     figsize=(5, 5)):
+     n_samples = cmat.shape[0]
+-    linkage_matrix = hierarchy.linkage(cmat, method='average', metric='euclidean')
++    linkage_matrix = hierarchy.linkage(consensus_distances(cmat), method='average', metric='euclidean')
+     cluster_labels = hierarchy.fcluster(linkage_matrix, n_clusters, criterion='maxclust')
+     visualization_clusters = hierarchy.fcluster(linkage_matrix, int(n_samples * resolution), criterion='maxclust')
+     sorted_indices = np.argsort(visualization_clusters)
+
+--- a/stamarker/modules.py
++++ b/stamarker/modules.py
+@@ -6,7 +6,14 @@
+ import torch.nn.functional as F
+ from torch.nn import Parameter
+ import torch.nn as nn
+-from torch_sparse import SparseTensor, set_diag
++try:
++    from torch_sparse import SparseTensor, set_diag
++except ImportError:  # spatia: the SparseTensor edge_index path is never taken
++    # Every card passes a dense LongTensor edge_index. Without this the
++    # import alone pulls torch-sparse and torch-scatter (~89 MB) and, on a
++    # machine without a compiler, fails before any graph is built.
++    SparseTensor = type(None)
++    set_diag = None
+ from torch_geometric.nn.conv import MessagePassing
+ from torch_geometric.utils import remove_self_loops, add_self_loops, softmax
+ from typing import Union, Tuple, Optional
+diff --git a/stamarker/utils.py b/stamarker/utils.py
+--- a/stamarker/utils.py
++++ b/stamarker/utils.py
+@@ -160,7 +160,10 @@ def compute_spatial_net(ann_data, rad_cutoff=None, k_cutoff=None,
+         print('------Calculating spatial graph...')
+     coor = pd.DataFrame(ann_data.obsm['spatial'])
+     coor.index = ann_data.obs.index
+-    coor.columns = ['imagerow', 'imagecol']
++    # N-D coordinates: the names are cosmetic downstream (only distances and
++    # indices are used), but a fixed two-name assignment raises on any
++    # coordinate block that is not two columns wide -- i.e. every 3D section.
++    coor.columns = [f'dim{i}' for i in range(coor.shape[1])]
+ 
+     nbrs = sklearn.neighbors.NearestNeighbors(
+         n_neighbors=max_neigh + 1, algorithm='ball_tree').fit(coor)

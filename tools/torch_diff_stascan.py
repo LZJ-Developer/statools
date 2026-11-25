@@ -3,7 +3,7 @@ weights, one training step on each side, at two input sizes.
 
 `tests/check_stascan.py` compares the port to a float64 numpy transcription of
 `model.py`. This compares it to the upstream code itself --
-`algorithms/packages/stascan/STASCAN/STASCAN/model.py`'s `STASCANNet`, whose
+`upstream/stascan/STASCAN/STASCAN/model.py`'s `STASCANNet`, whose
 `features` is torchvision's `vgg16().features` carrying the exact Keras no-top
 kernels, `nn.CrossEntropyLoss`, `torch.optim.SGD(lr=1e-3, momentum=0.9)` and
 `nn.Dropout(0.5)` -- on the same batch, at two shapes:
@@ -204,10 +204,10 @@ LR, MOMENTUM, P_DROP = 1e-3, 0.9, 0.5
 TOP2_REF = (1e-6, 1e-5)     # census columns: gap as a fraction of the map's max
 LIST_AT_RISK = 4            # at-risk windows printed per pool
 
-# The patched upstream copy sits in `spatia`'s `algorithms/packages`, beside
-# this checkout; $STASCAN_SRC points elsewhere.
+# The patched upstream copy sits in this checkout's `upstream/`; $STASCAN_SRC
+# points elsewhere.
 DEFAULT_SRC = os.path.abspath(os.path.join(
-    ROOT, os.pardir, "spatia", "algorithms", "packages", "stascan", "STASCAN", "STASCAN"))
+    ROOT, "upstream", "stascan", "STASCAN", "STASCAN"))
 WEIGHTS_NAME = "vgg16_weights_tf_dim_ordering_tf_kernels_notop.h5"
 
 # torchvision vgg16().features indices of the thirteen convolutions

@@ -1,0 +1,67 @@
+diff --git a/STALocator/model.py b/STALocator/model.py
+index 39696c3..72f06eb 100644
+--- a/STALocator/model.py
++++ b/STALocator/model.py
+@@ -6,7 +6,6 @@ import time
+ import numpy as np
+ import scanpy as sc
+ import pandas as pd
+-import tables
+ import torch
+ import torch.nn as nn
+ import torch.nn.functional as F
+@@ -316,12 +315,17 @@ class Model(object):
+         self.G_B = generator(self.npcs, self.n_latent).to(self.device)
+         self.E_s = encoder_site(self.n_latent, self.n_coord).to(self.device)
+         self.D_s = decoder_site(self.n_latent, self.n_coord).to(self.device)
+-        self.E_A.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['E_A'])
+-        self.E_B.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['E_B'])
+-        self.G_A.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['G_A'])
+-        self.G_B.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['G_B'])
+-        self.E_s.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['E_s'])
+-        self.D_s.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['D_s'])
++        # PATCH (spatia perf): eval() deserialised the same 6.9 MB checkpoint
++        # once per state dict (six, or eight with D_score; ~0.2 s). Load it
++        # once and hand each load_state_dict its own sub-dict; load_state_dict
++        # copies values, so sharing the deserialised object is equivalent.
++        ckpt = torch.load(os.path.join(self.model_path, "ckpt.pth"))
++        self.E_A.load_state_dict(ckpt['E_A'])
++        self.E_B.load_state_dict(ckpt['E_B'])
++        self.G_A.load_state_dict(ckpt['G_A'])
++        self.G_B.load_state_dict(ckpt['G_B'])
++        self.E_s.load_state_dict(ckpt['E_s'])
++        self.D_s.load_state_dict(ckpt['D_s'])
+ 
+         x_A = torch.from_numpy(self.emb_A).float().to(self.device)
+         x_B = torch.from_numpy(self.emb_B).float().to(self.device)
+@@ -437,8 +441,8 @@ class Model(object):
+         if D_score:
+             self.D_A = discriminator(self.npcs).to(self.device)
+             self.D_B = discriminator(self.npcs).to(self.device)
+-            self.D_A.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['D_A'])
+-            self.D_B.load_state_dict(torch.load(os.path.join(self.model_path, "ckpt.pth"))['D_B'])
++            self.D_A.load_state_dict(ckpt['D_A'])
++            self.D_B.load_state_dict(ckpt['D_B'])
+ 
+             score_D_A_A = self.D_A(x_A)
+             score_D_B_A = self.D_B(x_AtoB)
+diff --git a/STALocator/train.py b/STALocator/train.py
+index 33857b6..1446a0a 100644
+--- a/STALocator/train.py
++++ b/STALocator/train.py
+@@ -87,9 +87,12 @@ def rand_projections(
+             torch.Tensor: tensor of size (num_samples, embedding_dim)
+     """
+ 
+-    projections = [w / np.sqrt((w**2).sum())  # L2 normalization
+-                   for w in np.random.normal(size=(num_samples, embedding_dim))]
+-    projections = np.asarray(projections)
++    # PATCH (spatia perf): the per-row Python loop cost ~1.9 ms of every step's
++    # SWD call (500 steps per smoke run). One broadcast over the same single
++    # np.random.normal draw removes the loop without changing a value; the
++    # projection matrix is bit-identical.
++    w = np.random.normal(size=(num_samples, embedding_dim))
++    projections = w / np.sqrt((w**2).sum(axis=1, keepdims=True))  # L2 normalization
+     return torch.from_numpy(projections).type(torch.FloatTensor).to(device)
+ 
+ 

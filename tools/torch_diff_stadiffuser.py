@@ -152,10 +152,10 @@ AE_DROP = 0.1
 # the two layers `vae.py:29-33` gives a nonzero dropout, in call order
 AE_DROP_LAYERS = ("in_gat.0", "out_gat.1")
 
-# The patched upstream copy sits in `spatia`'s `algorithms/packages`, beside
-# this checkout; $STADIFFUSER_SRC points elsewhere.
+# The patched upstream copy sits in this checkout's `upstream/`; $STADIFFUSER_SRC
+# points elsewhere.
 DEFAULT_SRC = os.path.abspath(os.path.join(
-    ROOT, os.pardir, "spatia", "algorithms", "packages", "stadiffuser", "STADiffuser"))
+    ROOT, "upstream", "stadiffuser", "STADiffuser"))
 
 # upstream's state_dict name for the port's `pos_enc`
 RENAME = {"pos_enc": "spa_encoder.pos_enc"}

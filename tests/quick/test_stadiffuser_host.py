@@ -1,0 +1,287 @@
+"""The host side of the stadiffuser entry point; no device, no data files.
+
+The kernels are held against their float64 reference by
+``tests/check_stadiffuser.py``. What this file checks is the host arithmetic
+that decides what they ever see: the input contract (including the 2-D
+coordinate precondition and the gene-name width), the radius graph with its
+measured retry, the positional-code quantisation against the 1000-row table,
+the HG selection order, the sampling schedule, and the record's default/caller
+labels. The tier never constructs a ``Device``; the kernels are imported inside
+the training functions, never at module import.
+"""
+import numpy as np
+
+from statools.errors import ToolError
+from statools.prep import normalise
+from statools.stadiffuser import (
+    _build_graph,
+    _params_record,
+    _pearson_cols,
+    _prepare,
+    _quantise,
+    _read_input,
+    _sampling_plan,
+)
+
+GRID = np.array([[i, j] for i in range(3) for j in range(3)], np.float64)
+
+
+def _grid(nx, ny, step):
+    gx, gy = np.meshgrid(np.arange(nx) * step, np.arange(ny) * step)
+    return np.stack([gx.ravel(), gy.ravel()], axis=1).astype(np.float64)
+
+
+class _Object:
+    """Only the three attributes the contract names; no anndata import."""
+
+    def __init__(self, x, coords, genes=None):
+        self.X = x
+        self.obs = {}
+        self.obsm = {"spatial": coords}
+        self.layers = {}
+        self.uns = {}
+        self.n_vars = int(x.shape[1])
+        if genes is not None:
+            self.var_names = genes
+
+
+# ------------------------------------------------------------------- input
+def test_read_input_accepts_the_dict_and_the_duck_typed_object():
+    rng = np.random.RandomState(0)
+    coords = _grid(12, 10, 100.0)
+    x = rng.poisson(2.0, size=(120, 300)).astype(np.float32)
+    genes = np.array([f"g{i}" for i in range(300)], object)
+
+    xs, cs, target, n_vars, names = _read_input(
+        {"x": x, "coords": coords, "genes": genes}, "spatial")
+    assert target is None and n_vars == 300 and names.size == 300
+    assert xs.dtype == np.float32 and cs.dtype == np.float64
+    assert xs.shape == (120, 300) and cs.shape == (120, 2)
+
+    obj = _Object(x, coords, genes)
+    xs2, cs2, target2, n_vars2, names2 = _read_input(obj, "spatial")
+    assert target2 is obj and n_vars2 == 300 and names2.size == 300
+    assert np.array_equal(xs2, xs) and np.array_equal(cs2, cs)
+
+
+def test_read_input_refuses_a_missing_spatial_key_and_names_the_retry():
+    x = np.ones((120, 300), np.float32)
+    try:
+        _read_input(_Object(x, np.zeros((120, 2)), None), "spatial_xy")
+    except ToolError as exc:
+        assert exc.code == "missing_spatial"
+        assert "spatial_net" in exc.fix       # says why a precomputed net is not enough
+        assert exc.retry_with == {"spatial_key": "spatial"}
+    else:
+        raise AssertionError("a missing spatial key was accepted")
+    try:
+        _read_input({"x": x}, "spatial")
+    except ToolError as exc:
+        assert exc.code == "missing_spatial" and "coords" in exc.fix
+    else:
+        raise AssertionError("a dict without coordinates was accepted")
+
+
+def test_read_input_refuses_three_columns_and_too_few_spots():
+    x = np.ones((120, 300), np.float32)
+    coords = np.zeros((120, 3))
+    try:
+        _read_input({"x": x, "coords": coords}, "spatial")
+    except ToolError as exc:
+        assert exc.code == "invalid_data_type" and "2-D" in exc.fix
+    else:
+        raise AssertionError("3-D coordinates were accepted by the 2-D entry")
+
+    try:
+        _read_input({"x": x[:60], "coords": coords[:60, :2]}, "spatial")
+    except ToolError as exc:
+        assert exc.code == "too_few_spots" and "100" in exc.message
+    else:
+        raise AssertionError("60 spots were accepted")
+
+
+def test_read_input_refuses_nonfinite_negative_and_misnamed_genes():
+    coords = _grid(12, 10, 100.0)
+    nonfinite = np.ones((120, 300), np.float32)
+    nonfinite[0, 0] = np.nan
+    negative = np.ones((120, 300), np.float32)
+    negative[0, 0] = -1.0
+    for x, needle in ((nonfinite, "NaN"),
+                      (negative, "negative")):
+        try:
+            _read_input({"x": x, "coords": coords}, "spatial")
+        except ToolError as exc:
+            assert exc.code == "invalid_data_type" and needle in exc.message, \
+                (exc.code, exc.message)
+        else:
+            raise AssertionError(f"a {needle} matrix was accepted")
+
+    try:
+        _read_input({"x": np.ones((120, 300), np.float32), "coords": coords,
+                     "genes": np.array(["g"] * 299, object)}, "spatial")
+    except ToolError as exc:
+        assert exc.code == "invalid_data_type" and "one gene name" in exc.fix
+    else:
+        raise AssertionError("a gene-name width mismatch was accepted")
+
+
+# ----------------------------------------------------------------- spatial
+def test_quantise_subtracts_each_axis_minimum_and_fits_the_table():
+    coords = _grid(11, 9, 125.0)              # 0..1250 and 0..1000
+    codes, stats = _quantise(coords, 125.0)
+    assert codes.min() == 0 and codes.max() == 10
+    assert stats == {"division": 125.0, "max_code": 10,
+                     "pos_enc_rows": 1000, "span": 1250.0}
+    # Shifting the slice does not change its codes: the shift is per axis.
+    shifted, _ = _quantise(coords + np.array([5000.0, -7000.0]), 125.0)
+    assert np.array_equal(shifted, codes)
+
+
+def test_quantise_refuses_a_code_past_the_table_with_a_measured_division():
+    coords = np.array([[0.0, 0.0], [1500.0, 0.0]])
+    try:
+        _quantise(coords, 1.0)
+    except ToolError as exc:
+        assert exc.code == "coordinate_frame_mismatch"
+        assert exc.retry_with == {"division": 2.0}   # ceil(1500 / 999)
+    else:
+        raise AssertionError("a code past row 999 was accepted")
+    codes, _ = _quantise(coords, 2.0)
+    assert int(codes.max()) <= 999 and int(codes.max()) == 750
+
+    try:
+        _quantise(np.array([[1.0, 1.0], [1.0, 1.0]]), 125.0)
+    except ToolError as exc:
+        assert exc.code == "coordinate_frame_mismatch" and "extent" in exc.fix
+    else:
+        raise AssertionError("a collapsed slice was accepted")
+
+
+# ------------------------------------------------------------------- graph
+def test_graph_adds_self_loops_and_reports_the_median_degree():
+    src, dst, degree, median_degree = _build_graph(GRID, 1.0)
+    assert degree.tolist() == [2, 3, 2, 3, 4, 3, 2, 3, 2]
+    assert median_degree == 3.0
+    assert src.size == 24 + 9                       # G + I, as upstream
+    assert src[-9:].tolist() == list(range(9))
+    assert dst[-9:].tolist() == list(range(9))
+
+
+def test_graph_refuses_an_out_of_window_radius_with_a_measured_retry():
+    big = _grid(15, 15, 100.0)
+    for coords, radius in ((GRID, 0.4), (big, 1000)):
+        try:
+            _build_graph(coords, radius)
+        except ToolError as exc:
+            assert exc.code == "empty_graph", exc.code
+            assert "admissible window is [2, 30]" in exc.message
+            assert "radius" in exc.fix
+            retry = exc.retry_with["radius"]
+        else:
+            raise AssertionError(
+                f"radius {radius} was accepted on a {coords.shape[0]}-spot grid")
+        src, _, _, _ = _build_graph(coords, retry)
+        med = float(np.median(np.bincount(src[:-coords.shape[0]],
+                                          minlength=coords.shape[0])))
+        assert 2 <= med <= 30, (radius, retry, med)
+
+
+# ------------------------------------------------------------------- prep
+def test_prepare_slices_the_normalised_full_matrix_and_clamps_hvg():
+    rng = np.random.RandomState(0)
+    x = rng.poisson(1.5, size=(40, 60)).astype(np.float32)
+    matrix, idx = _prepare(x, 20, "seurat")
+    assert idx.size == 20
+    assert np.allclose(matrix, normalise(x)[:, idx])
+    assert not np.allclose(matrix, normalise(x[:, idx])), (
+        "the two orders are the same matrix here, so this test cannot tell "
+        "them apart -- pick an input with uneven library sizes")
+    # n_hvg above the gene count is clamped, not an error.
+    assert _prepare(x, 500, "seurat")[1].size == 60
+    try:
+        _prepare(np.ones((40, 1), np.float32), 500, "seurat")
+    except ToolError as exc:
+        assert exc.code == "too_few_hvgs"
+    else:
+        raise AssertionError("a one-gene matrix was accepted")
+
+
+# ----------------------------------------------------------------- readout
+def test_pearson_is_one_for_a_copy_and_nan_for_a_constant_column():
+    rng = np.random.RandomState(0)
+    a = rng.randn(30, 5)
+    assert np.allclose(_pearson_cols(a, a), 1.0)
+    b = a.copy()
+    b[:, 2] = 7.0                    # zero variance: 0/0 must be NaN
+    r = _pearson_cols(a, b)
+    assert np.isnan(r[2]) and np.allclose(np.delete(r, 2), 1.0)
+
+
+# ---------------------------------------------------------------- schedule
+def test_sampling_plan_is_the_schedulers_own_descending_list():
+    ts, prevs = _sampling_plan(10)
+    assert ts == [900, 800, 700, 600, 500, 400, 300, 200, 100, 0]
+    assert prevs[:2] == [800, 700] and prevs[-1] == -100
+    ts, prevs = _sampling_plan(1000)
+    assert ts[0] == 999 and ts[-1] == 0 and prevs[0] == 998
+
+
+# ------------------------------------------------------------------ record
+def _record_args(**over):
+    """The documented ``_params_record`` arguments, at their defaults."""
+    args = {
+        "spatial_key": "spatial", "radius": 150,
+        "graph_stats": {"edges": 23397, "median_degree": 6.0},
+        "division": 125.0, "max_code": 48,
+        "n_epochs": 30, "ae_losses": [1.0, 0.5],
+        "recon_pearson": {"median": 0.005}, "n_denoise_steps": 100,
+        "denoise_losses": [1.3336, 0.2793], "predict_zero": 1.003,
+        "n_sampling_steps": 1000, "n_hvg": 3000, "hvg_flavor": "seurat",
+        "selected_hvgs": 3000, "seed": 1234,
+    }
+    args.update(over)
+    return args
+
+
+def _no_verdict(obj):
+    if isinstance(obj, dict):
+        assert "verdict" not in obj, obj
+        for value in obj.values():
+            _no_verdict(value)
+    elif isinstance(obj, list):
+        for value in obj:
+            _no_verdict(value)
+
+
+def test_params_record_labels_the_defaults_and_the_measurements():
+    rec = _params_record(**_record_args())
+    assert rec["radius"]["rule"] == "the tutorial's rad_cutoff=150 on Visium pixels"
+    assert rec["radius"]["evidence"] == {"edges": 23397, "median_degree": 6.0}
+    assert "tracer budget" in rec["n_epochs"]["rule"]
+    assert rec["n_epochs"]["evidence"]["recon_pearson_median"] == 0.005
+    assert "measured budget" in rec["n_denoise_steps"]["rule"]
+    assert rec["n_denoise_steps"]["evidence"]["predict_zero"] == 1.003
+    assert "DDPMScheduler(1000)" in rec["n_sampling_steps"]["rule"]
+    assert "125" in rec["division"]["rule"]
+    assert rec["division"]["evidence"]["max_code"] == 48
+    assert rec["n_hvg"]["rule"] == "tool default (unchanged)"
+    assert rec["n_hvg"]["evidence"] == {"selected": 3000}
+    assert "RandomState(1234)" in rec["seed"]["rule"]
+    assert rec["model"]["value"]["autoencoder"]["hidden"] == [512, 32]
+    assert rec["model"]["value"]["denoiser"]["timesteps"] == 1000
+    # This tool does not cluster, so no domain count may appear in its record.
+    assert "n_domains" not in rec
+    _no_verdict(rec)
+
+
+def test_params_record_says_caller_when_a_value_was_changed():
+    rec = _params_record(**_record_args(radius=200, n_epochs=2000,
+                                        n_denoise_steps=7,
+                                        n_sampling_steps=50, division=200.0,
+                                        seed=7))
+    assert rec["radius"]["rule"] == "caller"
+    assert rec["n_epochs"]["rule"] == "caller"
+    assert rec["n_denoise_steps"]["rule"] == "caller"
+    assert rec["n_sampling_steps"]["rule"] == "caller"
+    assert rec["division"]["rule"] == "caller"
+    assert rec["seed"]["rule"] == "caller"

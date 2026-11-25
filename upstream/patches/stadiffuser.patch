@@ -1,0 +1,193 @@
+diff --git a/stadiffuser/cli.py b/stadiffuser/cli.py
+index 0c77199..7509408 100644
+--- a/stadiffuser/cli.py
++++ b/stadiffuser/cli.py
+@@ -236,7 +236,9 @@ def main():
+     data = pipeline.prepare_dataset(adata, use_rep=None)
+     if args.autoencoder_path is not None:
+         logger.info(f"Load the autoencoder model from {args.autoencoder_path}")
+-        autoencoder = torch.load(args.autoencoder_path).to(device)
++        # Whole-module pickle: torch>=2.6 defaults weights_only=True, which
++        # rejects GATConv/pyg objects. The checkpoint is trusted, local.
++        autoencoder = torch.load(args.autoencoder_path, weights_only=False).to(device)
+     else:
+         logger.info("Build the autoencoder model ...")
+         autoencoder = build_autoencoder(input_dim=args.input_dim,
+
+--- a/stadiffuser/analytics.py
++++ /dev/null
+@@ -1,49 +0,0 @@
+-import numpy as np
+-
+-
+-def mclust_R(adata, num_cluster, modelNames='EEE', use_rep='STAGATE', random_seed=2024,
+-             add_key='mclust'):
+-    """\
+-    Clustering using the mclust algorithm.
+-    The parameters are the same as those in the R package mclust.
+-    Parameters
+-    ----------
+-    adata：
+-        Anndata object
+-    num_cluster:
+-        `int`, Number of clusters
+-    modelNames:
+-        `str`, The model names to be used in mclust. Default: 'EEE'
+-    use_rep:
+-        `str`, The obsm key to be used for clustering. Default: 'STAGATE'
+-    random_seed:
+-        `int`, Random seed for mclust. Default: 2023
+-    add_key:
+-        `str`, The key to add to adata.obs. Default: 'mclust'
+-
+-    Returns
+-    -------
+-    adata: AnnData with adata.obs[add_key] added.
+-    """
+-    np.random.seed(random_seed)
+-
+-    try:
+-        import rpy2.robjects as robjects
+-    except ImportError:
+-        raise ImportError("Please install rpy2 first.")
+-    try:
+-        robjects.r.library("mclust")
+-    except:
+-        raise ImportError("Please install mclust package in R first.")
+-    import rpy2.robjects.numpy2ri
+-
+-    rpy2.robjects.numpy2ri.activate()
+-    r_random_seed = robjects.r['set.seed']
+-    r_random_seed(random_seed)
+-    rmclust = robjects.r['Mclust']
+-    res = rmclust(rpy2.robjects.numpy2ri.numpy2rpy(adata.obsm[use_rep]), num_cluster, modelNames)
+-    mclust_res = np.array(res[-2])
+-    adata.obs[add_key] = mclust_res
+-    adata.obs[add_key] = adata.obs[add_key].astype('int')
+-    adata.obs[add_key] = adata.obs[add_key].astype('category')
+-    return adata
+\ No newline at end of file
+
+--- a/stadiffuser/misc.py
++++ /dev/null
+@@ -1,47 +0,0 @@
+-import numpy as np
+-import pandas as pd
+-from scipy.spatial import cKDTree
+-
+-class KNN3dImputation:
+-    def __init__(self, adata_ref, adj_ids=None, use_label=None, use_batch="slice_ID"):
+-        self.ref = adata_ref.copy()
+-        # construct the KDTree for each label
+-        self.use_label = use_label
+-        self.use_batch = use_batch
+-        self.tree_adj = dict()
+-        self.adj_ids = adj_ids
+-        if use_label is not None:
+-            unique_labels = adata_ref.obs[use_label].unique()
+-            self.unique_labels = unique_labels
+-        else:
+-            self.unique_labels = ["ref"]
+-        for ind, id in enumerate(adj_ids):
+-            self.tree_adj[id] = dict()
+-            # compute the kdtree between the spatial coordinates of adata_out and adata_adj for each label
+-            adata_adj = adata_ref[adata_ref.obs[use_batch] == id].copy()
+-            for label in unique_labels:
+-                adata_adj_spatial = adata_adj[adata_adj.obs[use_label] == label].obsm["spatial"].copy()
+-                # computet the KDTree between adata_out and adata_adj
+-                self.tree_adj[id][label] = cKDTree(adata_adj_spatial)
+-                self.tree_adj[id][label + "_names"] = adata_adj[adata_adj.obs[use_label] == label].obs_names.to_numpy()
+-
+-    def impute(self, adata_target, k_neighbors=5):
+-        adata_out_imp = adata_target.copy()
+-        adata_adj_list =[]
+-        for id in self.adj_ids:
+-            adata_adj = self.ref[self.ref.obs[self.use_batch] == id].copy()
+-            adata_adj_list.append(adata_adj)
+-        for label in self.unique_labels:
+-            X_imp = 0
+-            for ind, id in enumerate(self.adj_ids):
+-                adata_adj = adata_adj_list[ind]
+-                adata_out_spatial = adata_target[adata_target.obs[self.use_label] == label].obsm["spatial"].copy()
+-                tree = self.tree_adj[id][label]
+-                dist, indices = tree.query(adata_out_spatial, k=k_neighbors)
+-                names = self.tree_adj[id][label + "_names"][indices]
+-                names = names.flatten()
+-                X_neighbor = adata_adj[names].X
+-                X_imp += pd.DataFrame(X_neighbor).groupby(np.arange(len(X_neighbor))//k_neighbors).mean()
+-            X_imp /= len(self.adj_ids)
+-            adata_out_imp[adata_target.obs[self.use_label] == label].X = X_imp.to_numpy()
+-        return adata_out_imp
+\ No newline at end of file
+
+--- a/scripts/convert_Rdata.py
++++ /dev/null
+@@ -1,67 +0,0 @@
+-"""
+-This script is used to convert the Rdata file to an AnnData object.
+-"""
+-
+-import rdata
+-import glob
+-import os
+-import scipy
+-import scanpy as sc
+-import numpy as np
+-import tqdm
+-
+-# App3
+-
+-config_template = {
+-    "source_dir": "./output/App2-HPC/rep1/full_sim/",
+-    "target_dir": "./output/App2-HPC/rep1/full_sim/",
+-    "ref_adata": "./output/App2-HPC/rep1/adata_raw.h5ad",
+-}
+-
+-
+-def read_simRDS(path, ref_adata=None, keep_all=False, compress=True):
+-    res = rdata.parser.parse_file(path)
+-    res = rdata.conversion.convert(res)
+-    # convert res["sim_count"] to np.array with dtype float32
+-    res["sim_count"] = np.array(res["sim_count"], dtype=np.float32)
+-    if compress:
+-        # save use scipy.sparse.csr_matrix
+-        res["sim_count"] = scipy.sparse.csr_matrix(res["sim_count"])
+-    if ref_adata is not None:
+-        if keep_all:
+-            sim_adata = ref_adata.copy()
+-            sim_adata.obs["labels"] = res["sim_labels"]
+-            sim_adata.obsm["spatial"] = np.array(res["sim_spatial"])
+-            sim_adata.X = res["sim_count"].T
+-            return sim_adata
+-        else:
+-            sim_adata = sc.AnnData(X=res["sim_count"].T, obs={"labels": res["sim_labels"]})
+-        return sim_adata
+-    else:
+-        return res
+-
+-
+-def convert_rdata_files(config, ref_adata):
+-    rdata_files = glob.glob("{}/*.rds".format(config['source_dir']))
+-    print("Found {} Rdata files".format(len(rdata_files)))
+-    for rf in tqdm.tqdm(rdata_files):
+-        adata_sim = read_simRDS(rf, ref_adata=ref_adata)
+-        adata_sim = adata_sim.copy()
+-        adata_sim.write("{}/{}.h5ad".format(config['target_dir'], rf.split("\\")[-1].split(".")[0]))
+-        # remove the file in source
+-        os.remove(rf)
+-
+-# missing_rate = [0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 0.9]
+-#
+-# for r in missing_rate:
+-#     mask_name = "random_{}".format(r)
+-#     print("Processing mask: {}".format(mask_name))
+-#     # update the config
+-#     config["source_dir"] = "./output/App1-DLPFC/151676/{}".format(mask_name)
+-#     config["target_dir"] = "./output/App1-DLPFC/151676/{}".format(mask_name)
+-# # get ths list of Rdata files end with "rds"
+-
+-if __name__ == "__main__":
+-    config = config_template
+-    ref_adata = sc.read_h5ad(config_template["ref_adata"])
+-    convert_rdata_files(config, ref_adata)
+\ No newline at end of file

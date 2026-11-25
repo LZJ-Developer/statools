@@ -70,10 +70,10 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-# The patched upstream copy sits in `spatia`'s `algorithms/packages`, beside
-# this checkout; $STALOCATOR_SRC points elsewhere.
+# The patched upstream copy sits in this checkout's `upstream/`;
+# $STALOCATOR_SRC points elsewhere.
 DEFAULT_SRC = os.path.abspath(os.path.join(
-    ROOT, os.pardir, "spatia", "algorithms", "packages", "stalocator", "STALocator"))
+    ROOT, "upstream", "stalocator", "STALocator"))
 
 # model.py's defaults for the integration network (the port's JointStep defaults)
 N, D, L, K, SEED = 48, 20, 20, 500, 5

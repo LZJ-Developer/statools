@@ -1,0 +1,1367 @@
+"""STAMapper as a public entry point: a reference's cell types, transferred onto
+a section by one heterogeneous cell-gene graph.
+
+The authors' tutorial (``pipeline.training`` -> ``main_for_aligned``) does four
+things, and this entry keeps the same split:
+
+1. **preprocess** (``preprocess_aligned``): align the reference and the section
+   on a shared same-symbol gene panel, normalise each block, pick cell features;
+2. **graph** (``AlignedDataPair.make_whole_net``): one graph over cell and gene
+   nodes -- ``express`` cell->gene, ``expressed_by`` gene->cell, ``similar_to``
+   cell->cell, and a self loop on each node type;
+3. **train** (``CGGCNet.forward``, which ``CGCNet`` inherits): the embedding
+   layer over ``express``/``self_loop_cell``, two applications of a shared
+   five-relation hidden block, then a 12-head GAT over ``expressed_by`` with
+   LayerNorm and label-smoothed, class-weighted cross-entropy. Upstream computes
+   the loss on the reference cells only (``logits[train_idx]``) and predicts
+   every cell;
+4. **readout**: the argmax class per section spot, with the class vocabulary
+   coming only from the reference's label column.
+
+The port is the graph half: ``statools.kernels.stamapper.CGGC`` runs those
+three modules as one wgpu step, and this file is the host layer the package did
+not have -- the input contract, the gene join, the graph, the label encoding,
+the score and the evidence record.
+
+Measured facts (``tools/run_l2_stamapper.py`` on tutorial T1's spatial half,
+MERFISH hypothalamus, 18,586 spots x 161 genes). The driver runs the graph
+without its reference, on the section's own ``celltype`` column: 100
+whole-graph steps at seed 1234 take 3.5 s on this machine (2.9 s in
+``docs/acceptance.md``), loss 2.8431 -> 1.2465, and score **accuracy 0.7277 /
+macro F1 0.6056**. The graph is express 367,312 edges, similar_to 83,718
+directed edges (including 18,586 self loops), a radius of 28 derived as twice
+the measured nn_p50 of 13.96, and a median spatial degree of 3. This entry's
+defaults reproduce that pair: same matrix, root, graph, seed and steps. The
+acceptance row records an earlier run at 0.7285 / 0.6204; the current driver
+and this entry give 0.7277 / 0.6056, and both are kept in the record.
+
+What the tutorial does not print, and this entry does not claim:
+
+* The tutorial's **0.869 / 0.596** scores cross-platform transfer from a
+  30,370-cell scRNA reference. The 0.7277 / 0.6056 above is a **transductive fit
+  on labels the model saw** -- every scored spot's label entered the loss. It is
+  not a held-out estimate and it is not the tutorial's task.
+* The tutorial's same-species pipeline calls ``CGCNet`` (the aligned-feature
+  model) over **expression-space single-cell networks**, at 1000 epochs,
+  minibatch 8192, dropout 0.2/0.6 and ``h_dim=512``. This port has the
+  ``CGGCNet``/``CGCNet`` three modules but no dropout and no minibatch sampler;
+  the driver substitutes a spatial radius graph for ``similar_to`` and runs
+  whole-graph at 100 steps and ``h_dim=256``. The reference path wired below
+  joins the reference cells to the same graph; no run against the tutorial's
+  reference is recorded, and it is not the tutorial's expression-space scnet
+  graph.
+* A class absent from the reference can never be predicted: the vocabulary is
+  the reference's label column, as upstream's is.
+* ``unknown_detection``, ``gene_modules``, the per-class probability file and
+  the ``num>1`` ensemble are not built here.
+* No embedding is written: upstream's readout is the argmax and the
+  probabilities, and the kernel does not read the hidden cell layer back for
+  this entry.
+
+Deviations from the authors' configuration that the defaults carry, each with
+its measured or structural consequence:
+
+* ``n_epochs=100`` is the driver's budget; ``pipeline.training`` defaults to
+  1000. The measured number belongs to 100, not 1000.
+* ``hidden=256`` is the driver's width; ``PARAMETERS.py`` sets ``h_dim=512``.
+* ``per_cell=20`` samples at most 20 expressed genes per cell as ``express``
+  edges; upstream keeps every nonzero (the driver's 367,312 edges are the
+  sampled graph). It bounds the graph, not the biology.
+* ``similar_to`` is a spatial radius graph on the section's coordinates, with
+  the radius graph's self loops kept, plus a separate ``self_loop_cell``
+  relation -- the driver's graph. Upstream's tutorial graph uses expression
+  kNN networks (``scnets``) within each dataset and no spatial graph.
+* Features are per-gene z-scores within each block (the driver's
+  ``(x - mean) / std``), matching upstream's ``scale_within``/``unit_var``
+  intent but not its exact scaler.
+* The **reference path** does not slice the loss to reference rows, because the
+  head's loss has no row mask: section rows are assigned a sentinel class whose
+  class weight is 0, so their NLL term is exactly zero, but the label-smoothing
+  term still touches every row and the sentinel consumes one output column,
+  which is dropped before the argmax. Predictions are over the reference's
+  real classes only.
+* ``n_genes=None`` keeps every shared gene (the driver keeps all 161). Setting
+  it selects by ``seurat`` variance on the concatenated matrix; upstream's
+  ``preprocess_aligned`` instead unions per-dataset DEG/HVG lists, which this is
+  not.
+"""
+from __future__ import annotations
+
+import inspect
+import time
+from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, version
+from typing import Annotated, Any
+
+import numpy as np
+
+from statools import _graph
+from statools import _runrecord as _record
+from statools import prep as _prep
+from statools._registry import tool
+from statools._schema import Param
+from statools.errors import ToolError
+
+# The vendored source the modules reproduce (upstream/MANIFEST.json). ``CGCNet``
+# is ``CGGCNet`` with the aligned graph's relation set; the layers this port runs
+# are cggc.py/base_layers.py/hidden.py, and utils/train.py is the optimiser.
+UPSTREAM_COMMIT = "28e06050e18340235dbd46929f8155411c2982a6"
+
+# The L2 driver's constants (tools/run_l2_stamapper.py). The model width is the
+# driver's 256, not PARAMETERS.py's 512; the tutorial's configuration is named
+# in the deviations above. The attention head count, the smoothing and the
+# optimiser are PARAMETERS.py / utils/train.py's own values, unchanged by the
+# driver.
+HIDDEN = 256
+HEADS = 12
+LABEL_SMOOTHING = 0.1          # PARAMETERS.py _params_lossfunc smooth_eps
+SLOPE = 0.05                   # PARAMETERS.py negative_slope
+LR = 3e-4                      # utils/train.py:312
+WEIGHT_DECAY = 1e-2            # utils/train.py:313
+PER_CELL = 20                  # the driver's expressed genes kept per cell
+TARGET_SUM = 1e4
+MIN_SHARED_GENES = 100         # the product card's precondition
+
+# Labels the upstream loader treats as missing rather than as a class.
+_BLANK_LABELS = ("", "nan", "NaN", "None", "none", "NA", "N/A")
+
+
+@dataclass
+class StamapperResult:
+    """What the array form returns: the section's spots, classified.
+
+    ``predicted`` is one class name per section spot, ``classes`` is the
+    vocabulary (the reference's label column, or the section's own labels when
+    no reference was given), and ``probabilities`` is ``(n_spots, n_classes)``
+    from the classifier's softmax. The reference's own cells are not returned:
+    they are training evidence, not the answer.
+    """
+
+    predicted: np.ndarray
+    classes: np.ndarray
+    probabilities: np.ndarray
+    summary: dict
+    provenance: dict
+
+
+def _package_version() -> str:
+    try:
+        return version("statools")
+    except PackageNotFoundError:  # a checkout that was never installed
+        return "0+unknown"
+
+
+def _rule(name, value) -> str:
+    """Whether ``value`` is the signature's default, carried through unchanged."""
+    dflt = inspect.signature(stamapper).parameters[name].default
+    return "tool default (unchanged)" if value == dflt else "caller"
+
+
+def _params_record(spatial_key, reference_key, labels_key, n_genes, radius_used,
+                   p50, per_cell, n_epochs, first_loss, last_loss, hidden,
+                   max_reference, seed, n_reference, n_target, selected, classes,
+                   express_edges, spatial_edges, classes_rule) -> dict:
+    """The params half of the record: every value next to its rule and evidence.
+
+    A default that is the L2 driver's protocol says so; the evidence is this
+    run's measurement (the graph's edge counts, the selected gene count, the
+    reference's cell count), never the acceptance row's number.
+    """
+    radius = (_record.param(int(radius_used), "caller") if p50 is None else
+              _record.param(int(radius_used), "2 x median NN spacing",
+                            {"nn_p50": round(float(p50), 6)}))
+    return {
+        "spatial_key": _record.param(spatial_key,
+                                     _rule("spatial_key", spatial_key)),
+        "reference_key": _record.param(reference_key,
+                                       _rule("reference_key", reference_key)),
+        "labels_key": _record.param(labels_key,
+                                    _rule("labels_key", labels_key)),
+        "n_genes": _record.param(
+            None if n_genes is None else int(n_genes),
+            ("the L2 driver keeps every gene (tools/run_l2_stamapper.py)"
+             if n_genes is None else _rule("n_genes", n_genes)),
+            {"selected": int(selected)}),
+        "radius": radius,
+        "per_cell": _record.param(
+            int(per_cell),
+            ("the L2 driver's 20 expressed genes per cell "
+             "(tools/run_l2_stamapper.py)"
+             if per_cell == inspect.signature(stamapper)
+             .parameters["per_cell"].default else "caller"),
+            {"express_edges": int(express_edges)}),
+        "n_epochs": _record.param(
+            int(n_epochs),
+            ("the L2 driver's 100 whole-graph steps "
+             "(tools/run_l2_stamapper.py)"
+             if n_epochs == inspect.signature(stamapper)
+             .parameters["n_epochs"].default else "caller"),
+            {"first_loss": first_loss, "last_loss": last_loss}),
+        "hidden": _record.param(
+            int(hidden),
+            ("the L2 driver's width; PARAMETERS.py sets h_dim=512"
+             if hidden == HIDDEN else _rule("hidden", hidden))),
+        "max_reference": _record.param(
+            None if max_reference is None else int(max_reference),
+            ("all reference cells (the tutorial's reference)"
+             if max_reference is None else _rule("max_reference",
+                                                 max_reference)),
+            {"reference_cells": int(n_reference)}),
+        "seed": _record.param(
+            int(seed),
+            ("the L2 driver's seed (tools/run_l2_stamapper.py); the product "
+             "card and the tutorial use 42"
+             if seed == inspect.signature(stamapper).parameters["seed"].default
+             else "caller")),
+        "n_reference": _record.param(int(n_reference), "measured on this call"),
+        "n_target": _record.param(int(n_target), "measured on this call"),
+        "classes": _record.param([str(c) for c in classes], classes_rule),
+        "graph": _record.param(
+            {"express_edges": int(express_edges),
+             "similar_to_edges": int(spatial_edges)},
+            "measured on this call, from the graph that trained"),
+        "model": _record.param(
+            {"hidden": int(hidden), "heads": HEADS,
+             "label_smoothing": LABEL_SMOOTHING, "negative_slope": SLOPE,
+             "lr": LR, "weight_decay": WEIGHT_DECAY,
+             "relations": ["express", "expressed_by", "similar_to",
+                           "self_loop_cell", "self_loop_gene"]},
+            "the L2 driver's CGGC (tools/run_l2_stamapper.py) over the "
+            "aligned graph's five relations"),
+    }
+
+
+@tool
+def stamapper(
+    data: Annotated[Any, Param(
+        description="The spatial section: an AnnData-like object with "
+                    "obs/obsm/layers, or a dict with 'x' (n x G counts), "
+                    "'coords' (n x 2), and optionally 'genes' and 'labels'.")],
+    *,
+    spatial_key: Annotated[str, Param(
+        description="obsm key holding the section's coordinates, in the "
+                    "section's own coordinate units.")] = "spatial",
+    reference: Annotated[Any, Param(
+        description="Optional labelled scRNA reference: an AnnData-like object "
+                    "with counts in X and a label column, or a dict with 'x', "
+                    "'labels' and optionally 'genes'. When given, the model "
+                    "trains on the reference's cells and the section's spots "
+                    "are predicted; when absent, the section's own label "
+                    "column is the training signal (the L2 driver's "
+                    "transductive fit).")] = None,
+    reference_key: Annotated[str, Param(
+        description="reference.obs column (or dict key 'labels') with one "
+                    "cell-type label per reference cell. These are the only "
+                    "classes the tool can predict.")] = "celltype",
+    labels_key: Annotated[str | None, Param(
+        description="obs column (or dict key) with one label per section spot. "
+                    "Required when there is no reference (the fit trains on "
+                    "it); with a reference it is used only to score the "
+                    "transfer. None reads 'celltype' when present, else "
+                    "'labels'/'truth' in the dict form.")] = None,
+    n_genes: Annotated[int | None, Param(
+        description="Gene panel size. None keeps every gene shared by the "
+                    "reference and the section (the L2 driver keeps all 161); "
+                    "a value selects that many by seurat variance on the "
+                    "concatenated matrix. Clamped to the shared panel.",
+        ge=2, le=20000,
+        basis={"kind": "claim", "evidence": [
+            ("tools/run_l2_stamapper.py prepares the section with x.shape[1] "
+             "genes, i.e. all 161"),
+            ("the tutorial's preprocess_aligned selects a DEG/HVG panel "
+             "instead, which this entry does not reproduce")]})] = None,
+    radius: Annotated[int | None, Param(
+        description="Radius-graph cutoff for the section's spatial "
+                    "'similar_to' edges, in coordinate units. None derives it "
+                    "from the measured nearest-neighbour spacing (~2x "
+                    "nn_p50); the L2 driver's section derives 28. A radius "
+                    "leaving the graph's median degree outside [2, 30] is "
+                    "refused with the radius to retry.",
+        ge=1, le=1000, unit="coordinate units",
+        basis={"kind": "scale", "from": "nn_p50", "factor": [1.1, 3],
+               "aim": [1.5, 2.5]})] = None,
+    per_cell: Annotated[int, Param(
+        description="Expressed genes kept as 'express' edges per cell, "
+                    "sampled without replacement from that cell's positive "
+                    "entries. The L2 driver's 20; it bounds the graph's size, "
+                    "not which genes the model can see.",
+        ge=1, le=1000,
+        basis={"kind": "claim", "evidence": [
+            ("tools/run_l2_stamapper.py builds the express relation at "
+             "PER_CELL=20; the measured 367,312 edges are that graph")]})] = PER_CELL,
+    n_epochs: Annotated[int, Param(
+        description="Whole-graph training steps. This is the model's whole "
+                    "budget. The L2 driver measured 100; the tutorial's "
+                    "pipeline.training defaults to 1000, and the measured "
+                    "0.7277 belongs to 100.",
+        ge=10, le=5000,
+        basis={"kind": "claim", "evidence": [
+            ("tools/run_l2_stamapper.py: 100 steps, 3.5 s, accuracy 0.7277 / "
+             "macro F1 0.6056 on 18,586 spots x 161 genes"),
+            ("pipeline.training(n_epochs=1000) in the authors' tutorial")]})] = 100,
+    hidden: Annotated[int, Param(
+        description="Cell/gene hidden width. The L2 driver's 256; "
+                    "PARAMETERS.py's h_dim is 512, so a caller reproducing the "
+                    "authors' configuration passes 512.",
+        ge=16, le=2048,
+        basis={"kind": "claim", "evidence": [
+            ("tools/run_l2_stamapper.py: CGGC(..., 256, 12, ...)"),
+            "upstream PARAMETERS.py _params_model: h_dim=512"]})] = HIDDEN,
+    max_reference: Annotated[int | None, Param(
+        description="Cap on reference cells, sampled stratified by class so "
+                    "every class survives. None keeps the whole reference (the "
+                    "tutorial's protocol); the product card subsamples to 1000 "
+                    "for runtime.",
+        ge=2, le=100000)] = None,
+    seed: Annotated[int, Param(
+        description="Seeds the graph's edge sampling and the model's weight "
+                    "draw (module weights at seed, seed+1, seed+2). The L2 "
+                    "driver's 1234; the product card and the tutorial use 42.",
+        basis={"kind": "claim", "evidence": [
+            "tools/run_l2_stamapper.py seeds its RNG and CGGC with 1234",
+            "the authors' tutorial uses 42"]})] = 1234,
+) -> Any:
+    """Transfer a reference's cell-type labels onto a section's spots with a heterogeneous cell-gene graph.
+
+    Use when
+        - The user has a labelled scRNA-seq reference and a spatial section
+          from the same tissue, and asks what cell type each spot is.
+        - The user wants a class vocabulary that comes only from the reference,
+          so a type absent from the reference cannot be invented.
+        - The user has no reference but a section that already carries labels,
+          and wants the port's graph and classifier run on it: that is a
+          transductive fit on the labels it trains on, not a held-out score.
+    Not for
+        - A de novo partition with no reference and no labels: use stagate or
+          stacame; this tool needs one of the two label sources.
+        - Where each reference cell physically sits: use stalocator, which
+          moves cells; this labels spots.
+        - Cross-species gene spaces without a 1:1 symbol map: the join is on
+          shared names, so unmatched biology is dropped.
+        - A section with fewer than 100 spots: the graph's precondition and
+          the refusal's floor.
+    Writes
+        - ``data.obs['celltype_pred']``: the argmax class name per spot.
+        - ``data.obsm['STAMAPPER']``: ``(n_spots, n_classes)`` float32 class
+          probabilities from the classifier's softmax.
+        - ``data.uns['STAMAPPER_classes']``: the class vocabulary the columns
+          of ``STAMAPPER`` and the strings in ``celltype_pred`` name.
+        - ``data.uns['STAMAPPER_summary']``: the array form's summary.
+        The array form returns the same arrays in a :class:`StamapperResult`.
+
+    The measured number is a fit on labels the model saw, not a held-out
+    estimate. On tutorial T1's section (18,586 spots x 161 genes, 100
+    whole-graph steps, seed 1234) the driver reports **accuracy 0.7277 /
+    macro F1 0.6056** against the section's own ``celltype`` column -- the
+    labels the model was trained on. The
+    tutorial's 0.869 / 0.596 transfers a 30,370-cell scRNA reference and is not
+    reproduced here: it is a different pipeline (CGCNet, expression-space
+    networks, 1000 epochs, dropout, h_dim=512), and the reference path this
+    entry accepts is the port's graph extended to reference cells, not that
+    pipeline.
+
+    The label vocabulary is the reference's (or, with no reference, the
+    section's own labels). With a reference the section rows carry a sentinel
+    class of weight 0 in the loss, because the head has no row mask; the
+    sentinel is dropped before the argmax, so it can never be predicted.
+
+    >>> import numpy as np
+    >>> rng = np.random.RandomState(0)
+    >>> coords = np.array([[i, j] for i in range(10) for j in range(12)],
+    ...                   float) * 20.0
+    >>> labels = np.array(["A", "B"] * 60)
+    >>> x = rng.poisson(2.0, size=(120, 300)).astype(np.float32)
+    >>> x[:, :60] += (labels == "A")[:, None] * 3.0
+    >>> res = stamapper({"x": x, "coords": coords, "labels": labels},
+    ...                 n_epochs=10, per_cell=10)
+    >>> res.predicted.shape, res.probabilities.shape, res.classes.tolist()
+    ((120,), (120, 2), ['A', 'B'])
+    >>> res.provenance["tool"], res.provenance["seed"]
+    ('stamapper', 1234)
+    """
+    t0 = time.perf_counter()
+
+    _validate_scalars(per_cell, n_epochs, hidden, max_reference)
+
+    x_t, coords, target, _n_vars, names_t, y_t = _read_input(
+        data, spatial_key, labels_key)
+    x_r, y_r, names_r = _read_reference(reference, reference_key)
+    x_t_al, x_r_al = _align_genes(x_t, names_t, x_r, names_r)
+
+    rng = np.random.RandomState(int(seed))
+    subsampled = False
+    if x_r_al is not None and max_reference is not None \
+            and x_r_al.shape[0] > int(max_reference):
+        x_r_al, y_r = _subsample_reference(x_r_al, y_r, int(max_reference), rng)
+        subsampled = True
+
+    feat, x_t_sel, x_r_sel, gene_idx = _feature_matrix(
+        x_t_al, x_r_al, n_genes)
+    k = int(gene_idx.size)
+    n_ref = 0 if x_r_sel is None else int(x_r_sel.shape[0])
+    n_target = int(x_t_sel.shape[0])
+
+    y_all, weights, classes, sentinel, score_mask = _label_setup(
+        y_t, y_r, reference is not None, n_target)
+    n_class = len(classes) + (0 if sentinel is None else 1)
+
+    radius_used, p50 = _resolve_radius(coords, radius)
+    src, dst, degree, median_degree = _build_graph(coords, radius_used)
+    edges, n_express, n_spatial = _assemble_edges(
+        x_t_sel, x_r_sel, src, dst, int(per_cell), n_ref, k, rng)
+
+    logits, first_loss, last_loss, device = _train(
+        feat, edges, y_all, weights, n_class, int(hidden), int(n_epochs),
+        int(seed))
+
+    _target_logits, probabilities, predicted_idx = _predict(
+        logits, n_ref, len(classes), sentinel)
+    predicted = _predict_names(predicted_idx, classes)
+    score = _score(y_t, predicted_idx, classes, score_mask,
+                   reference is not None)
+
+    graph_stats = {
+        "radius": int(radius_used),
+        "express_edges": int(n_express),
+        "similar_to_edges": int(n_spatial),
+        "median_degree": float(median_degree),
+        "isolated_spots": int((degree == 0).sum()),
+        "nn_p50": None if p50 is None else round(float(p50), 6),
+    }
+    max_prob = probabilities.max(axis=1)
+    summary = {
+        "classes": [str(c) for c in classes],
+        "reference": {
+            "present": reference is not None,
+            "cells": int(n_ref),
+            "labels_key": reference_key if reference is not None else None,
+            "subsampled": bool(subsampled),
+        },
+        "target": {"spots": n_target, "labels_key": labels_key},
+        "genes": {"selected": k, "input_named": names_t is not None},
+        "graph": graph_stats,
+        "training": {
+            "epochs": int(n_epochs),
+            "hidden": int(hidden),
+            "heads": HEADS,
+            "first_loss": first_loss,
+            "last_loss": last_loss,
+            "sentinel_class": sentinel,
+            "device": device,
+        },
+        "prediction": {
+            "counts": {str(c): int((predicted == c).sum()) for c in classes},
+            "mean_max_prob": float(max_prob.mean()),
+            "min_max_prob": float(max_prob.min()),
+        },
+        "score": score,
+        "evidence": {
+            "predicted": "model-inferred (the classifier's argmax per spot)",
+            "probabilities": "model-inferred (softmax over the classifier's "
+                             "logits; the sentinel column is dropped)",
+            "score": ("model-inferred (computed from the model's predictions; "
+                      "a fit on labels the model saw, not a held-out estimate)"
+                      if score is not None else
+                      "model-inferred (no section labels supplied, so no score)"),
+            "prediction_counts": "model-inferred (counts of the predicted "
+                                 "argmax per class)",
+            "training_loss": "model-inferred (the label-smoothed "
+                             "class-weighted cross-entropy)",
+        },
+        "l2": {
+            "measured": {"accuracy": 0.7277, "macro_f1": 0.6056,
+                         "driver": "tools/run_l2_stamapper.py",
+                         "protocol": "18,586 spots x 161 genes, 100 "
+                                     "whole-graph steps, seed 1234"},
+            "tutorial": {"accuracy": 0.869, "macro_f1": 0.596,
+                         "needs": "a 30,370-cell scRNA reference; the "
+                                  "tutorial's CGCNet pipeline"},
+            "caveat": "the measured number is a fit on labels the model saw, "
+                      "not a held-out estimate, and is not the tutorial's "
+                      "0.869",
+        },
+        "not_claimed": [
+            "cross-platform transfer at the tutorial's 0.869 / 0.596",
+            ("a held-out estimate, an embedding, unknown detection or gene "
+             "modules"),
+            "upstream's expression-space scnets, dropout or minibatch sampler",
+        ],
+    }
+    provenance = {
+        "tool": "stamapper",
+        "version": _package_version(),
+        "seed": int(seed),
+        "params": {
+            "spatial_key": spatial_key,
+            "reference": reference is not None,
+            "reference_key": reference_key,
+            "labels_key": labels_key,
+            "n_genes": None if n_genes is None else int(n_genes),
+            "selected_genes": k,
+            "radius": int(radius_used),
+            "per_cell": int(per_cell),
+            "n_epochs": int(n_epochs),
+            "hidden": int(hidden),
+            "max_reference": None if max_reference is None else int(max_reference),
+            "seed": int(seed),
+            "n_reference": int(n_ref),
+            "n_target": int(n_target),
+            "classes": [str(c) for c in classes],
+        },
+        "model": {"graph": "heterogeneous cell-gene, five relations",
+                  "hidden": int(hidden), "heads": HEADS,
+                  "label_smoothing": LABEL_SMOOTHING,
+                  "negative_slope": SLOPE, "lr": LR,
+                  "weight_decay": WEIGHT_DECAY,
+                  "dropout": "none (upstream 0.2 hidden / 0.6 attention)"},
+        "device": device,
+        "upstream_commit": UPSTREAM_COMMIT,
+        "graph": graph_stats,
+        "runtime_s": round(time.perf_counter() - t0, 3),
+    }
+    classes_rule = ("read from the reference's labels" if reference is not None
+                    else "read from the section's own labels")
+    inferred = ("logits", "probabilities", "predicted")
+    if score is not None:
+        inferred += ("score",)
+    record_params = _params_record(
+        spatial_key, reference_key, labels_key, n_genes, radius_used, p50,
+        per_cell, n_epochs, first_loss, last_loss, hidden, max_reference, seed,
+        n_ref, n_target, k, classes, n_express, n_spatial, classes_rule)
+    provenance["record"] = _record.build(
+        tool="stamapper",
+        params=record_params,
+        inputs={
+            "x": _record.digest(x_t),
+            "coords": _record.digest(coords),
+            "reference_x": (None if x_r_al is None
+                            else _record.digest(x_r_al)),
+            "reference_labels": (None if y_r is None
+                                 else _record.digest(np.asarray(y_r))),
+            "section_labels": (None if y_t is None
+                               else _record.digest(np.asarray(y_t))),
+        },
+        outputs={"probabilities": _record.digest(probabilities),
+                 "predicted": _record.digest(np.asarray(predicted))},
+        device=device,
+        model_inferred=inferred,
+        determinism={
+            "class": "seed_sensitive",
+            "note": "edge sampling and the module weights both come from the "
+                    "seed; the L2 driver measured 0.7277 accuracy / 0.6056 "
+                    "macro F1 at seed 1234 on 18,586 spots x 161 genes, and no "
+                    "run-to-run envelope beyond that has been measured",
+        },
+        upstream_commit=UPSTREAM_COMMIT,
+    )
+
+    if target is None:  # the array form
+        return StamapperResult(
+            predicted=predicted, classes=np.asarray(classes, str),
+            probabilities=probabilities, summary=summary,
+            provenance=provenance)
+    _write(target, predicted, classes, probabilities, summary, provenance)
+    return target
+
+
+# ---------------------------------------------------------------- scalars
+def _validate_scalars(per_cell, n_epochs, hidden, max_reference):
+    """Refuse a setting no device work can rescue, before building one.
+
+    The signature's ranges catch a normal call; this catches a direct one and
+    names the value. ``invalid_experiment`` is the closest existing code: the
+    configuration cannot run, and the retry is the tool's default.
+    """
+    checks = (
+        ("per_cell", per_cell, 1, PER_CELL),
+        ("n_epochs", n_epochs, 1, 100),
+        ("hidden", hidden, 2, HIDDEN),
+    )
+    for name, value, floor, retry in checks:
+        if int(value) < floor:
+            raise ToolError(
+                "invalid_experiment",
+                f"{name}={value!r}; the floor is {floor}",
+                fix=f"pass {name}={retry}, the L2 driver's value",
+                retry_with={name: retry},
+            )
+    if max_reference is not None and int(max_reference) < 2:
+        raise ToolError(
+            "invalid_experiment",
+            f"max_reference={max_reference!r}; a reference needs at least two "
+            "cells",
+            fix="leave max_reference=None to keep every reference cell",
+            retry_with={"max_reference": None},
+        )
+
+
+# ---------------------------------------------------------------- input
+def _read_input(data, spatial_key, labels_key):
+    """``(x, coords, object_or_None, n_vars, gene_names, labels)``.
+
+    Duck typing rather than an anndata import, as in stagate. The section's
+    labels are optional: without a reference they are the training signal, and
+    with one they only score the transfer.
+    """
+    if all(hasattr(data, a) for a in ("obs", "obsm", "layers")):
+        if spatial_key not in data.obsm:
+            available = sorted(k for k in data.obsm
+                               if np.asarray(data.obsm[k]).ndim == 2)
+            raise ToolError(
+                "missing_spatial",
+                f"obsm has no {spatial_key!r} entry; found {available or 'none'}",
+                fix="store the spot coordinates in obsm['spatial'], or pass "
+                    "spatial_key with the key that holds them",
+                retry_with={"spatial_key": available[0]} if available else None,
+            )
+        coords = np.asarray(data.obsm[spatial_key])
+        x = _prep.dense(data.X)
+        n_vars = int(getattr(data, "n_vars", 0))  # 0: take the matrix's width
+        var_names = getattr(data, "var_names", None)
+        gene_names = None if var_names is None else np.asarray(var_names, str)
+        labels = _target_labels_object(data, labels_key)
+        target = data
+    else:
+        if not isinstance(data, dict):
+            raise ToolError(
+                "invalid_data_type",
+                f"expected an AnnData-like object or a dict, got "
+                f"{type(data).__name__}",
+                fix="pass {'x': counts, 'coords': coordinates}, or an object "
+                    "with obs/obsm/layers",
+            )
+        x = data.get("x")
+        coords = data.get("coords", data.get(spatial_key))
+        if x is None:
+            raise ToolError(
+                "invalid_data_type",
+                "the array form needs data['x'] (n x G counts)",
+                fix="pass the expression matrix under 'x'",
+            )
+        if coords is None:
+            raise ToolError(
+                "missing_spatial",
+                "the array form needs data['coords'] (n x 2 coordinates)",
+                fix="pass the spot coordinates under 'coords'",
+            )
+        x = _prep.dense(x)
+        coords = np.asarray(coords)
+        n_vars = 0
+        names = data.get("genes")
+        gene_names = None if names is None else np.asarray(names, str)
+        labels = _target_labels_dict(data, labels_key)
+        target = None
+
+    x = np.asarray(x, np.float32)
+    coords = np.asarray(coords, np.float64)
+    if x.ndim != 2 or x.shape[0] < 2:
+        raise ToolError(
+            "too_few_spots", f"expression matrix has shape {x.shape}",
+            fix="pass an (n_spots, n_genes) matrix with at least 100 spots",
+        )
+    if coords.ndim != 2 or coords.shape[0] != x.shape[0] or coords.shape[1] < 2:
+        raise ToolError(
+            "missing_spatial",
+            f"coordinates have shape {coords.shape} for {x.shape[0]} spots; "
+            "expected (n_spots, 2)",
+            fix="pass one x/y row per spot",
+        )
+    if coords.shape[1] > 2:
+        raise ToolError(
+            "invalid_data_type",
+            f"the coordinates are {coords.shape[1]}-D; this graph is 2-D only",
+            fix="pass the two axes obsm['spatial'][:, :2]; a stacked-section "
+                "id or a depth is not a graph coordinate here",
+        )
+    if not np.isfinite(coords).all():
+        raise ToolError(
+            "missing_spatial", "coordinates contain NaN or inf",
+            fix="drop or impute the missing coordinates before calling",
+        )
+    if x.shape[0] < 100:
+        raise ToolError(
+            "too_few_spots",
+            f"{x.shape[0]} spots; the tool's precondition is 100",
+            fix="pass a section with at least 100 spots (a pilot budget is "
+                "n_epochs=10, not fewer spots)",
+        )
+    if x.shape[1] < 2:
+        raise ToolError(
+            "too_few_hvgs",
+            f"the expression matrix has {x.shape[1]} gene(s); the graph "
+            "needs at least two",
+            fix="pass a matrix with at least two genes",
+        )
+    if not np.isfinite(x).all():
+        raise ToolError(
+            "invalid_data_type", "the expression matrix contains NaN or inf",
+            fix="drop or impute non-finite counts before calling",
+        )
+    if x.min() < 0:
+        raise ToolError(
+            "invalid_data_type", "the expression matrix has negative values",
+            fix="pass raw or log-normalised non-negative values",
+        )
+    if float(x.max()) <= 0:
+        raise ToolError(
+            "invalid_data_type",
+            "the expression matrix has no positive entry; every spot would "
+            "have no 'express' edge",
+            fix="pass raw counts, not an empty or all-zero matrix",
+        )
+    if gene_names is not None and gene_names.size != x.shape[1]:
+        raise ToolError(
+            "invalid_data_type",
+            f"gene names has {gene_names.size} entries for {x.shape[1]} columns",
+            fix="pass one gene name per column, or leave the names out",
+        )
+    if labels is not None:
+        labels = np.asarray(getattr(labels, "values", labels)).astype(str)
+        if labels.ndim != 1 or labels.shape[0] != x.shape[0]:
+            raise ToolError(
+                "invalid_data_type",
+                f"labels have shape {labels.shape} for {x.shape[0]} spots; "
+                "expected (n_spots,)",
+                fix="pass one label per spot, or leave labels_key out",
+            )
+    return x, coords, target, n_vars or int(x.shape[1]), gene_names, labels
+
+
+def _target_labels_object(obj, labels_key):
+    """The section's label column, named explicitly or found by convention."""
+    key = labels_key
+    if key is None and "celltype" in obj.obs:
+        key = "celltype"  # the L2 driver's column
+    if key is None:
+        return None
+    if key not in obj.obs:
+        raise ToolError(
+            "missing_labels_key",
+            f"obs has no {key!r}; it has {sorted(obj.obs)}",
+            fix="pass labels_key= with the column holding the labels, or leave "
+                "it out when a reference supplies the labels",
+        )
+    return _as_labels(obj.obs[key])
+
+
+def _target_labels_dict(data, labels_key):
+    """The section's labels from a dict: the named key, else labels/truth."""
+    if labels_key is not None and labels_key in data:
+        return data[labels_key]
+    if labels_key is not None:
+        raise ToolError(
+            "missing_labels_key",
+            f"the dict has no {labels_key!r}; it has {sorted(data)}",
+            fix="pass labels_key= with the key holding the labels, or leave it "
+                "out when a reference supplies the labels",
+        )
+    for key in ("labels", "truth"):
+        if key in data:
+            return data[key]
+    return None
+
+
+def _read_reference(reference, reference_key):
+    """``(x, labels, gene_names)`` for an optional reference, or three Nones.
+
+    Rows whose label is a blank sentinel (``''``, ``'nan'``, ...) are dropped
+    before training, as the product card says; a reference left with fewer than
+    two labelled cells is refused.
+    """
+    if reference is None:
+        return None, None, None
+    if all(hasattr(reference, a) for a in ("obs", "obsm", "layers")):
+        x = _prep.dense(reference.X)
+        var_names = getattr(reference, "var_names", None)
+        names = None if var_names is None else np.asarray(var_names, str)
+        if reference_key not in reference.obs:
+            raise ToolError(
+                "missing_labels_key",
+                f"the reference has no obs[{reference_key!r}]; it has "
+                f"{sorted(reference.obs)}",
+                fix="pass reference_key= with the cell-type column",
+            )
+        labels = _as_labels(reference.obs[reference_key])
+    elif isinstance(reference, dict):
+        x = reference.get("x")
+        if x is None:
+            raise ToolError(
+                "invalid_data_type",
+                "the reference dict needs 'x' (n_cells x G counts)",
+                fix="pass the reference matrix under 'x'",
+            )
+        x = _prep.dense(x)
+        names = reference.get("genes")
+        names = None if names is None else np.asarray(names, str)
+        labels = reference.get(reference_key,
+                               reference.get("labels",
+                                             reference.get("truth")))
+        if labels is None:
+            raise ToolError(
+                "missing_labels_key",
+                "the reference dict has no label array",
+                fix="pass 'labels' (or the key named by reference_key)",
+            )
+        labels = _as_labels(labels)
+    else:
+        raise ToolError(
+            "invalid_data_type",
+            f"reference must be an AnnData-like object or a dict, got "
+            f"{type(reference).__name__}",
+            fix="pass the reference object, or {'x': counts, 'labels': ...}",
+        )
+    x = np.asarray(x, np.float32)
+    if x.ndim != 2 or x.shape[0] < 2:
+        raise ToolError(
+            "too_few_spots",
+            f"the reference matrix has shape {x.shape}; at least two cells "
+            "are needed",
+            fix="pass an (n_cells, n_genes) counts matrix",
+        )
+    if x.shape[1] < 2:
+        raise ToolError(
+            "too_few_hvgs",
+            f"the reference has {x.shape[1]} gene(s); the graph needs two",
+            fix="pass a reference matrix with at least two genes",
+        )
+    if not np.isfinite(x).all():
+        raise ToolError(
+            "invalid_data_type", "the reference matrix contains NaN or inf",
+            fix="drop or impute non-finite counts before calling",
+        )
+    if x.min() < 0:
+        raise ToolError(
+            "invalid_data_type", "the reference matrix has negative values",
+            fix="pass raw or log-normalised non-negative values",
+        )
+    if names is not None and names.size != x.shape[1]:
+        raise ToolError(
+            "invalid_data_type",
+            f"reference gene names has {names.size} entries for "
+            f"{x.shape[1]} columns",
+            fix="pass one gene name per column, or leave the names out",
+        )
+    if labels.shape[0] != x.shape[0]:
+        raise ToolError(
+            "invalid_data_type",
+            f"the reference has {labels.shape[0]} labels for {x.shape[0]} "
+            "cells",
+            fix="pass one label per reference cell",
+        )
+    keep = _valid_label_mask(labels)
+    if int(keep.sum()) < 2:
+        raise ToolError(
+            "too_few_spots",
+            f"the reference has {int(keep.sum())} labelled cell(s); the floor "
+            "is 2",
+            fix="pass a reference whose label column names its cell types",
+        )
+    return x[keep], labels[keep], names
+
+
+def _as_labels(column):
+    """One string per row, from a pandas Series or a plain array."""
+    return np.asarray(getattr(column, "values", column)).astype(str)
+
+
+def _valid_label_mask(labels):
+    """Rows whose label is a class, not a blank/NA sentinel."""
+    return ~np.isin(np.asarray(labels).astype(str), _BLANK_LABELS)
+
+
+# ---------------------------------------------------------------- genes
+def _align_genes(x_t, names_t, x_r, names_r):
+    """``(x_t, x_r_or_None)`` on a shared, sorted gene panel.
+
+    With names on both sides the join is by name (upstream's
+    ``align_adata_vars``); without names on either side the columns are taken
+    as already aligned and the widths must agree. One side with names and the
+    other without is refused: there is nothing to join on, and taking positions
+    would silently pair different genes.
+    """
+    if x_r is None:
+        return x_t, None
+    if names_t is not None and names_r is not None:
+        shared = np.intersect1d(names_t, names_r)   # sorted
+        if shared.size < MIN_SHARED_GENES:
+            raise ToolError(
+                "too_few_shared_genes",
+                f"the reference and the section share {shared.size} gene "
+                f"name(s); the floor is {MIN_SHARED_GENES}",
+                fix="check that both inputs use the same gene symbols; a "
+                    "cross-species pair needs an ortholog table and a "
+                    "different tool",
+            )
+        it = _positions(names_t, shared)
+        ir = _positions(names_r, shared)
+        return (np.ascontiguousarray(x_t[:, it]),
+                np.ascontiguousarray(x_r[:, ir]))
+    if names_t is None and names_r is None:
+        if x_t.shape[1] != x_r.shape[1]:
+            raise ToolError(
+                "incompatible_experiment",
+                f"the section has {x_t.shape[1]} genes and the reference "
+                f"{x_r.shape[1]}, and neither carries gene names to join on",
+                fix="pass 'genes' (or var_names) on both sides, or align the "
+                    "matrices to a shared gene list first",
+            )
+        return x_t, x_r
+    raise ToolError(
+        "incompatible_experiment",
+        "one side carries gene names and the other does not; there is no "
+        "column correspondence to trust",
+        fix="pass gene names on both sides, or on neither if the columns are "
+            "already aligned",
+    )
+
+
+def _positions(names, wanted):
+    """Column index of each name in ``wanted``, in ``wanted``'s order."""
+    where = {n: i for i, n in enumerate(names)}
+    missing = [n for n in wanted if n not in where]
+    if missing:
+        raise ToolError(
+            "incompatible_experiment",
+            f"{len(missing)} shared gene name(s) are not in the panel, e.g. "
+            f"{missing[:3]}",
+            fix="pass an object whose var_names match its X columns",
+        )
+    return np.array([where[n] for n in wanted], np.int64)
+
+
+def _subsample_reference(x, labels, cap, rng):
+    """A stratified reference subsample that keeps every class represented.
+
+    ``cap`` below the class count cannot keep one cell per class; that is
+    refused rather than silently dropping a class the caller may be asking
+    about.
+    """
+    classes, counts = np.unique(labels, return_counts=True)
+    if classes.size > cap:
+        raise ToolError(
+            "invalid_experiment",
+            f"max_reference={cap} is smaller than the {classes.size} "
+            "reference classes",
+            fix="raise max_reference to at least the class count, or leave it "
+                "None",
+            retry_with={"max_reference": classes.size},
+        )
+    quota = {c: max(1, round(cap * n / labels.size))
+             for c, n in zip(classes, counts)}
+    while sum(quota.values()) > cap:
+        big = max((c for c in quota if quota[c] > 1), key=lambda c: quota[c])
+        quota[big] -= 1
+    picked = []
+    for c in classes:
+        pool = np.flatnonzero(labels == c)
+        picked.append(rng.choice(pool, size=min(quota[c], pool.size),
+                                 replace=False))
+    idx = np.sort(np.concatenate(picked))
+    return np.ascontiguousarray(x[idx]), labels[idx]
+
+
+def _feature_matrix(x_t, x_r, n_genes):
+    """``(features, raw_t, raw_r, gene_index)``: the model's inputs.
+
+    The order is the ``seurat`` contract ``stagate._prepare`` documents:
+    normalise the **full** panel and then slice the selected columns. Slicing
+    first divides by the subset's library total and is a different matrix.
+    Each block is then z-scored per gene, which is the driver's
+    ``(x - mean) / max(std, 1e-6)`` and upstream's per-dataset scaling; with no
+    reference there is one block, so the driver's matrix is reproduced exactly.
+    """
+    x_t = np.asarray(x_t, np.float32)
+    x_r = None if x_r is None else np.asarray(x_r, np.float32)
+    if n_genes is None:
+        idx = np.arange(x_t.shape[1], dtype=np.intp)
+    else:
+        stacked = x_t if x_r is None else np.vstack([x_t, x_r])
+        idx = _prep.select_hvg(stacked, int(n_genes), "seurat")
+    if idx.size < 2:
+        raise ToolError(
+            "too_few_hvgs", f"only {idx.size} gene(s) were selected",
+            fix="raise n_genes or pass matrices with more genes",
+        )
+    raw_t = np.ascontiguousarray(x_t[:, idx])
+    # A fancy-indexed slice is F-contiguous, and a float32 reduction over axis
+    # 0 then sums in a different order: the driver's mean/std are C-contiguous
+    # sums and reproduce only when the matrix is laid out the same way.
+    feat_t = _standardise(np.ascontiguousarray(_prep.normalise(x_t)[:, idx]))
+    if x_r is None:
+        return feat_t, raw_t, None, idx
+    raw_r = np.ascontiguousarray(x_r[:, idx])
+    feat_r = _standardise(np.ascontiguousarray(_prep.normalise(x_r)[:, idx]))
+    return (np.ascontiguousarray(np.concatenate([feat_r, feat_t], axis=0)),
+            raw_t, raw_r, idx)
+
+
+def _standardise(m):
+    """Per-gene z-score in float32, with the driver's 1e-6 floor.
+
+    The array is made C-contiguous first: the mean and std of a float32 matrix
+    depend on the reduction order, and an F-contiguous slice sums in a
+    different one.
+    """
+    m = np.ascontiguousarray(m, np.float32)
+    out = (m - m.mean(axis=0)) / np.maximum(m.std(axis=0), np.float32(1e-6))
+    return np.ascontiguousarray(out, np.float32)
+
+
+# ---------------------------------------------------------------- graph
+def _resolve_radius(coords, radius):
+    """``(radius, nn_p50_or_None)``; None derives it from the measured spacing."""
+    if radius is not None:
+        return max(1, int(radius)), None
+    p50 = _graph.nn_spacing(coords)
+    if not np.isfinite(p50) or p50 <= 0:
+        raise ToolError(
+            "implausible_radius",
+            f"nearest-neighbour spacing is {p50!r}; no radius can be derived "
+            "because the spots coincide or the coordinates are degenerate",
+            fix="supply coordinates in the slice's own unit, or pass radius "
+                "explicitly if the spots really sit on one point",
+        )
+    # ~2x the median spacing, the scale stagate and SEAREG use; on the L2
+    # driver's section this is 2 x 13.9646 -> 28, the driver's RAD.
+    return max(1, min(1000, round(2.0 * p50))), p50
+
+
+def _build_graph(coords, radius):
+    """Build and validate the spatial graph, or refuse with a measured retry.
+
+    This wrapper (radius edges -> degree window -> self loops) is the same one
+    stagate and stamarker carry; ``_graph`` has no validation entry, and this
+    copy is the one duplicated fact the three tools share. The self loops are
+    appended because the L2 driver's helper appended them (``G + I``): the
+    ``similar_to`` relation therefore carries them, and ``self_loop_cell`` is a
+    second, separate relation, exactly as the driver built the graph.
+    """
+    n = coords.shape[0]
+    src, dst, total = _graph.radius_edges(coords, radius)
+    if src is None:
+        return _refuse_graph(coords, radius, float(total) / n, True, total)
+
+    degree = np.bincount(src, minlength=n)
+    median_degree = float(np.median(degree))
+    if total == 0 or not (2 <= median_degree <= 30):
+        return _refuse_graph(coords, radius, median_degree, False, total)
+
+    loops = np.arange(n, dtype=np.uint32)
+    src = np.concatenate([src, loops])
+    dst = np.concatenate([dst, loops])
+    return src, dst, degree, median_degree
+
+
+def _refuse_graph(coords, radius, median_degree, overflow, total):
+    p50 = _graph.nn_spacing(coords)
+    if not np.isfinite(p50) or p50 <= 0:
+        raise ToolError(
+            "empty_graph",
+            f"radius {radius} gives median degree {median_degree:g} and the "
+            "spots coincide, so no radius separates them",
+            fix="check the coordinate unit; every spot sits on one point",
+        )
+    retry = _landed_radius(coords, radius, median_degree, p50)
+    detail = (f"more than {total} directed edges" if overflow
+              else f"median degree {median_degree:g}")
+    raise ToolError(
+        "empty_graph",
+        f"radius {radius} gives {detail}; the admissible window is [2, 30]",
+        fix="pass radius in retry_with: it is derived from this slice's "
+            f"measured nearest-neighbour spacing (nn_p50 {p50:.4g})",
+        retry_with={"radius": retry},
+    )
+
+
+def _landed_radius(coords, radius, median_degree, p50):
+    """A radius whose measured median degree is inside [2, 30].
+
+    Degree grows roughly with r^2, so ``r * sqrt(6 / degree)`` aims at six
+    neighbours and each following probe corrects with the degree just measured.
+    Every candidate is verified by building the graph, because a retry that
+    fails the same check is worse than no retry.
+    """
+    target, lo, hi = 6.0, 1, 1000
+    n = coords.shape[0]
+    cand = int(np.clip(round(radius * np.sqrt(target / max(median_degree, 0.25))),
+                       lo, hi))
+    measured = median_degree
+    for _ in range(4):
+        src, _, _ = _graph.radius_edges(coords, cand)
+        if src is None:  # still far too dense
+            measured = float(_graph.EDGE_LIMIT)
+            nxt = int(np.clip(round(cand * np.sqrt(target / measured)), lo, hi))
+        else:
+            measured = float(np.median(np.bincount(src, minlength=n)))
+            if 2 <= measured <= 30:
+                return cand
+            nxt = int(np.clip(round(cand * np.sqrt(target / max(measured, 0.25))),
+                              lo, hi))
+        if nxt == cand:
+            break
+        cand = nxt
+    return int(np.clip(round(2.0 * p50), lo, hi))
+
+
+def _assemble_edges(x_t, x_r, src, dst, per_cell, n_ref, n_gene, rng):
+    """``(edges, express_edges, similar_to_edges)``: the five relations.
+
+    Cell order is reference cells first, then the section's spots -- upstream's
+    ``AlignedDataPair`` layout. The spatial ``similar_to`` edges are the
+    section's own (offset by ``n_ref``); reference cells have no coordinates,
+    so they connect through ``express``/``expressed_by`` and their self loop.
+    """
+    blocks = [x_t] if x_r is None else [x_r, x_t]
+    c, g = [], []
+    offset = 0
+    for block in blocks:
+        for i in range(block.shape[0]):
+            nz = np.flatnonzero(block[i] > 0)
+            if nz.size > per_cell:
+                nz = rng.choice(nz, int(per_cell), replace=False)
+            c.append(np.full(nz.size, offset + i, np.int64))
+            g.append(nz.astype(np.int64))
+        offset += block.shape[0]
+    c = (np.concatenate(c) if c else np.zeros(0, np.int64))
+    g = (np.concatenate(g) if g else np.zeros(0, np.int64))
+    if c.size == 0:
+        raise ToolError(
+            "invalid_data_type",
+            "no cell expresses any gene; the 'express' relation would have no "
+            "edge",
+            fix="pass raw counts with positive entries",
+        )
+    n_cell = int(offset)
+    src_c = src.astype(np.int64) + int(n_ref)
+    dst_c = dst.astype(np.int64) + int(n_ref)
+    loop_c = np.arange(n_cell, dtype=np.int64)
+    loop_g = np.arange(int(n_gene), dtype=np.int64)
+    edges = {
+        "express": ("cell", "gene", c, g),
+        "self_loop_cell": ("cell", "cell", loop_c, loop_c),
+        "expressed_by": ("gene", "cell", g, c),
+        "similar_to": ("cell", "cell", src_c, dst_c),
+        "self_loop_gene": ("gene", "gene", loop_g, loop_g),
+    }
+    return edges, int(c.size), int(src_c.size)
+
+
+# ---------------------------------------------------------------- labels
+def _label_setup(y_t, y_r, has_reference, n_target):
+    """``(y_all, weights, classes, sentinel, score_mask)``.
+
+    The classes are the reference's labels when there is a reference, else the
+    section's own labelled spots (sorted, as the driver's ``np.unique``). With a
+    reference, every section row is the sentinel class in the loss, because
+    upstream computes the loss on reference rows only and this head has no row
+    mask; the sentinel's class weight is 0. Without a reference, a blank
+    section label gets the same sentinel so it cannot train or be scored.
+    ``score_mask`` marks the section rows whose label can be scored.
+    """
+    y_t = None if y_t is None else np.asarray(y_t).astype(str)
+    y_r = None if y_r is None else np.asarray(y_r).astype(str)
+    if has_reference:
+        classes = np.unique(y_r)
+        sentinel = len(classes)
+        y_ref = _encode(y_r, classes)
+        y_sec = np.full(int(n_target), sentinel, np.int64)
+        y_all = np.concatenate([y_ref, y_sec]).astype(np.uint32)
+        weights = _class_weights(y_ref, len(classes))
+        weights = np.concatenate([weights, np.zeros(1, np.float32)])
+        if y_t is None:
+            return y_all, weights, classes, sentinel, None
+        valid = _valid_label_mask(y_t) & np.isin(y_t, classes)
+        return y_all, weights, classes, sentinel, valid
+    if y_t is None:
+        raise ToolError(
+            "missing_reference",
+            "no reference was given and the section carries no labels",
+            fix="pass reference= with a labelled scRNA reference, or "
+                "labels_key= with the section's own label column",
+        )
+    valid = _valid_label_mask(y_t)
+    if int(valid.sum()) < 2:
+        raise ToolError(
+            "missing_reference",
+            f"{int(valid.sum())} labelled spot(s) and no reference; nothing "
+            "to train on",
+            fix="pass reference= with a labelled scRNA reference, or a "
+                "section whose label column names at least two spots",
+        )
+    classes = np.unique(y_t[valid])
+    encoded = _encode(y_t[valid], classes)
+    if int(valid.sum()) == y_t.size:
+        weights = _class_weights(encoded, classes.size)
+        return encoded.astype(np.uint32), weights, classes, None, valid
+    sentinel = len(classes)
+    y_all = np.full(y_t.size, sentinel, np.int64)
+    y_all[valid] = encoded
+    weights = _class_weights(encoded, classes.size)
+    weights = np.concatenate([weights, np.zeros(1, np.float32)])
+    return y_all.astype(np.uint32), weights, classes, sentinel, valid
+
+
+def _encode(labels, classes):
+    """Class indices for ``labels``, all of which must be in ``classes``."""
+    where = {c: i for i, c in enumerate(classes)}
+    return np.array([where[v] for v in labels], np.int64)
+
+
+def _class_weights(encoded, n_real):
+    """The L2 driver's ``1/sqrt(count)`` weights, normalised over real classes."""
+    counts = np.bincount(np.asarray(encoded, np.int64),
+                         minlength=int(n_real)).astype(np.float64)
+    w = 1.0 / np.sqrt(np.maximum(counts, 1.0))
+    w = (w / w.sum()).astype(np.float32)
+    return w
+
+
+# ---------------------------------------------------------------- model
+def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed):
+    """Train whole-graph and return ``(logits, first_loss, last_loss, device)``.
+
+    The kernel import is here, not at module level: importing the entry point
+    must not load wgpu (``tests/quick/test_import_invariant.py``). One
+    ``RandomState(seed)``-family seeds the modules (seed, seed+1, seed+2); the
+    graph's edge sampling used its own ``RandomState(seed)`` before this, the
+    driver's split.
+    """
+    from statools.kernels.core import Device
+    from statools.kernels.stamapper import CGGC
+
+    dev = Device()
+    n_cell = int(feat.shape[0])
+    n_gene = int(feat.shape[1])
+    model = CGGC(dev, n_cell, n_gene, n_gene, int(hidden), HEADS,
+                 int(n_class), edges, seed=int(seed), eps=LABEL_SMOOTHING,
+                 slope=SLOPE, lr=LR, wd=WEIGHT_DECAY)
+    model.set_inputs(feat, y_all, weights)
+    first = last = None
+    for epoch in range(int(n_epochs)):
+        model.run()
+        if epoch == 0 or epoch == int(n_epochs) - 1:
+            last = float(model.loss())
+            if first is None:
+                first = last
+    logits = np.asarray(model.logits(), np.float32)
+    _require_finite(logits, "logits", n_epochs)
+    if not np.isfinite(last):
+        raise ToolError(
+            "nonfinite_embedding",
+            f"the training loss is {last!r} at step {int(n_epochs)}",
+            fix="training diverged; re-run with fewer epochs",
+            retry_with={"n_epochs": max(10, int(n_epochs) // 2)},
+        )
+    return logits, first, last, _device_name(dev)
+
+
+def _require_finite(arr, what, n_epochs):
+    if not np.isfinite(np.asarray(arr)).all():
+        raise ToolError(
+            "nonfinite_embedding",
+            f"the model's {what} contains NaN or inf",
+            fix="training diverged; re-run with fewer epochs",
+            retry_with={"n_epochs": max(10, int(n_epochs) // 2)},
+        )
+
+
+def _device_name(dev) -> str:
+    """The adapter's own name, recorded so a timing can be traced to a card."""
+    info = getattr(dev.adapter, "info", {})
+    return str(info.get("device")) if hasattr(info, "get") else str(info)
+
+
+def _predict(logits, n_ref, n_real, sentinel):
+    """``(target_logits, probabilities, predicted_names)``.
+
+    The reference's rows are training evidence and are dropped; the sentinel
+    column, if one exists, is dropped before the argmax so an unlabelled
+    section row can never be predicted onto it.
+    """
+    target = np.asarray(logits)[int(n_ref):]
+    if sentinel is not None:
+        target = target[:, :int(n_real)]
+    target = np.ascontiguousarray(target, np.float32)
+    _require_finite(target, "section logits", 1)
+    probs = _softmax(target)
+    idx = np.argmax(probs, axis=1)
+    return target, probs, idx
+
+
+def _softmax(logits):
+    """Stable softmax over the class axis."""
+    z = np.asarray(logits, np.float64)
+    z = z - z.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    return np.ascontiguousarray(e / e.sum(axis=1, keepdims=True), np.float32)
+
+
+def _predict_names(idx, classes):
+    """Class names for integer indices, as a numpy string array."""
+    return np.asarray(classes, str)[np.asarray(idx, np.int64)]
+
+
+def _score(y_t, idx, classes, score_mask, has_reference):
+    """Accuracy and macro F1 over the section rows that can be scored.
+
+    With a reference, a section label that is not in the reference's vocabulary
+    is excluded and counted: the tool cannot predict a class it never saw, and
+    counting it against the model would measure the vocabulary, not the model.
+    """
+    if y_t is None or score_mask is None or not bool(np.any(score_mask)):
+        return None
+    y_true = np.asarray(y_t).astype(str)
+    pred = _predict_names(idx, classes)
+    keep = np.asarray(score_mask, bool)
+    if y_true.size != pred.size:
+        raise ToolError(
+            "invalid_data_type",
+            f"{y_true.size} labels for {pred.size} spots",
+            fix="pass one label per spot",
+        )
+    n_absent = int((~keep).sum()) if has_reference else 0
+    if int(keep.sum()) == 0:
+        return {"kind": "reference transfer" if has_reference
+                else "transductive fit on the section's own labels",
+                "accuracy": None, "macro_f1": None, "n_scored": 0,
+                "n_unscored_absent_class": n_absent,
+                "note": "no section label is in the reference's vocabulary"}
+    truth = y_true[keep]
+    guess = pred[keep]
+    accuracy = float(np.mean(truth == guess))
+    macro = _macro_f1(truth, guess)
+    kind = ("reference transfer, scored on the section's own labels"
+            if has_reference else
+            "transductive fit on the section's own labels")
+    out = {"kind": kind, "accuracy": accuracy, "macro_f1": macro,
+           "n_scored": int(keep.sum())}
+    if has_reference:
+        out["n_unscored_absent_class"] = n_absent
+    else:
+        out["caveat"] = ("a fit on labels the model saw; every scored spot's "
+                         "label entered the loss")
+    return out
+
+
+def _macro_f1(y_true, y_pred):
+    """Macro F1 over the labels present in either side, or None if none."""
+    labels = np.unique(np.concatenate([np.asarray(y_true), np.asarray(y_pred)]))
+    scores = []
+    for label in labels:
+        tp = np.sum((y_pred == label) & (y_true == label))
+        fp = np.sum((y_pred == label) & (y_true != label))
+        fn = np.sum((y_pred != label) & (y_true == label))
+        denom = 2 * tp + fp + fn
+        if denom:
+            scores.append(2.0 * tp / denom)
+    return None if not scores else float(np.mean(scores))
+
+
+# ---------------------------------------------------------------- write
+def _write(adata, predicted, classes, probabilities, summary, provenance):
+    """Write the argmax, the probability matrix, its vocabulary and the record."""
+    adata.obs["celltype_pred"] = predicted
+    adata.obsm["STAMAPPER"] = np.asarray(probabilities, np.float32)
+    adata.uns["STAMAPPER_classes"] = [str(c) for c in classes]
+    adata.uns["STAMAPPER_summary"] = summary
+    adata.uns["statools"] = provenance

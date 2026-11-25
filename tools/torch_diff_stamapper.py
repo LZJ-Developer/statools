@@ -59,10 +59,10 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-# The patched upstream copy sits in `spatia`'s `algorithms/packages`, beside
-# this checkout; $STAMAPPER_SRC points elsewhere.
+# The patched upstream copy sits in this checkout's `upstream/`;
+# $STAMAPPER_SRC points elsewhere.
 DEFAULT_SRC = os.path.abspath(os.path.join(
-    ROOT, os.pardir, "spatia", "algorithms", "packages", "stamapper", "STAMapper"))
+    ROOT, "upstream", "stamapper", "STAMapper"))
 
 # (tag, seed, n_cell, n_gene, per, n_feat, h_dim, n_class, sim, heads)
 #   the first case aggregates before multiplying (n_feat < h_dim),

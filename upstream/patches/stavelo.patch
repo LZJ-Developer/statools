@@ -1,0 +1,82 @@
+diff --git a/STAVelo/__init__.py b/STAVelo/__init__.py
+index 2364811..b11a19b 100644
+--- a/STAVelo/__init__.py
++++ b/STAVelo/__init__.py
+@@ -11,5 +11,31 @@ __email__ = "lishang@amss.ac.cn"
+ from .STAVelo import STAVelo
+ from .Train_STAVelo import train_STAVelo
+ from .utils import *
+-from .velocity import *
+-from .temporal import *
+\ No newline at end of file
++
++# scVelo is an optional runtime dependency: only the preprocessing wrappers
++# (velocity.py) and the temporal-model helpers (temporal.py) need it.  The
++# graph-attention model and its training loop do not, so a missing scVelo must
++# not make the whole package unimportable.
++try:
++    from .velocity import *
++except ImportError as _exc:  # pragma: no cover - depends on the environment
++    if "scvelo" not in str(_exc):
++        raise
++    import warnings as _warnings
++    _warnings.warn(
++        "scvelo is not installed; STAVelo.velocity wrappers are unavailable",
++        RuntimeWarning,
++        stacklevel=1,
++    )
++
++try:
++    from .temporal import *
++except ImportError as _exc:  # pragma: no cover - depends on the environment
++    if "scvelo" not in str(_exc):
++        raise
++    import warnings as _warnings
++    _warnings.warn(
++        "scvelo is not installed; STAVelo.temporal helpers are unavailable",
++        RuntimeWarning,
++        stacklevel=1,
++    )
+\ No newline at end of file
+--- a/STAVelo/Train_STAVelo.py
++++ b/STAVelo/Train_STAVelo.py
+@@ -100,11 +100,15 @@
+         optimizer.step()
+     
+     model.eval()
+-    z1, z2, z3, out = model(data.x, data.edge_index)
+-    alpha_tmp = out[:, 0:gene_number]
+-    beta_tmp = out[:, gene_number:gene_number * 2]
+-    gamma_tmp = out[:, gene_number * 2:gene_number * 3]
+-    ds_tmp = beta_tmp * data.u - gamma_tmp * data.s
++    # Inference only: nothing below backpropagates, so tracking this forward
++    # would allocate an autograd graph and hold every activation on the GPU
++    # until the caller drops it. The training loop above is untouched.
++    with torch.no_grad():
++        z1, z2, z3, out = model(data.x, data.edge_index)
++        alpha_tmp = out[:, 0:gene_number]
++        beta_tmp = out[:, gene_number:gene_number * 2]
++        gamma_tmp = out[:, gene_number * 2:gene_number * 3]
++        ds_tmp = beta_tmp * data.u - gamma_tmp * data.s
+ 
+     adata.layers['velocity'] = ds_tmp.to('cpu').detach().numpy()
+ 
+
+--- a/STAVelo/gat_conv.py
++++ b/STAVelo/gat_conv.py
+@@ -6,7 +6,14 @@
+ import torch.nn.functional as F
+ from torch.nn import Parameter
+ import torch.nn as nn
+-from torch_sparse import SparseTensor, set_diag
++try:
++    from torch_sparse import SparseTensor, set_diag
++except ImportError:  # spatia: the SparseTensor edge_index path is never taken
++    # Every card passes a dense LongTensor edge_index. Without this the
++    # import alone pulls torch-sparse and torch-scatter (~89 MB) and, on a
++    # machine without a compiler, fails before any graph is built.
++    SparseTensor = type(None)
++    set_diag = None
+ from torch_geometric.nn.dense.linear import Linear
+ from torch_geometric.nn.conv import MessagePassing
+ from torch_geometric.utils import remove_self_loops, add_self_loops, softmax

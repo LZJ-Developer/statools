@@ -22,6 +22,13 @@
 - `data.obsm['SEAREG']`: the (n, dim) propagated spot embedding.
   The array form returns the same two arrays in a `Result`.
 
+The clustering engine is part of the result. `cluster` names it
+(`"mclust_eee"`, the tutorials' engine, is the default) and
+`provenance['params']['cluster']` carries the resolved name; quote that
+name whenever you quote a domain count or an ARI, because another engine
+partitions the same embedding differently. A callable is a test hook and
+must be named with `cluster_name`.
+
 ```python
 >>> import numpy as np
 >>> rng = np.random.default_rng(0)
@@ -32,7 +39,8 @@
 >>> x[:, :60] += (blob[:, None] == 0) * 3.0
 >>> x[:, 60:120] += (blob[:, None] == 1) * 3.0
 >>> res = seareg({"x": x, "coords": coords}, n_domains=3, n_epochs=10,
-...               shards=4, cluster=lambda z, k: blob)
+...               shards=4, cluster=lambda z, k: blob,
+...               cluster_name="test_blob")
 >>> res.embedding.shape[0], res.labels.shape
 (180, (180,))
 >>> res.provenance["tool"], res.provenance["seed"]
@@ -45,7 +53,7 @@
 | --- | --- | --- | --- | --- |
 | `data` | Any | required |  | AnnData-like object whose X is a spot x peak count matrix, or a dict with 'x' and 'coords'. |
 | `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. |
-| `n_domains` | int | `7` | 2 .. 20 | Number of domains to partition the section into. Fitted once at exactly this count, with no BIC search. |
+| `n_domains` | int | None | `7` | 2 .. 20 | Number of domains to partition the section into. The default is the count the authors' tutorial uses. None asks the engine's BIC sweep over G in 4..12 to choose instead -- on DLPFC that sweep does not recover the annotation's own count, so treat it as a reading. |
 | `n_epochs` | int | `500` | 10 .. 2000 | Training epochs; each epoch is one optimizer step per shard. A pilot run cuts it to the floor. |
 | `dim` | int | `64` | 8 .. 256 | Width of the spot/peak tables (upstream: 64). |
 | `seed` | int | `1234` |  | Seed for the tables and the sampler; same-seed runs repeat bit for bit on this device path. |
@@ -58,13 +66,14 @@
 | `pn_r` | int | `10` | 1 .. 50 | Triplets per sampled (spot, positive peak) group. |
 | `motifs` | typing.Any | None | None |  | Optional binary peak x motif matrix, rows in the input's own peak order (dense or sparse). Supplies the DNA term; None runs without it and says so. |
 | `motif_names` | list[str] | None | None |  | Optional motif ids, one per column of `motifs`; recorded in the summary, never used for arithmetic. |
-| `cluster` | collections.abc.Callable[[numpy.ndarray, int], numpy.ndarray] | None | None |  | Optional (embedding, n_domains) -> labels callable. When None the mclust_py engine (EEE) is used. |
+| `cluster` | str | `mclust_eee` | mclust_eee | Clustering engine that turns the embedding into domains. 'mclust_eee' is the engine the tutorials use; it is the default. The engine is part of the result: quote it with every domain number, because another engine partitions the same embedding differently. A callable is accepted for tests and doctests only and must be named with cluster_name. |
+| `cluster_name` | str | None | None |  | Name recorded for a custom cluster callable. Required when cluster is callable and refused when cluster names a built-in engine; the name travels in the provenance next to the domains it produced. |
 
 ## Choosing the defaults
 
 The defaults below are choices, not facts of the method. Leaving one means saying what made it the value for this slice.
 
-- `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; a sweep that records the value chosen and why it stopped; a stated biological prior.
+- `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; the tutorial's count, so an ARI is comparable to a published one; a stated biological prior.
 - `spatial_weight` -- by `assay`: P22 ATAC -> 0.5, E13 ATAC -> 0.5, Tonsil ATAC -> 0.2, multislice embryo -> 0.3.
 - `spatial_neighbors` -- 2--20 x the measured `nn_min`; aim 3--4.
 

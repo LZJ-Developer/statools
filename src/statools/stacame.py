@@ -20,13 +20,13 @@ the four data bugs that kept the port from reproducing T4 are recorded in
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _clustering
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -73,12 +73,15 @@ def stacame(
                     "column. Rows whose genes are missing from a section are "
                     "dropped. A list of tuples, a dict of columns, or a "
                     "pandas DataFrame; at most `n_homo` rows are used.")],
-    n_domains: Annotated[int, Param(
-        description="Domains per section. Clustering is fitted once at exactly "
-                    "this count.", ge=2, le=20,
+    n_domains: Annotated[int | None, Param(
+        description="Domains per section. The default is the count the "
+                    "authors' tutorial uses. None asks the engine's BIC sweep "
+                    "over G in 4..12 to choose per section; that sweep does "
+                    "not recover an annotation's own count, so treat it as a "
+                    "reading.", ge=2, le=20,
         basis={"kind": "claim", "evidence": [
             "an obs column whose levels you would accept as the answer",
-            "a sweep that records the value chosen and why it stopped",
+            "the tutorial's count, so an ARI is comparable to a published one",
             "a stated biological prior"]})] = 9,
     n_epochs: Annotated[int, Param(
         description="Joint-phase epochs; the tool's whole joint budget.",
@@ -130,9 +133,20 @@ def stacame(
                                     "epoch.", ge=1, le=20)] = 5,
     seed: Annotated[int, Param(description="Seed for weights, the MNN "
                                "negatives and the joint shuffle.")] = 666,
-    cluster: Annotated[Callable[[np.ndarray, int], np.ndarray] | None, Param(
-        description="Optional (embedding, n_domains) -> labels callable. When "
-                    "None the mclust_py engine (EEE) is used.")] = None,
+    cluster: Annotated[str, Param(
+        description="Clustering engine that turns each section's latent into "
+                    "domains. 'mclust_eee' is the engine the tutorials use; it "
+                    "is the default. The engine is part of the result: quote "
+                    "it with every domain number, because another engine "
+                    "partitions the same latent differently. A callable is "
+                    "accepted for tests and doctests only and must be named "
+                    "with cluster_name.",
+        choices=_clustering.ENGINES)] = _clustering.DEFAULT_ENGINE,
+    cluster_name: Annotated[str | None, Param(
+        description="Name recorded for a custom cluster callable. Required "
+                    "when cluster is callable and refused when cluster names "
+                    "a built-in engine; the name travels in the provenance "
+                    "next to the domains it produced.")] = None,
 ) -> Any:
     """Align species and partition each section into spatial domains.
 
@@ -155,20 +169,34 @@ def stacame(
         The AnnData form returns the same objects; the array form returns a
         :class:`StacameResult` with those arrays keyed by section.
 
+    The clustering engine is part of the result. ``cluster`` names it
+    (``"mclust_eee"``, the tutorials' engine, is the default) and
+    ``provenance['params']['cluster']`` carries the resolved name; quote that
+    name whenever you quote a domain count or an ARI, because another engine
+    partitions the same latent differently. A callable is a test hook and must
+    be named with ``cluster_name``.
+
     >>> import numpy as np
     >>> rng = np.random.RandomState(0)
     >>> genes = [f"g{i}" for i in range(60)]
     >>> secs = {name: {"x": rng.poisson(2.0, size=(n, 60)).astype("float32"),
-    ...                "coords": rng.uniform(0, 400, size=(n, 2))}
+    ...                "coords": rng.uniform(0, 400, size=(n, 2)),
+    ...                "genes": genes}
     ...         for name, n in (("mouse", 70), ("human", 60))}
     >>> res = stacame(secs, homolog_map={"mouse": genes, "human": genes},
     ...               n_domains=2, n_epochs=5, pretrain_epochs=0, n_hvg=50,
     ...               n_homo=20, hvg_flavor="seurat",
-    ...               cluster=lambda z, k: np.zeros(len(z), int))
+    ...               cluster=lambda z, k: np.zeros(len(z), int),
+    ...               cluster_name="test_zeros")
     >>> sorted(res.labels), res.embedding["human"].shape
     (['human', 'mouse'], (60, 30))
     """
     t0 = time.perf_counter()
+
+    # Refuse an unknown engine or an unnamed callable before the joint
+    # training budget is spent producing a latent nothing will partition.
+    cluster_engine = _clustering.resolve(cluster, name=cluster_name)[1]
+
     names, table = _read_homolog_map(homolog_map, list(data))
     sections = {k: _unpack(v, spatial_key) for k, v in data.items()}
     if len(sections) < 2:
@@ -242,23 +270,36 @@ def stacame(
 
     from statools.stagate import _cluster
 
-    out_z, out_l = {}, {}
+    out_z, out_l, out_k = {}, {}, {}
     for i, s in enumerate(order):
         rows = labels == i
-        lab, _summary = _cluster(z[rows], n_domains, cluster)
-        out_z[s], out_l[s] = z[rows], lab
+        lab, part = _cluster(z[rows], n_domains, cluster, name=cluster_name)
+        out_z[s], out_l[s], out_k[s] = z[rows], lab, part
+    # Each section may end on a different count when the engine chose: the
+    # sections are different tissues, and one number for both would be the
+    # assumption the sweep exists to avoid making.
+    recorded_domains = (int(n_domains) if n_domains is not None else
+                        {s: int(out_k[s]["n_domains"]) for s in order})
+    # Asked for or chosen per section: the same distinction the stagate record
+    # makes with its params, kept here in the provenance this tool writes.
+    domains_origin = ({} if n_domains is not None else {
+        "n_domains_rule": out_k[order[0]].get("n_domains_rule"),
+        "n_domains_resolved": {s: out_k[s].get("resolved") for s in order},
+    })
     provenance = {
         "tool": "stacame",
         "version": _package_version(),
         "seed": int(seed),
-        "params": {"n_domains": int(n_domains), "n_epochs": int(n_epochs),
+        "params": {"n_domains": recorded_domains, **domains_origin,
+                   "n_epochs": int(n_epochs),
                    "pretrain_epochs": int(pretrain_epochs), "n_hvg": int(n_hvg),
                    "n_homo": int(n_homo), "hvg_flavor": hvg_flavor,
                    "mnn_k": int(mnn_k), "tri_beta": float(tri_beta),
                    "mmd_beta": float(mmd_beta), "gan_beta": float(gan_beta),
                    "gan_epoch": int(gan_epoch),
                    "concate_pca_dim": int(concate_pca_dim),
-                   "aux_pca_dim": int(aux_pca_dim)},
+                   "aux_pca_dim": int(aux_pca_dim),
+                   "cluster": cluster_engine},
         "sections": {s: sections[s]["state"] for s in order},
         "homolog": {"requested": int(n_homo), "used": len(homo[order[0]][0]),
                     "mnn_pairs": int(mnn[0].size)},
@@ -266,7 +307,8 @@ def stacame(
     }
     result = StacameResult(embedding=out_z, labels=out_l,
                            summary={"sections": list(order),
-                                    "mnn_pairs": int(mnn[0].size)},
+                                    "mnn_pairs": int(mnn[0].size),
+                                    "clustering": {s: out_k[s] for s in order}},
                            provenance=provenance)
     written = 0
     for s in order:

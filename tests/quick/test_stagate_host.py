@@ -88,3 +88,67 @@ def test_graph_refuses_a_sparse_radius_with_a_measured_retry():
     assert retry == 2
     src, _, _ = _radius_edges(GRID, retry)
     assert 2 <= float(np.median(np.bincount(src, minlength=9))) <= 30
+
+
+def test_clustering_is_a_named_engine_and_a_callable_needs_a_name():
+    # The engine is part of the result, so a free callable cannot go in
+    # unnamed: the record would have nothing to put next to the domains.
+    from statools._clustering import DEFAULT_ENGINE, ENGINES, resolve
+
+    assert ENGINES == ("mclust_eee",) and DEFAULT_ENGINE in ENGINES
+    assert resolve(DEFAULT_ENGINE) == (DEFAULT_ENGINE, DEFAULT_ENGINE)
+
+    labels = np.zeros(5, int)
+    fn = lambda z, k: labels  # the callable being resolved
+    assert resolve(fn, name="test_blob") == (fn, "test_blob")
+
+    for bad in (lambda: resolve(fn),
+                lambda: resolve("kmeans"),
+                lambda: resolve(DEFAULT_ENGINE, name="test_blob")):
+        try:
+            bad()
+        except ToolError as exc:
+            assert exc.code == "invalid_clustering_method", exc.code
+        else:
+            raise AssertionError("an unnamed or unknown engine was accepted")
+
+
+def test_a_callable_cannot_have_its_domain_count_chosen_for_it():
+    # `n_domains=None` asks the built-in engine to choose, and a callable has no
+    # model selection to offer. Accepting it would put a count nobody picked
+    # into the record, which is the failure the sweep exists to prevent.
+    from statools._clustering import cluster
+
+    z = np.zeros((6, 3))
+    labels = np.zeros(6, int)
+    fn = lambda emb, k: labels
+    got, summary = cluster(z, 3, fn, name="test_zeros")
+    assert got.shape == (6,) and summary["n_domains"] == 1
+    assert summary["n_domains_requested"] == 3
+
+    try:
+        cluster(z, None, fn, name="test_zeros")
+    except ToolError as exc:
+        assert exc.code == "invalid_clustering_method", exc.code
+        assert "n_domains" in exc.fix, exc.fix
+    else:
+        raise AssertionError("a callable with n_domains=None was accepted")
+
+
+def test_seurat_hvg_is_cut_from_the_normalised_full_matrix():
+    # The tutorial normalises the spot's whole library, ranks genes on that
+    # matrix, and the model sees a slice of it. Normalising the subset instead
+    # divides by a smaller total, which is a different matrix with a plausible
+    # shape -- measured on DLPFC 151676 it moved ARI from 0.6163 to 0.4533, and
+    # nothing failed.
+    from statools.prep import normalise
+    from statools.stagate import _prepare
+
+    rng = np.random.RandomState(0)
+    x = rng.poisson(1.5, size=(40, 60)).astype(np.float32)
+    matrix, idx = _prepare(x, 20, "seurat")
+    assert idx.size == 20
+    assert np.allclose(matrix, normalise(x)[:, idx])
+    assert not np.allclose(matrix, normalise(x[:, idx])), (
+        "the two orders are the same matrix here, so this test cannot tell "
+        "them apart -- pick an input with uneven library sizes")

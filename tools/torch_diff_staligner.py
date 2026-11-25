@@ -14,7 +14,7 @@ Two interpreters, because no environment holds both stacks: the port needs
 float32 in an `.npz` crosses; neither side imports the other's stack.
 
     python -m tools.torch_diff_staligner --side port    --out /tmp/a_port.npz
-    STALIGNER_SRC=/path/to/algorithms/packages/staligner/STAligner \\
+    STALIGNER_SRC=<this checkout>/upstream/staligner/STAligner \\
         torch-env/bin/python tools/torch_diff_staligner.py \\
         --side torch --out /tmp/a_torch.npz --in /tmp/a_port.npz
     python -m tools.torch_diff_staligner --side compare --out /tmp/a_port.npz \\

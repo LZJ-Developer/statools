@@ -23,7 +23,7 @@ comparison against ``out.npz``.
 imports are relative) plus ``torch_geometric``::
 
     mkdir -p /tmp/stacame_diff_pkg/vecm && cd /tmp/stacame_diff_pkg/vecm
-    ln -s <spatia>/algorithms/packages/stacame/STACAME/STACAME/{STACAME,gat_conv}.py .
+    ln -s <this checkout>/upstream/stacame/STACAME/STACAME/{STACAME,gat_conv}.py .
     : > __init__.py
     uv pip install --target /tmp/stacame_diff_pyg --no-deps torch_geometric xxhash
     PYTHONPATH=/tmp/stacame_diff_pyg:/tmp/stacame_diff_pkg <torch venv>/python \

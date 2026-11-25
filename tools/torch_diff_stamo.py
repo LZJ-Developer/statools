@@ -71,8 +71,8 @@ the other's arithmetic.
     port  python -m tools.torch_diff_stamo --side compare --out /tmp/m_port.npz \\
               --b /tmp/m_torch.npz
 
-`STAMO_SRC` is the directory containing `STAMO/`; when unset, the vendored copy
-under `.statools/src` is tried, then spatia's `algorithms/packages/stamo`.
+`STAMO_SRC` is the directory containing `STAMO/`; when unset, the patched copy
+in this checkout's `upstream/stamo/` is used.
 """
 from __future__ import annotations
 
@@ -87,11 +87,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 # $STAMO_SRC points at a copy elsewhere; by default the patched upstream sits
-# in `spatia`'s `algorithms/packages`, beside this checkout.
+# in this checkout's `upstream/`.
 SRC_CANDIDATES = tuple(s for s in (
     os.environ.get("STAMO_SRC"),
-    os.path.abspath(os.path.join(
-        ROOT, os.pardir, "spatia", "algorithms", "packages", "stamo", "STAMO")),
+    os.path.abspath(os.path.join(ROOT, "upstream", "stamo", "STAMO")),
 ) if s)
 
 # check_stamo's case: two modalities, an 8/7-row subgraph (5 anchors, the rest

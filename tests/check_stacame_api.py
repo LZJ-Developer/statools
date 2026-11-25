@@ -28,7 +28,7 @@ from statools.stacame import StacameResult
 RANGES = {"n_domains": (2, 20), "n_epochs": (10, 5000),
           "pretrain_epochs": (0, 2000), "n_hvg": (50, 5000), "n_homo": (20, 2000),
           "mnn_k": (1, 50)}
-ENUMS = {"hvg_flavor": ["seurat", "seurat_v3"]}
+ENUMS = {"hvg_flavor": ["seurat", "seurat_v3"], "cluster": ["mclust_eee"]}
 
 
 class Verdict:
@@ -132,7 +132,8 @@ def check_end_to_end(V):
     t0 = time.perf_counter()
     res = stacame(data, homolog_map=table, n_domains=2, n_epochs=20,
                   pretrain_epochs=10, n_hvg=50, n_homo=20, mnn_k=1,
-                  cluster=lambda z, k: np.zeros(len(z), int))
+                  cluster=lambda z, k: np.zeros(len(z), int),
+                  cluster_name="test_zeros")
     secs = time.perf_counter() - t0
     print(f"  e2e: 150 spots over 2 sections, 20 epochs in {secs:.2f} s")
     V.claim("returns a StacameResult", isinstance(res, StacameResult))
@@ -149,6 +150,8 @@ def check_end_to_end(V):
     V.claim("provenance names the tool and the version",
             prov.get("tool") == "stacame"
             and prov.get("version") == statools.__version__)
+    V.claim("provenance records the clustering engine by name",
+            prov["params"]["cluster"] == "test_zeros", prov.get("params"))
     V.claim("provenance records the mutual-pair count",
             prov["homolog"]["mnn_pairs"] > 0, prov.get("homolog"))
     V.claim("provenance records per-section prep state",
@@ -172,7 +175,8 @@ def check_in_place(V):
     objs = {s: Fake(d["x"], d["coords"], d["genes"]) for s, d in data.items()}
     out = stacame(objs, homolog_map=table, n_domains=2, n_epochs=20,
                   pretrain_epochs=10, n_hvg=50, n_homo=20,
-                  cluster=lambda z, k: np.zeros(len(z), int))
+                  cluster=lambda z, k: np.zeros(len(z), int),
+                  cluster_name="test_zeros")
     V.claim("the object form writes into the objects and returns them",
             out is objs)
     V.claim("obsm['X_stacame'], obs['stacame_domain'], uns['statools'] written",

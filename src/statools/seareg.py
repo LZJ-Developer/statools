@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -90,13 +89,16 @@ def seareg(
     spatial_key: Annotated[str, Param(
         description="obsm key holding the spot coordinates, in the slice's own "
                     "coordinate units.")] = "spatial",
-    n_domains: Annotated[int, Param(
-        description="Number of domains to partition the section into. Fitted "
-                    "once at exactly this count, with no BIC search.",
+    n_domains: Annotated[int | None, Param(
+        description="Number of domains to partition the section into. The "
+                    "default is the count the authors' tutorial uses. None "
+                    "asks the engine's BIC sweep over G in 4..12 to choose "
+                    "instead -- on DLPFC that sweep does not recover the "
+                    "annotation's own count, so treat it as a reading.",
         ge=2, le=20,
         basis={"kind": "claim", "evidence": [
             "an obs column whose levels you would accept as the answer",
-            "a sweep that records the value chosen and why it stopped",
+            "the tutorial's count, so an ARI is comparable to a published one",
             "a stated biological prior"]})] = 7,
     n_epochs: Annotated[int, Param(
         description="Training epochs; each epoch is one optimizer step per "
@@ -141,9 +143,20 @@ def seareg(
     motif_names: Annotated[list[str] | None, Param(
         description="Optional motif ids, one per column of `motifs`; recorded "
                     "in the summary, never used for arithmetic.")] = None,
-    cluster: Annotated[Callable[[np.ndarray, int], np.ndarray] | None, Param(
-        description="Optional (embedding, n_domains) -> labels callable. When "
-                    "None the mclust_py engine (EEE) is used.")] = None,
+    cluster: Annotated[str, Param(
+        description="Clustering engine that turns the embedding into domains. "
+                    "'mclust_eee' is the engine the tutorials use; it is the "
+                    "default. The engine is part of the result: quote it with "
+                    "every domain number, because another engine partitions "
+                    "the same embedding differently. A callable is accepted "
+                    "for tests and doctests only and must be named with "
+                    "cluster_name.",
+        choices=_clustering.ENGINES)] = _clustering.DEFAULT_ENGINE,
+    cluster_name: Annotated[str | None, Param(
+        description="Name recorded for a custom cluster callable. Required "
+                    "when cluster is callable and refused when cluster names "
+                    "a built-in engine; the name travels in the provenance "
+                    "next to the domains it produced.")] = None,
 ) -> Any:
     """Identify spatial domains on a spatial-ATAC section with SEAREG's LightGCN.
 
@@ -167,6 +180,13 @@ def seareg(
         - ``data.obsm['SEAREG']``: the (n, dim) propagated spot embedding.
         The array form returns the same two arrays in a :class:`Result`.
 
+    The clustering engine is part of the result. ``cluster`` names it
+    (``"mclust_eee"``, the tutorials' engine, is the default) and
+    ``provenance['params']['cluster']`` carries the resolved name; quote that
+    name whenever you quote a domain count or an ARI, because another engine
+    partitions the same embedding differently. A callable is a test hook and
+    must be named with ``cluster_name``.
+
     >>> import numpy as np
     >>> rng = np.random.default_rng(0)
     >>> gx, gy = np.meshgrid(np.arange(18) * 20.0, np.arange(10) * 20.0)
@@ -176,13 +196,18 @@ def seareg(
     >>> x[:, :60] += (blob[:, None] == 0) * 3.0
     >>> x[:, 60:120] += (blob[:, None] == 1) * 3.0
     >>> res = seareg({"x": x, "coords": coords}, n_domains=3, n_epochs=10,
-    ...               shards=4, cluster=lambda z, k: blob)
+    ...               shards=4, cluster=lambda z, k: blob,
+    ...               cluster_name="test_blob")
     >>> res.embedding.shape[0], res.labels.shape
     (180, (180,))
     >>> res.provenance["tool"], res.provenance["seed"]
     ('seareg', 1234)
     """
     t0 = time.perf_counter()
+
+    # Refuse an unknown engine or an unnamed callable before the training
+    # budget is spent on producing an embedding nothing will partition.
+    cluster_engine = _clustering.resolve(cluster, name=cluster_name)[1]
 
     counts, coords, names, target, n_spot, n_vars = _read_input(data, spatial_key)
     x, keep = _filter_peaks(counts, names, n_spot, n_vars)
@@ -228,7 +253,19 @@ def seareg(
     )
 
     labels, clustering = _clustering.cluster(
-        _readout(z), int(n_domains), cluster)
+        _readout(z), n_domains, cluster, name=cluster_name)
+    # Asked for or chosen: this tool builds no run manifest, so the provenance
+    # has to carry that distinction itself.
+    n_domains_requested = n_domains
+    n_domains = int(clustering["n_domains"])
+    if n_domains_requested is None:
+        domains_origin = {
+            "n_domains_rule": clustering.get("n_domains_rule"),
+            "n_domains_bic": clustering.get("bic"),
+            "n_domains_resolved": clustering.get("resolved"),
+        }
+    else:
+        domains_origin = {}
 
     sizes = {str(int(v)): int((labels == v).sum()) for v in np.unique(labels)}
     summary = {
@@ -262,6 +299,7 @@ def seareg(
         "params": {
             "spatial_key": spatial_key,
             "n_domains": int(n_domains),
+            **domains_origin,
             "n_epochs": int(n_epochs),
             "dim": int(dim),
             "lr": float(lr),
@@ -273,7 +311,7 @@ def seareg(
             "pn_r": int(pn_r),
             "seed": int(seed),
             "motifs": motif is not None,
-            "cluster": "callable" if cluster is not None else "mclust_py",
+            "cluster": cluster_engine,
         },
         "model": {"dim": int(dim), "lr": float(lr), "decay": float(decay),
                   "dna_decay": DNA_DECAY, "dna_alpha": DNA_ALPHA,

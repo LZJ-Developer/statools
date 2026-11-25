@@ -1,6 +1,6 @@
 """Spatial-transcriptomics models as GPU kernels: no CUDA, no torch.
 
-``statools.kernels`` holds the engines; the thirteen tool entry points that a
+``statools.kernels`` holds the engines; the fourteen tool entry points that a
 user or an agent calls live one level up. The version comes from the installed
 metadata rather than a second literal, so ``pip show`` and
 ``statools.__version__`` cannot disagree; an uninstalled checkout falls back to
@@ -29,9 +29,24 @@ from statools.errors import CODES, ToolError  # noqa: E402
 from statools.seareg import Result as SearegResult  # noqa: E402
 from statools.seareg import seareg  # noqa: E402
 from statools.stacame import StacameResult, stacame  # noqa: E402
+from statools.stadiffuser import StadiffuserResult, stadiffuser  # noqa: E402
 from statools.stagate import stagate  # noqa: E402
+from statools.stage import StageResult, stage  # noqa: E402
+from statools.staligner import StalignerResult, staligner  # noqa: E402
 from statools.stalocator import stalocator  # noqa: E402
+from statools.stamapper import StamapperResult, stamapper  # noqa: E402
+from statools.stamarker import StamarkerResult, stamarker  # noqa: E402
+from statools.stamo import StamoResult, stamo  # noqa: E402
+from statools.stascan import StascanResult, stascan  # noqa: E402
+from statools.stavag import StavagResult, stavag  # noqa: E402
+from statools.stavelo import StaveloResult, stavelo  # noqa: E402
+from statools.stax import StaxResult, stax  # noqa: E402
 
-__all__ = ["CODES", "Param", "SearegResult", "StacameResult", "ToolError",
-           "__version__", "describe", "seareg", "stacame", "stagate",
-           "stalocator"]
+__all__ = ["CODES", "Param", "SearegResult", "StacameResult",
+           "StadiffuserResult", "StageResult", "StalignerResult",
+           "StamapperResult", "StamarkerResult", "StamoResult",
+           "StascanResult", "StavagResult", "StaveloResult", "StaxResult",
+           "ToolError", "__version__", "describe", "seareg", "stacame",
+           "stadiffuser", "stagate", "stage", "staligner", "stalocator",
+           "stamapper", "stamarker", "stamo", "stascan", "stavag", "stavelo",
+           "stax"]

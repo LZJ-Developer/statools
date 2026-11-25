@@ -1,6 +1,6 @@
 ---
 name: statools
-description: Run the lab's spatial methods on a section -- spatial domains, cross-slice and cross-species correspondence, reference mapping -- through typed, torch-free entry points that need only numpy and wgpu. Use when the question is which domains a section has, which region corresponds to which across slices or species, or where a reference label holds on a new slice, and the answer should be the lab's method rather than a scanpy or Seurat default.
+description: Run the lab's spatial methods on a section -- spatial domains, the genes that mark those domains, cross-slice and cross-species correspondence, reference mapping -- through typed, torch-free entry points that need only numpy and wgpu. Use when the question is which domains a section has, which genes mark them, which region corresponds to which across slices or species, or where a reference label holds on a new slice, and the answer should be the lab's method rather than a scanpy or Seurat default.
 ---
 
 # statools
@@ -44,9 +44,16 @@ change.
 
 ```python
 import statools
-res = statools.stagate({"x": counts, "coords": coords}, n_domains=7)
+res = statools.stagate({"x": counts, "coords": coords})
 res.labels, res.provenance["params"]      # the partition, and what produced it
 ```
+
+`n_domains` is omitted on purpose: left alone, the engine fits mclust EEE over
+G in 4..12 and BIC keeps the maximum, and the summary carries the curve, the
+margin and whether the choice counts as settled. Pass an int only when you have
+a reason you can write down -- an annotation's level count, a stated prior --
+because the record then says the caller chose it, and the number nobody will
+defend is the one a reviewer asks about.
 
 ## What the numbers mean
 
@@ -70,10 +77,43 @@ from. Quote both when the numbers go into a figure.
 | --- | --- | --- |
 | Which domains does this spatial-ATAC (or CUT&Tag) section have, from a spot x peak matrix? | `seareg` | the only entry point whose second axis is peaks rather than genes; it records which peaks survived the frequency window |
 | Which region of this slice corresponds to that region of a slice from another species? | `stacame` | aligns sections across species and reports the correspondence it found, with its own confidence |
+| How do I simulate a fresh slice of this tissue at the same coordinates? | `stadiffuser` | returns a sampled latent and its decoded expression, next to the autoencoder's latent and reconstruction; the sample is a fresh draw, not a denoised copy |
 | Which spatial domains does this section have -- and can I also get a denoised expression matrix from the same model? | `stagate` | returns a hard partition at the domain count you choose, plus the embedding it was derived from |
+| Given spot coordinates, can I recover an expression profile at them -- or at coordinates that were never measured? | `stage` | returns decoder(coords) and the encoder round trip, with the held-out half and the latent error reported separately |
+| Do two or more sections of the same tissue share the same anatomical regions? | `staligner` | puts every section into one latent and cuts one joint partition, so a domain label means the same region in each section, and reports the per-section counts |
 | Where can I trust a label column from this reference slice on a new, unlabelled one? | `stalocator` | propagates a supplied label column to the target and reports where it was uncertain |
+| Which cell type is each spot of this section, according to a labelled scRNA reference? | `stamapper` | transfers the reference's class vocabulary onto the spots and returns per-class probabilities; a type absent from the reference cannot be predicted |
+| Which spatial domains does this section have -- and which genes mark each domain? | `stamarker` | returns the ensemble's consensus domains, every member's partition, and a per-domain marker list; the consensus is not assumed to beat the members it came from |
+| Which spatial domains does this section have from two modalities (RNA plus CUT&Tag chromatin accessibility) measured on the same spots? | `stamo` | the only entry point that fits two modalities through one guidance graph and reports the joint latent, each modality's partition, and their agreement |
+| What cell type is each spot of this H&E-stained section, given a prior labelling? | `stascan` | classifies every spot from morphology with a VGG16 trained on the prior spots and reports its held-out accuracy on that prior |
+| Which genes vary along a spatial axis of this section -- and which of them move together as gene modules? | `stavag` | the only entry point that clusters genes rather than spots: it fits one boosted regressor per spatial or temporal axis, reports each axis's gain-ranked genes against a null, and cuts a correlation linkage into modules |
+| In which direction do cells move across this section -- and which genes carry the flow? | `stavelo` | fits STAVelo's rate head on the spliced/unspliced layers and returns the gene-space velocity, its alpha/beta/gamma rates and the encoder bottleneck; the scvelo downstream (velocity graph, pseudotime, terminal states) is not ported |
+| Which spatial domains does this section have -- and can I get the model's latent and imputed expression from the same VAE? | `stax` | the dual-head VAE keeps a posterior over the latent, reports both the raw and mclust_R-smoothed partitions, and writes the decoder's imputation |
 
-Registered here: `seareg`, `stacame`, `stagate`, `stalocator`
+## Before you report a number
+
+Each of these produces a result that looks fine and is not. The full list, with
+the check that catches each one, is `docs/usage-errors.md` in the repository.
+
+- **The spots.** Score on the set the comparison uses, not every row in the
+  file: 25 layer-less spots in DLPFC 151676 moved a tutorial's 19,954-edge
+  graph to 23,495.
+- **The order.** Normalise before subsetting, or the library size is computed
+  on the wrong denominator. The HVG flavour and count belong to the tutorial:
+  `seurat` and `seurat_v3` select different gene sets, they are not spellings
+  of one choice.
+- **The graph.** Message passing needs `G + I`; a neighbour mean must not have
+  the self-loops, where a zero distance becomes a weight of 1e9 and the target
+  turns into cancellation noise.
+- **The budget.** A readout taken while the loss is still falling is still a
+  number: STASCAN reads 0.72 at 50 epochs and 0.86 at 200.
+- **The readout.** The clusterer is half the result -- one STAligner latent
+  scores 0.32 under k-means and 0.57 under mclust EEE. Quote the engine.
+- **The spread.** Two runs of one recipe can differ by ARI 0.57 while their
+  Gram correlation is 0.98. Report the envelope, and do not call a difference
+  smaller than it a finding.
+
+Registered here: `seareg`, `stacame`, `stadiffuser`, `stagate`, `stage`, `staligner`, `stalocator`, `stamapper`, `stamarker`, `stamo`, `stascan`, `stavag`, `stavelo`, `stax`
 
 The other algorithm lines in this repository are engines, not entry points.
 `python -m statools schema` is the complete list of what can be called today,
@@ -83,5 +123,15 @@ and a method that is missing from it cannot be run however well it is described.
 
 - [seareg](references/seareg.md) -- the only entry point whose second axis is peaks rather than genes; it records which peaks survived the frequency window
 - [stacame](references/stacame.md) -- aligns sections across species and reports the correspondence it found, with its own confidence
+- [stadiffuser](references/stadiffuser.md) -- returns a sampled latent and its decoded expression, next to the autoencoder's latent and reconstruction; the sample is a fresh draw, not a denoised copy
 - [stagate](references/stagate.md) -- returns a hard partition at the domain count you choose, plus the embedding it was derived from
+- [stage](references/stage.md) -- returns decoder(coords) and the encoder round trip, with the held-out half and the latent error reported separately
+- [staligner](references/staligner.md) -- puts every section into one latent and cuts one joint partition, so a domain label means the same region in each section, and reports the per-section counts
 - [stalocator](references/stalocator.md) -- propagates a supplied label column to the target and reports where it was uncertain
+- [stamapper](references/stamapper.md) -- transfers the reference's class vocabulary onto the spots and returns per-class probabilities; a type absent from the reference cannot be predicted
+- [stamarker](references/stamarker.md) -- returns the ensemble's consensus domains, every member's partition, and a per-domain marker list; the consensus is not assumed to beat the members it came from
+- [stamo](references/stamo.md) -- the only entry point that fits two modalities through one guidance graph and reports the joint latent, each modality's partition, and their agreement
+- [stascan](references/stascan.md) -- classifies every spot from morphology with a VGG16 trained on the prior spots and reports its held-out accuracy on that prior
+- [stavag](references/stavag.md) -- the only entry point that clusters genes rather than spots: it fits one boosted regressor per spatial or temporal axis, reports each axis's gain-ranked genes against a null, and cuts a correlation linkage into modules
+- [stavelo](references/stavelo.md) -- fits STAVelo's rate head on the spliced/unspliced layers and returns the gene-space velocity, its alpha/beta/gamma rates and the encoder bottleneck; the scvelo downstream (velocity graph, pseudotime, terminal states) is not ported
+- [stax](references/stax.md) -- the dual-head VAE keeps a posterior over the latent, reports both the raw and mclust_R-smoothed partitions, and writes the decoder's imputation

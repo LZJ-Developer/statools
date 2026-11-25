@@ -1,0 +1,246 @@
+diff --git a/STAMO/models/__init__.py b/STAMO/models/__init__.py
+index a3f6d05..296dd5f 100644
+--- a/STAMO/models/__init__.py
++++ b/STAMO/models/__init__.py
+@@ -219,7 +219,9 @@ def train(
+                 adata_dst_sub = adatas[dst][adatas[dst].obs.sample(n=sample_size, random_state=42).index]
+ 
+             pi = FGWOT_mapping(adata_src_sub, adata_dst_sub)
+-            pi.to_csv(os.path.join(pretrain_fit_kws["directory"], src+'_'+dst+'_OT_mapping_matrix.csv'))
++            # The plan is consumed in memory below. Writing it produced a
++            # 53 MB CSV (3,639 x 3,639) that nothing reads back and cost 4.6 s
++            # per run; the in-memory frame is the only consumer.
+ 
+             ##### Rename the src and dst data to be the re-paired data
+             max_indices = np.argmax(pi.values, axis=1)
+diff --git a/STAMO/models/data.py b/STAMO/models/data.py
+index 35336fd..20d7944 100644
+--- a/STAMO/models/data.py
++++ b/STAMO/models/data.py
+@@ -20,7 +20,10 @@ import pandas as pd
+ import scipy.sparse
+ import torch
+ from anndata import AnnData
+-from anndata._core.sparse_dataset import SparseDataset
++from anndata.abc import CSCDataset, CSRDataset
++
++# anndata>=0.11 dropped anndata._core.sparse_dataset.SparseDataset.
++SparseDataset = (CSRDataset, CSCDataset)
+ 
+ from ..num import vertex_degrees
+ from ..typehint import AnyArray, Array, RandomState
+@@ -437,10 +440,14 @@ class AnnDataset(Dataset):
+         self.size = self.view_idx.size
+         self.shuffle_idx, self.shuffle_pmsk = self._get_idx_pmsk(self.view_idx)
+         self._data_configs = data_configs
+-        # self.edge_index = [torch.LongTensor(np.array(np.nonzero(data.uns['adj']))) for data in self.adatas]
+-        self.edge_index = [torch.LongTensor(data.uns['edgeList']) for data in self.adatas]
+-        self.adjs = [data.uns['adj'] for data in self.adatas]
+-        # self.adjs = [torch.FloatTensor(data.uns['adj'].todense()) for data in self.adatas]
++        # The adjacency is float32 from here on. Every consumer converts it to
++        # float32 anyway (`torch.FloatTensor` over the dense submatrix), and
++        # densifying a float64 slice writes twice the bytes: on the golden run
++        # that was 12.4 ms of every 107 ms minibatch, per modality.
++        self.adjs = [data.uns['adj'].astype(np.float32).tocsr() for data in self.adatas]
++        # One-hop neighbourhoods, computed once instead of once per minibatch
++        # (see `_expand_neighbors`).  `edgeList` was only used to rebuild them.
++        self.in_neighbors = self._build_in_neighbors(self.adjs)
+         # self.inter_adjs = [torch.FloatTensor(data.uns['inter_adj'].todense()) for data in self.adatas]
+ 
+     def _get_idx_pmsk(
+@@ -460,6 +467,52 @@ class AnnDataset(Dataset):
+             shuffle_pmsk.append(pmsk)
+         return np.stack(shuffle_idx, axis=1), np.stack(shuffle_pmsk, axis=1)
+ 
++    @staticmethod
++    def _build_in_neighbors(adjs: List[scipy.sparse.spmatrix]) -> List[List[np.ndarray]]:
++        r"""
++        Incoming edge sources for every node, one array per node.
++
++        This is the one-hop walk ``k_hop_subgraph`` used to perform over the
++        whole 228k-edge list on every minibatch: 1.1 ms per modality per
++        batch, and the spatial graph never changes, so the walk was repeated
++        identically across all 30 epochs.  A CSC copy answers "which rows have
++        a nonzero in column v" directly, so the dataset pays the cost once
++        (~13 ms for 18.7k nodes).  ``adj`` carries self-loops, so a node is
++        its own in-neighbour, exactly as in the one-hop walk.
++        """
++        in_neighbors = []
++        for adj in adjs:
++            csc = adj.tocsc()
++            per_node = []
++            for v in range(adj.shape[0]):
++                lo, hi = csc.indptr[v], csc.indptr[v + 1]
++                # `edgeList` comes from `np.nonzero(adj)`, which drops
++                # explicitly stored zeros; a CSC slice keeps them.
++                per_node.append(csc.indices[lo:hi][csc.data[lo:hi] != 0].copy())
++            in_neighbors.append(per_node)
++        return in_neighbors
++
++    def _expand_neighbors(self, ii: int, idx: np.ndarray) -> np.ndarray:
++        r"""
++        Seed rows followed by their one-hop in-neighbours.
++
++        The order matters: it decides the row order of every tensor emitted
++        for the minibatch, so it is reproduced exactly rather than as an
++        arbitrary list of the same set.  Upstream took
++        ``set(sorted_unique) - set(idx)``; building the same set from the same
++        ascending values gives the same iteration order.  Verified against the
++        upstream code over every batch of an epoch in
++        ``scripts/check_stamo_pipeline.py``.
++        """
++        in_neighbors = self.in_neighbors[ii]
++        parts = [idx]
++        parts.extend(in_neighbors[i] for i in idx)
++        union = np.unique(np.concatenate(parts))
++        neighbor_idx = list(set(union.tolist()) - set(idx.tolist()))
++        if neighbor_idx:
++            return np.concatenate([idx, neighbor_idx])
++        return idx
++
+     # def __len__(self) -> int:
+     #     return ceil(self.size / self.getitem_size)
+     def __len__(self) -> int:
+@@ -486,25 +539,17 @@ class AnnDataset(Dataset):
+ 
+         new_idx_list = []
+         items = []
+-        edge_index_list = [self.edge_index[ii] for ii in range(len(self.edge_index))]
+         kk = 0
+         for extracted_data in self.extracted_data: # (x, xrep, xbch, xlbl, xdwt)
+             kk = kk + 1
+-            for ii, idx, data, edge_index in zip(np.arange(len(self.data_configs)), shuffle_idx, extracted_data, edge_index_list):# different omics
++            for ii, idx, data in zip(np.arange(len(self.data_configs)), shuffle_idx, extracted_data):# different omics
+ 
+                 if len(new_idx_list)==len(self.data_configs):
+                     items.append(torch.as_tensor(self._index_array(data, new_idx_list[ii])))
+                 else:
+-                    # use edge_index to retrieve the neighbors of idx
+-                    # relabel=F means original global index are used
+-                    new_idx = k_hop_subgraph(torch.LongTensor(idx), num_hops=1, edge_index=edge_index,
+-                                             relabel_nodes=False, num_nodes=data.shape[0])
+-
+-                    neighbor_idx = list(set(new_idx.numpy()) - set(idx))  # select index for neighbors
+-                    if len(neighbor_idx) > 0:
+-                        new_idx = np.concatenate([idx, neighbor_idx])  # append neighbor index to the minibatch spots
+-                    else:
+-                        new_idx = idx
++                    # seed spots plus their one-hop in-neighbours, precomputed
++                    # per node in `_build_in_neighbors`
++                    new_idx = self._expand_neighbors(ii, idx)
+ 
+                     items.append(torch.as_tensor(self._index_array(data, new_idx))) # retrieve subset data
+                     new_idx_list.append(new_idx)
+@@ -518,8 +563,8 @@ class AnnDataset(Dataset):
+         ## minibatch spatial neighbor graph with neighbors
+         for idx, adj in zip(new_idx_list, self.adjs): # retrieve submatrix
+             # adj[np.ix_(idx, idx)] #
+-            # items.append(adj[idx][:, idx])    ### subset spatial neighbot adj
+-            items.append(torch.FloatTensor(adj[idx][:, idx].todense()))
++            # adj[idx][:, idx]    ### subset spatial neighbot adj
++            items.append(torch.from_numpy(adj[idx][:, idx].toarray()))
+ 
+         ###  minibatch raw spatial neighbor graph without neighbors, only self-loops
+         for idx in shuffle_idx:
+@@ -936,6 +981,12 @@ class DataLoader(torch.utils.data.DataLoader):
+ 
+     @staticmethod
+     def _collate(batch):
++        # With `DATALOADER_NUM_WORKERS = 0` there is one fetch per batch, and
++        # `torch.cat` over a one-element list still copies every tensor: 118 MB
++        # of minibatch data per step on the golden run.  Returning the tensors
++        # the dataset produced is the same batch, without that copy.
++        if len(batch) == 1:
++            return tuple(batch[0])
+         return tuple(map(lambda x: torch.cat(x, dim=0), zip(*batch)))
+ 
+     @staticmethod
+diff --git a/STAMO/models/dx.py b/STAMO/models/dx.py
+index 17efcff..10fc59e 100644
+--- a/STAMO/models/dx.py
++++ b/STAMO/models/dx.py
+@@ -8,7 +8,10 @@ import h5py
+ import networkx as nx
+ import pandas as pd
+ from anndata import AnnData
+-from anndata._core.sparse_dataset import SparseDataset
++from anndata.abc import CSCDataset, CSRDataset
++
++# anndata>=0.11 dropped anndata._core.sparse_dataset.SparseDataset.
++SparseDataset = (CSRDataset, CSCDataset)
+ 
+ from ..data import count_prep, metacell_corr
+ from ..utils import config, logged
+diff --git a/STAMO/models/plugins.py b/STAMO/models/plugins.py
+index ea13964..49969ed 100644
+--- a/STAMO/models/plugins.py
++++ b/STAMO/models/plugins.py
+@@ -181,7 +181,7 @@ class LRScheduler(TrainingPlugin):
+         if patience is None:
+             raise ValueError("`patience` must be specified!")
+         self.schedulers = [
+-            ReduceLROnPlateau(optim, patience=patience, verbose=True)
++            ReduceLROnPlateau(optim, patience=patience)
+             for optim in optims
+         ]
+         self.burnin = burnin
+diff --git a/STAMO/typehint.py b/STAMO/typehint.py
+index 7e1db9f..d1cf821 100644
+--- a/STAMO/typehint.py
++++ b/STAMO/typehint.py
+@@ -5,13 +5,13 @@ Type hint definitions
+ import numbers
+ from typing import Any, Mapping, Optional, TypeVar, Union
+ 
+-import anndata as ad
+ import h5py
+ import numpy as np
+ import scipy.sparse
++from anndata.abc import CSCDataset, CSRDataset
+ 
+ Array = Union[np.ndarray, scipy.sparse.spmatrix]
+-BackedArray = Union[h5py.Dataset, ad._core.sparse_dataset.SparseDataset]
++BackedArray = Union[h5py.Dataset, CSRDataset, CSCDataset]
+ AnyArray = Union[Array, BackedArray]
+ ArrayOrScalar = Union[np.ndarray, numbers.Number]
+ Kws = Optional[Mapping[str, Any]]
+diff --git a/STAMO/utils.py b/STAMO/utils.py
+index a9bbad9..27e5300 100644
+--- a/STAMO/utils.py
++++ b/STAMO/utils.py
+@@ -190,7 +190,16 @@ class ConfigManager(metaclass=SingletonMeta):
+         self.ARRAY_SHUFFLE_NUM_WORKERS = 0
+         self.GRAPH_SHUFFLE_NUM_WORKERS = 0  #default = 1
+         self.FORCE_TERMINATE_WORKER_PATIENCE = 60
+-        self.DATALOADER_NUM_WORKERS = 0
++        # One worker puts the minibatch build off the step's critical path:
++        # measured on the golden case the fetch wait drops from ~21 ms to
++        # ~14 ms of a ~100 ms step, because the 14-16 ms build runs while the
++        # main process is in the forward.  The emitted tensors are unchanged
++        # (`scripts/check_stamo_pipeline.py --workers 1` compares a full epoch
++        # against the single-process loader and upstream).  A second worker
++        # would split each fetch (`DATALOADER_FETCHES_PER_WORKER = 1`); the
++        # seed spots' one-hop neighbourhoods then differ in size per piece,
++        # which `_collate` cannot concatenate.
++        self.DATALOADER_NUM_WORKERS = 1
+         self.DATALOADER_FETCHES_PER_WORKER = 1  #default = 4 will report error
+         self.DATALOADER_PIN_MEMORY = True
+         self.CHECKPOINT_SAVE_INTERVAL = 100
+@@ -1030,7 +1039,7 @@ class lsiTransformer:
+         if self.tfidf:
+             X = self.tfidfTransformer.fit_transform(X)
+         if scipy.sparse.issparse(X):
+-            X = X.A.astype("float32")
++            X = X.toarray().astype("float32")
+         if self.norm:
+             X = self.normalizer.fit_transform(X)
+         if self.log:
+@@ -1053,7 +1062,7 @@ class lsiTransformer:
+         if self.tfidf:
+             X_pp = self.tfidfTransformer.transform(X_pp)
+         if scipy.sparse.issparse(X_pp):
+-            X_pp = X_pp.A.astype("float32")
++            X_pp = X_pp.toarray().astype("float32")
+         if self.norm:
+             X_pp = self.normalizer.transform(X_pp)
+         if self.log:

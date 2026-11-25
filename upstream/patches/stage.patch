@@ -1,0 +1,186 @@
+diff --git a/STAGE/dataset.py b/STAGE/dataset.py
+index aa1627c..487b4cb 100644
+--- a/STAGE/dataset.py
++++ b/STAGE/dataset.py
+@@ -31,7 +31,11 @@ def get_data(
+             normed_data: Normalized data extracted from original AnnData object.
+             adata_sample: Down-sampled AnnData object. Available when experiment = "recovery".
+     """
+-    used_gene = np.array(adata.var.index[adata.var.highly_variable])
++    # PATCH (spatia tb-stage): pandas 2.x removed Series.nonzero(), which
++    # scipy.sparse calls when a boolean Series is used as a column index.
++    # Use an ndarray mask once; works whether or not the input is pre-subset.
++    hvg = np.asarray(adata.var['highly_variable'], dtype=bool)
++    used_gene = np.array(adata.var.index[hvg])
+ 
+     if not os.path.isdir(path1):
+         os.mkdir(path1)
+@@ -39,21 +43,21 @@ def get_data(
+     np.savetxt(path1+"/used_gene.txt", used_gene, fmt='%s')
+ 
+     if experiment=='generation' or experiment=='higher_res':
+-        normed_data = sp.coo_matrix(adata.X[:, adata.var.highly_variable].T).todense()
++        normed_data = sp.coo_matrix(adata.X[:, hvg].T).todense()
+         normed_data = pd.DataFrame(normed_data)
+         return used_gene, normed_data
+     elif experiment=='recovery':
+         adata_sample = adata[sample_barcode]
+-        normed_data = sp.coo_matrix(adata.X[sample_index][:, adata.var.highly_variable].T).todense()
+-        np.savetxt(path1+"/normed_data.txt", normed_data)
+-
+-        normed_data_all = sp.coo_matrix(adata.X[:, adata.var.highly_variable].T).todense()
+-        np.savetxt(path1+"/normed_data_all.txt", normed_data_all)
+-
++        normed_data = sp.coo_matrix(adata.X[sample_index][:, hvg].T).todense()
++        # PATCH (spatia perf): normed_data.txt and normed_data_all.txt (273 MB
++        # together, ~2.7 s of np.savetxt per run) were written here and read by
++        # nothing in STAGE, the adapter or the audits. normed_data_all existed
++        # only to be saved, so both the dump and its dead computation are gone;
++        # the returned frame and every output below are unchanged.
+         normed_data = pd.DataFrame(normed_data)
+         return used_gene, normed_data, adata_sample
+     elif experiment=='3d_model':
+-        normed_data = sp.coo_matrix(adata.X[adata.obs[sec_name].isin(select_section)][:, adata.var.highly_variable].T).todense()
++        normed_data = sp.coo_matrix(adata.X[adata.obs[sec_name].isin(select_section)][:, hvg].T).todense()
+         normed_data = pd.DataFrame(normed_data)
+         return used_gene, normed_data
+ 
+@@ -68,17 +72,21 @@ class MyDataset(Dataset):
+             coor_df: Spatial location extracted from original AnnData object.
+             transform (callable, optional): Optional transform to be applied on a sample.
+         """
+-        self.data = normed_data
+-        self.label = coor_df
++        # PATCH (spatia perf): normed_data arrives as a genes x spots DataFrame.
++        # `self.data.iloc[:, idx]` cost ~110 us per sample (354k calls in the
++        # smoke run, 80% of the training loop). Convert once to a C-contiguous
++        # spots x genes float32 array. The training loop cast every batch to
++        # float32 anyway, so the tensors are bit-identical; the recovered matrix
++        # hash is unchanged.
++        self.data = np.array(normed_data.T, dtype=np.float32, order="C")
++        self.label = np.asarray(coor_df, dtype=np.float32)
+         self.transform = transform
+ 
+     def __len__(self):
+         return self.label.shape[0]
+ 
+     def __getitem__(self, idx):
+-        data = np.array(self.data.iloc[:, idx])
+-        label = np.array(self.label.iloc[idx,])
+-        sample = (data, label)
++        sample = (self.data[idx], self.label[idx])
+         if self.transform:
+             sample = self.transform(sample)
+         return sample
+diff --git a/STAGE/loss.py b/STAGE/loss.py
+index 8ad579a..de53df7 100644
+--- a/STAGE/loss.py
++++ b/STAGE/loss.py
+@@ -21,9 +21,12 @@ def rand_projections(
+         Return:
+             torch.Tensor: tensor of size (num_samples, embedding_dim)
+     """
+-    projections = [w / np.sqrt((w**2).sum())  # L2 normalization
+-                   for w in np.random.normal(size=(num_samples, embedding_dim))]
+-    projections = np.asarray(projections)
++    # PATCH (spatia perf): the 1000-row Python loop cost ~3.4 ms of the 7.2 ms
++    # SWD call on every training step. One broadcast over the same single
++    # np.random.normal draw removes the loop without changing a value; the
++    # projection matrix is bit-identical.
++    w = np.random.normal(size=(num_samples, embedding_dim))
++    projections = w / np.sqrt((w**2).sum(axis=1, keepdims=True))  # L2 normalization
+     return torch.from_numpy(projections).type(torch.FloatTensor).to(device)
+ 
+ 
+diff --git a/STAGE/model.py b/STAGE/model.py
+index 31eefb6..1ca19ab 100644
+--- a/STAGE/model.py
++++ b/STAGE/model.py
+@@ -193,6 +193,10 @@ def STAGE(
+         normed_fill_coor_df = fill_coor_df.copy()
+         normed_fill_coor_df = normed_fill_coor_df / coord_sf
+ 
++        # PATCH (spatia tb-stage): recovery never assigned X_dim upstream, so
++        # Encoder(gene_number, X_dim) raised UnboundLocalError. 2D coords -> 2.
++        X_dim = 2
++
+         normed_coor_df.to_csv(path1+"/coord.txt", header=0, index=0)
+         normed_fill_coor_df.to_csv(path1+"/fill_coord.txt", header=0, index=0)
+ 
+@@ -286,9 +290,9 @@ def STAGE(
+         if not relu:
+             generate_profile = np.clip(generate_profile, a_min=0, a_max=None)
+ 
+-        if experiment=='recovery':
+-            np.savetxt(save_path+"/fill_data.txt", generate_profile)
+-
++        # PATCH (spatia perf): fill_data.txt (181 MB, ~2.2 s of np.savetxt) was
++        # written here and read by nothing. generate_profile is still what the
++        # AnnData below is built from.
+         adata_stage = sc.AnnData(generate_profile)
+         adata_stage.obsm["coord"] = fill_coor_df.to_numpy()
+         adata_stage.var.index = used_gene
+diff --git a/STAGE/utils.py b/STAGE/utils.py
+index 7fe26fe..3af2049 100644
+--- a/STAGE/utils.py
++++ b/STAGE/utils.py
+@@ -69,16 +69,21 @@ def generation_coord_10x(
+             coor_df: Spatial location of original data.
+             fill_coor_df: Spatial location of generated data.
+     """
+-    coor_df = pd.DataFrame(adata.obsm[name])
+-
+-    coor_df_1 = pd.DataFrame(adata.obsm[name])
++    # PATCH (spatia tb-stage): pandas 2 builds these frames as views of the
++    # same buffer, so the first column assignment rewrote every frame and
++    # drop_duplicates collapsed the fill grid back to the input spots --
++    # generation returned the input slice instead of a denser one. copy=True
++    # gives each frame its own block; a read-only input buffer also works.
++    coor_df = pd.DataFrame(adata.obsm[name], copy=True)
++
++    coor_df_1 = pd.DataFrame(adata.obsm[name], copy=True)
+     coor_df_1.iloc[:, 1] = coor_df_1.iloc[:, 1] + 2 / 3
+ 
+-    coor_df_2 = pd.DataFrame(adata.obsm[name])
++    coor_df_2 = pd.DataFrame(adata.obsm[name], copy=True)
+     coor_df_2.iloc[:, 0] = coor_df_2.iloc[:, 0] + 1
+     coor_df_2.iloc[:, 1] = coor_df_2.iloc[:, 1] + 1 / 3
+ 
+-    coor_df_3 = pd.DataFrame(adata.obsm[name])
++    coor_df_3 = pd.DataFrame(adata.obsm[name], copy=True)
+     coor_df_3.iloc[:, 0] = coor_df_3.iloc[:, 0] + 1
+     coor_df_3.iloc[:, 1] = coor_df_3.iloc[:, 1] - 1 / 3
+ 
+@@ -104,15 +109,17 @@ def generation_coord_ST(
+             coor_df: Spatial location of original data.
+             fill_coor_df: Spatial location of generated data.
+     """
+-    coor_df = pd.DataFrame(adata.obsm[name])
++    # PATCH (spatia tb-stage): see generation_coord_10x -- without copy=True
++    # the four frames share one buffer and the grid collapses to the input.
++    coor_df = pd.DataFrame(adata.obsm[name], copy=True)
+ 
+-    coor_df_1 = pd.DataFrame(adata.obsm[name])
++    coor_df_1 = pd.DataFrame(adata.obsm[name], copy=True)
+     coor_df_1.iloc[:, 1] = coor_df_1.iloc[:, 1] + 0.5
+ 
+-    coor_df_2 = pd.DataFrame(adata.obsm[name])
++    coor_df_2 = pd.DataFrame(adata.obsm[name], copy=True)
+     coor_df_2.iloc[:, 0] = coor_df_2.iloc[:, 0] + 0.5
+ 
+-    coor_df_3 = pd.DataFrame(adata.obsm[name])
++    coor_df_3 = pd.DataFrame(adata.obsm[name], copy=True)
+     coor_df_3.iloc[:, 0] = coor_df_3.iloc[:, 0] + 0.5
+     coor_df_3.iloc[:, 1] = coor_df_3.iloc[:, 1] + 0.5
+ 
+@@ -233,7 +240,9 @@ def generate_coord_random(adata,
+     min_dist = np.min(dist_with_spot, axis=1)
+     fill_coor_df = fill_coor_df[min_dist <= rad_off]
+ 
+-    fill_coor_df = pd.concat([coor_df, fill_coor_df], 0)
++    # PATCH (spatia tb-stage): pandas 2 made `axis` keyword-only; the old
++    # positional form raised TypeError and made higher_res unreachable.
++    fill_coor_df = pd.concat([coor_df, fill_coor_df], axis=0)
+     fill_coor_df.index = range(fill_coor_df.shape[0])
+ 
+     fill_coor_df.columns = ["x", "y"]

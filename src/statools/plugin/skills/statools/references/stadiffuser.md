@@ -1,0 +1,114 @@
+# stadiffuser
+
+## Use when
+- The user asks to simulate another slice of the same tissue at the
+  same coordinates: the DDPM samples a latent per spot and the
+  autoencoder decodes it into expression.
+- The user wants the autoencoder's latent and reconstruction alongside
+  the generated slice, and the denoiser's noise-prediction loss, to
+  judge whether either half trained.
+- The user asks whether a generator is merely a coordinate lookup: the
+  real latent is returned next to the sampled one for that comparison.
+
+## Not for
+- Denoising the measured spots: the sample is a fresh draw at the input
+  coordinates, not a cleaned copy of the input; use stage's recovery
+  mode for denoised expression at the measured spots.
+- Domain detection or cell typing: no clustering runs here, so there is
+  no `n_domains` and no ARI; use stagate or stamarker for domains.
+- Spatially variable genes: use stavag, which tests genes against
+  coordinates and reports a p-value.
+- A 3-D stack or a section far larger than 3,431 spots: the
+  `sinusoidal3d` conditioning is not ported, and the autoencoder's
+  attention is dense over spots (n x n buffers), while upstream's
+  mini-batch path is not part of this entry.
+
+## Writes
+- `data.obsm['STADIFFUSER']`: the `(n_spots, 32)` sampled latent.
+- `data.obsm['STADIFFUSER_latent']`: the `(n_spots, 32)`
+  autoencoder latent the denoiser trained on.
+- `data.layers['STADIFFUSER_sampled']`: the sampled expression at the
+  input's width; columns outside the selected HVG set are NaN, because
+  the models cover only that set. This is a fresh draw, not a denoised
+  copy of `data.X`.
+- `data.layers['STADIFFUSER_recon']`: the autoencoder's
+  reconstruction, at the input's width with the same NaN rule.
+- `data.uns['STADIFFUSER_summary']`: the same summary the array form
+  returns -- both loss traces, the in-sample recon Pearson, the graph
+  statistics and what is model-inferred.
+- `data.uns['statools']`: the provenance and the run record.
+  The array form returns the same arrays in a `StadiffuserResult`.
+
+Measured facts, and what is not claimed
+  On DLPFC 151676 (3,431 spots x 3,000 genes) at radius 150 the port's
+  graph is edge-for-edge identical to the tutorial's
+  `uns['spatial_net']`: 23,397 directed edges including self-loops. At
+  2,000 autoencoder epochs the median per-gene reconstruction Pearson is
+  0.111 against the authors' own model at 0.100 and a PCA(32) ceiling of
+  0.132 (the best linear decoder of the authors' latent is 0.123); at the
+  default 30 epochs it is 0.005 against the authors' 0.003. The denoiser's
+  loss falls 1.3336 -> 0.2793 in 100 steps against a predict-zero score of
+  ~1.003. The tutorial prints no reconstruction or sample-quality number
+  -- it shows a denoised map and a Pearson violin -- so this entry reports
+  an in-sample reconstruction readout and the training losses. It does not claim
+  a held-out, denoising, ARI or tissue-comparison score for the sample.
+
+The measured matrix is log-normalised and cut to 3,000 HVGs, while the
+authors' `cli.py` feeds the h5ad's raw counts to the autoencoder (0.057
+against 0.111 at 2,000 epochs). The autoencoder is trained without dropout,
+where upstream draws a mask per batch; the denoiser sees the autoencoder's
+latent directly, where upstream min-max normalises it to [-1, 1] and
+denormalises after sampling; and every step sees all spots through one
+fixed graph, where upstream uses `NeighborLoader` mini-batches.
+
+```python
+>>> import numpy as np
+>>> gx, gy = np.meshgrid(np.arange(12) * 100.0, np.arange(10) * 100.0)
+>>> coords = np.stack([gx.ravel(), gy.ravel()], axis=1)
+>>> rng = np.random.RandomState(0)
+>>> x = rng.poisson(2.0, size=(120, 300)).astype(np.float32)
+>>> x[:, :30] += 3.0
+>>> res = stadiffuser({"x": x, "coords": coords}, n_epochs=10,
+...                   n_hvg=500, n_denoise_steps=2, n_sampling_steps=10)
+>>> res.latent.shape, res.sampled.shape, res.gene_index.size
+((120, 32), (120, 300), 300)
+>>> res.provenance["tool"], res.provenance["seed"]
+('stadiffuser', 1234)
+```
+
+## Parameters
+
+| name | type | default | range | what it is |
+| --- | --- | --- | --- | --- |
+| `data` | Any | required |  | AnnData-like object with obs/obsm/layers and spot coordinates, or a dict with 'x' (n x G float32 counts), 'coords' (n x 2), and optionally 'genes'. |
+| `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. Exactly two columns are used. |
+| `radius` | int | `150` | 1 .. 1000 | Radius-graph cutoff in coordinate units. The default is the tutorial's rad_cutoff=150 on Visium pixels, where the L2 run's graph is edge-for-edge identical to the tutorial's uns['spatial_net']; on another platform 150 may be the wrong unit and the graph is refused with a radius measured on this slice instead. |
+| `n_epochs` | int | `30` | 10 .. 5000 | Autoencoder epochs. The default is the L2 driver's tracer (30), whose measured reconstruction is 0.005; the row's 0.111 is at 2,000 epochs, so raise this for a usable latent rather than reading the default as a quality number. |
+| `n_denoise_steps` | int | `100` | 1 .. 5000 | Training batches for the denoiser, one batch per step (all spots). 100 is the L2 driver's measured budget; the authors' cli runs 1,000 epochs of NeighborLoader batches. |
+| `n_sampling_steps` | int | `1000` | 10 .. 1000 | DDPM steps used to sample the latent. 1000 is the tutorial's DDPMScheduler; a shorter value calls set_timesteps, which applies the denoiser at larger jumps than it was trained for, so it is a different trajectory rather than a prefix of the 1000-step one. |
+| `n_hvg` | int | `3000` | 500 .. 10000 | Genes the autoencoder, the denoiser and the sampled matrix cover; clamped to the input's gene count. Columns outside this set are not modelled. |
+| `hvg_flavor` | str | `seurat` | seurat, seurat_v3 | 'seurat' ranks normalised variance and needs only numpy; 'seurat_v3' ranks raw counts with scanpy's LOESS and needs statools[prep]. The L2 row was measured with 'seurat'. |
+| `division` | float | `125.0` | 1.0 .. 10000.0 | Divisor that turns coordinates into the denoiser's positional codes: q = round((coord - per-axis min) / division), which must stay inside the 1000-row table. The default is the tutorial's value on Visium pixels; another unit is refused with a division measured on this slice. |
+| `seed` | int | `1234` |  | Seed for the autoencoder weights, the denoiser weights, the training noise draws and the sampling noise; same-seed runs repeat on this device path. |
+
+## Choosing the defaults
+
+The defaults below are choices, not facts of the method. Leaving one means saying what made it the value for this slice.
+
+- `radius` -- 1.1--3 x the measured `nn_p50`; aim 1.5--2.5.
+- `n_epochs` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py: 30 epochs is its default; at 2,000 the port's median per-gene recon Pearson is 0.111 against the authors' 0.100 and a PCA(32) ceiling of 0.132; stadiffuser/cli.py --autoencoder-max-epochs defaults to 500.
+- `n_denoise_steps` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py measured loss 1.3336 -> 0.2793 in 100 steps, against a predict-zero score of ~1.003; stadiffuser/cli.py --denoiser-max-epochs defaults to 1000.
+- `n_sampling_steps` -- no computable basis; name the evidence: DDPMScheduler(num_train_timesteps=1000) is the tutorial's scheduler, and pipeline.simulate iterates its timesteps; kernels/stadiffuser.py set_timesteps: 1000 // n, descending.
+- `n_hvg` -- no computable basis; name the evidence: the tutorial h5ad already carries 3,000 HVGs; tools/run_l2_stadiffuser.py prepares 3,000 with stagate._prepare(..., 'seurat'); the L2 row's 0.111 is a 3,000-gene number.
+- `hvg_flavor` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py calls _prepare(..., 'seurat'); the tutorial's h5ad arrives already subset to 3,000 HVGs.
+- `division` -- no computable basis; name the evidence: stadiffuser/cli.py --new-spatial-division defaults to 125; tools/run_l2_stadiffuser.py quantizes with division 125 and prints the largest code against pos_enc's 1000 rows.
+- `seed` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py constructs RandomState(1234) and uses it for both halves.
+
+## Returns
+
+`Any`
+
+## Where it lives
+
+`statools.stadiffuser` -- the schema above is emitted from this signature, so
+`python -m statools schema stadiffuser` is the authoritative copy at call time.

@@ -1,0 +1,36 @@
+--- a/STAGATE_pyG/Train_STAGATE.py
++++ b/STAGATE_pyG/Train_STAGATE.py
+@@ -87,8 +87,12 @@
+         optimizer.step()
+     
+     model.eval()
+-    z, out = model(data.x, data.edge_index)
+-    
++    # Inference only: nothing below backpropagates, so tracking this forward
++    # would allocate an autograd graph and hold every activation on the GPU
++    # until the caller drops it. The training loop above is untouched.
++    with torch.no_grad():
++        z, out = model(data.x, data.edge_index)
++
+     STAGATE_rep = z.to('cpu').detach().numpy()
+     adata.obsm[key_added] = STAGATE_rep
+ 
+
+--- a/STAGATE_pyG/gat_conv.py
++++ b/STAGATE_pyG/gat_conv.py
+@@ -7,7 +7,14 @@
+ import torch.nn.functional as F
+ from torch.nn import Parameter
+ import torch.nn as nn
+-from torch_sparse import SparseTensor, set_diag
++try:
++    from torch_sparse import SparseTensor, set_diag
++except ImportError:  # spatia: the SparseTensor edge_index path is never taken
++    # Every card passes a dense LongTensor edge_index. Without this the
++    # import alone pulls torch-sparse and torch-scatter (~89 MB) and, on a
++    # machine without a compiler, fails before any graph is built.
++    SparseTensor = type(None)
++    set_diag = None
+ from torch_geometric.nn.dense.linear import Linear
+ from torch_geometric.nn.conv import MessagePassing
+ from torch_geometric.utils import remove_self_loops, add_self_loops, softmax

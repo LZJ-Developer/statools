@@ -1,0 +1,82 @@
+diff --git a/STAligner/mnn_utils.py b/STAligner/mnn_utils.py
+index ab9c55d..02825c0 100644
+--- a/STAligner/mnn_utils.py
++++ b/STAligner/mnn_utils.py
+@@ -1,11 +1,19 @@
++import os
++
+ import numpy as np
+ import pandas as pd
+ 
+ from sklearn.neighbors import NearestNeighbors
+-from annoy import AnnoyIndex
++try:  # optional ANN backend; exact sklearn kNN is used when it is absent
++    from annoy import AnnoyIndex
++except ImportError:
++    AnnoyIndex = None
+ import itertools
+ import networkx as nx
+-import hnswlib
++try:  # optional ANN backend; exact sklearn kNN is used when it is absent
++    import hnswlib
++except ImportError:
++    hnswlib = None
+ 
+ # Modified from https://github.com/lkmklsmn/insct
+ def create_dictionary_mnn(adata, use_rep, batch_name, k = 50, save_on_disk = True, approx = True, verbose = 1, iter_comb = None):
+@@ -85,7 +93,13 @@ def nn_approx(ds1, ds2, names1, names2, knn=50):
+     p = hnswlib.Index(space='l2', dim=dim)
+     p.init_index(max_elements=num_elements, ef_construction=100, M = 16)
+     p.set_ef(10)
+-    p.add_items(ds2)
++    # hnswlib builds the index with one background thread per CPU by default,
++    # and the parallel build is not order-stable: three builds from identical
++    # input gave three different indexes, which changed the mutual-nearest-
++    # neighbour set and with it every downstream label (measured: 1,543/2,400
++    # labels differed between two same-seed runs at 1,200 spots, 0/2,400 with
++    # one thread). SPATIA_DETERMINISTIC=0 restores the parallel build.
++    p.add_items(ds2, num_threads=1 if os.environ.get("SPATIA_DETERMINISTIC", "1") != "0" else -1)
+     ind,  distances = p.knn_query(ds1, k=knn)
+     match = set()
+     for a, b in zip(range(ds1.shape[0]), ind):
+@@ -134,7 +148,7 @@ def nn_annoy(ds1, ds2, names1, names2, knn = 20, metric='euclidean', n_trees = 5
+ 
+ 
+ def mnn(ds1, ds2, names1, names2, knn = 20, save_on_disk = True, approx = True):
+-    if approx: 
++    if approx and hnswlib is not None:
+         # Find nearest neighbors in first direction.
+         # output KNN point for each point in ds1.  match1 is a set(): (points in names1, points in names2), the size of the set is ds1.shape[0]*knn
+         match1 = nn_approx(ds1, ds2, names1, names2, knn=knn)#, save_on_disk = save_on_disk)
+diff --git a/STAligner/train_STAligner.py b/STAligner/train_STAligner.py
+index 4b73729..6913279 100644
+--- a/STAligner/train_STAligner.py
++++ b/STAligner/train_STAligner.py
+@@ -104,7 +104,7 @@ def train_STAGATE(adata, hidden_dims=[512, 30], n_epochs=1000, lr=0.001, key_add
+ 
+ def train_STAligner(adata, hidden_dims=[512, 30], n_epochs=1000, lr=0.001, key_added='STAligner',
+                     gradient_clipping=5., weight_decay=0.0001, margin=1.0, verbose=False,
+-                    random_seed=666, iter_comb=None, knn_neigh=100,
++                    random_seed=666, iter_comb=None, knn_neigh=100, save_loss=False,
+                     device=torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')):
+     """\
+     Train graph attention auto-encoder and use spot triplets across slices to perform batch correction in the embedding space.
+
+--- a/STAligner/gat_conv.py
++++ b/STAligner/gat_conv.py
+@@ -7,7 +7,14 @@
+ import torch.nn.functional as F
+ from torch.nn import Parameter
+ import torch.nn as nn
+-from torch_sparse import SparseTensor, set_diag
++try:
++    from torch_sparse import SparseTensor, set_diag
++except ImportError:  # spatia: the SparseTensor edge_index path is never taken
++    # Every card passes a dense LongTensor edge_index. Without this the
++    # import alone pulls torch-sparse and torch-scatter (~89 MB) and, on a
++    # machine without a compiler, fails before any graph is built.
++    SparseTensor = type(None)
++    set_diag = None
+ from torch_geometric.nn.dense.linear import Linear
+ from torch_geometric.nn.conv import MessagePassing
+ from torch_geometric.utils import remove_self_loops, add_self_loops, softmax
