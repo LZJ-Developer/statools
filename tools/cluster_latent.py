@@ -19,7 +19,7 @@ import numpy as np
 from sklearn.cluster import KMeans
 from sklearn.metrics import adjusted_rand_score
 
-from statools.stagate import _cluster
+from statools.stagate import DEFAULT_ENGINE, _cluster
 
 
 def main(argv):
@@ -36,10 +36,10 @@ def main(argv):
     if lim:
         keep = keep & (np.arange(z.shape[0]) < lim)
     # mclust's agglomerative start is the cost; the closed-form one is exact.
-    mclust, info = _cluster(z[keep], k, None)
+    mclust, info = _cluster(z[keep], k, DEFAULT_ENGINE)
     km = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(z[keep])
     print(f"{path}: {keep.sum()} scored rows of {z.shape[0]}, latent dim {z.shape[1]}")
-    print(f"{'mclust-EEE':>12s}  ARI {adjusted_rand_score(truth[keep], mclust):.4f}  "
+    print(f"{'mclust_eee':>12s}  ARI {adjusted_rand_score(truth[keep], mclust):.4f}  "
           f"{info.get('method')} converged={info.get('converged')} "
           f"iters={info.get('iterations')}")
     print(f"{'k-means':>12s}  ARI {adjusted_rand_score(truth[keep], km):.4f}")

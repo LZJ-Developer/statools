@@ -1,7 +1,7 @@
 """Where stacame loses the human layers: the input, or the joint step?
 
-The port's joint run gives human ARI 0.11 against the tutorial's 0.644 while
-the mouse half matches (0.418 vs 0.423). Two very different causes produce
+An early joint run gave human ARI 0.11 and mouse 0.418; the tutorial's numbers
+are human 0.423 and mouse 0.644. Two very different causes produce
 that pattern, and they are cheap to tell apart: cluster each species on its
 **own** expression. If the human matrix is already inseparable alone, the joint
 step is not the suspect -- the input (the homolog block, the HVG block, or the

@@ -26,10 +26,15 @@ RANGES = {"n_domains": (2, 20), "n_epochs": (10, 2000), "dim": (8, 256),
           "lr": (1e-5, 1e-1), "decay": (0.0, 1.0),
           "spatial_weight": (0.0, 5.0), "spatial_neighbors": (1, 20),
           "radius": (1e-9, 1e9), "shards": (1, 200), "pn_r": (1, 50)}
-TYPES = {"spatial_key": "str", "n_domains": "int", "n_epochs": "int",
+TYPES = {"spatial_key": "str", "n_domains": "int | None", "n_epochs": "int",
          "dim": "int", "seed": "int", "lr": "float", "decay": "float",
          "spatial_weight": "float", "spatial_neighbors": "int",
-         "shards": "int", "pn_r": "int"}
+         "shards": "int", "pn_r": "int", "cluster": "str",
+         "cluster_name": "str | None"}
+ENUMS = {"cluster": ["mclust_eee"]}
+# The default is the tutorial's count; passing None asks the engine's sweep,
+# and the record has to say which of the two happened.
+DEFAULTS = {"n_domains": 7}
 class Verdict:
     def __init__(self):
         self.n = self.failed = 0
@@ -79,6 +84,12 @@ def check_schema(V):
             ge, le = RANGES[name]
             V.claim(f"  {name}: range is {ge}..{le}",
                     p.get("ge") == ge and p.get("le") == le, p)
+        if name in ENUMS:
+            V.claim(f"  {name}: enum is {ENUMS[name]}",
+                    p.get("enum") == ENUMS[name], p)
+        if name in DEFAULTS:
+            V.claim(f"  {name}: default is the tutorial's {DEFAULTS[name]}",
+                    p["default"] == DEFAULTS[name], p.get("default"))
     doc = inspect.getdoc(seareg) or ""
     V.claim("docstring carries Use when / Not for / Writes / an example",
             all(s in doc for s in ("Use when", "Not for", "Writes", ">>>")))
@@ -90,10 +101,9 @@ def check_schema(V):
 
 
 def check_errors(V):
-    data, truth = fixture()
+    data, _truth = fixture()
     try:
-        seareg({"x": data["x"]}, n_domains=3, n_epochs=10,
-               cluster=lambda z, k: truth)
+        seareg({"x": data["x"]}, n_domains=3, n_epochs=10)
     except ToolError as exc:
         V.claim("a missing coordinate matrix raises missing_spatial",
                 exc.code == "missing_spatial", exc.code)
@@ -103,7 +113,7 @@ def check_errors(V):
     empty = np.zeros((120, 50), np.float32)
     try:
         seareg({"x": empty, "coords": np.zeros((120, 2))}, n_domains=3,
-               n_epochs=10, cluster=lambda z, k: truth[:120])
+               n_epochs=10)
     except ToolError as exc:
         V.claim("an all-zero matrix raises no_open_peaks",
                 exc.code == "no_open_peaks", exc.code)
@@ -113,7 +123,7 @@ def check_errors(V):
     small = (np.ones((50, 20), np.float32))
     try:
         seareg({"x": small, "coords": np.zeros((50, 2))}, n_domains=3,
-               n_epochs=10, cluster=lambda z, k: truth[:50])
+               n_epochs=10)
     except ToolError as exc:
         V.claim("fewer than 100 spots raises too_few_spots",
                 exc.code == "too_few_spots", exc.code)
@@ -122,7 +132,7 @@ def check_errors(V):
 
     genes = {**data, "peaks": [f"gene{i}" for i in range(data["x"].shape[1])]}
     try:
-        seareg(genes, n_domains=3, n_epochs=10, cluster=lambda z, k: truth)
+        seareg(genes, n_domains=3, n_epochs=10)
     except ToolError as exc:
         V.claim("gene names are refused as a peak axis",
                 exc.code == "invalid_peak_names", exc.code)
@@ -133,8 +143,7 @@ def check_errors(V):
     bad[:10] = 1.0
     bad[-1, 0] = 1.0
     try:
-        seareg(data, motifs=bad, n_domains=3, n_epochs=10,
-               cluster=lambda z, k: truth)
+        seareg(data, motifs=bad, n_domains=3, n_epochs=10)
     except ToolError as exc:
         V.claim("motif rows off the peak axis raise motif_peak_mismatch",
                 exc.code == "motif_peak_mismatch", exc.code)
@@ -146,7 +155,7 @@ def check_end_to_end(V):
     data, truth = fixture()
     t0 = time.perf_counter()
     res = seareg(data, n_domains=3, n_epochs=10, shards=4, dim=32,
-                 cluster=lambda z, k: truth)
+                 cluster=lambda z, k: truth, cluster_name="test_truth")
     secs = time.perf_counter() - t0
     print(f"  e2e: 120 spots, 300 peaks, 10 epochs in {secs:.2f} s")
     V.claim("returns a Result dataclass", isinstance(res, Result))
@@ -165,7 +174,7 @@ def check_end_to_end(V):
     V.claim("provenance records the resolved parameters",
             prov["params"]["seed"] == 1234 and prov["params"]["dim"] == 32
             and prov["params"]["shards"] == 4
-            and prov["params"]["cluster"] == "callable"
+            and prov["params"]["cluster"] == "test_truth"
             and prov["params"]["motifs"] is False, prov.get("params"))
     V.claim("provenance records the device and the upstream commit",
             bool(prov.get("device")) and len(prov.get("upstream_commit", "")) >= 7,
@@ -205,7 +214,7 @@ def check_motifs(V):
     motifs[np.arange(2, n_peaks, 5), 2] = 1
     res = seareg(data, motifs=motifs, motif_names=list("abcdef"),
                  n_domains=3, n_epochs=10, shards=4, dim=32,
-                 cluster=lambda z, k: truth)
+                 cluster=lambda z, k: truth, cluster_name="test_truth")
     block = res.summary["motifs"]
     V.claim("the motif term runs when a matrix is supplied",
             block is not None and block["n"] == 6 and block["edges"] > 0, block)
@@ -232,7 +241,7 @@ def check_in_place(V):
     data, truth = fixture()
     fake = Fake(data["x"], data["coords"], data["peaks"])
     seareg(fake, n_domains=3, n_epochs=10, shards=4, dim=32,
-           cluster=lambda z, k: truth)
+           cluster=lambda z, k: truth, cluster_name="test_truth")
     V.claim("the object form writes SEAREG, seareg_domain and the summary",
             fake.obsm["SEAREG"].shape == (120, 32)
             and len(fake.obs["seareg_domain"]) == 120

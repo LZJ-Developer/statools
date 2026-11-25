@@ -34,9 +34,15 @@ from tests import SKIP
 # The card's parameter window; the emitted schema must carry exactly this.
 RANGES = {"n_domains": (2, 20), "radius": (1, 1000),
           "n_epochs": (10, 5000), "n_hvg": (500, 10000)}
-ENUMS = {"hvg_flavor": ["seurat", "seurat_v3"]}
-TYPES = {"spatial_key": "str", "n_domains": "int", "n_epochs": "int",
-         "n_hvg": "int", "hvg_flavor": "str", "seed": "int"}
+ENUMS = {"hvg_flavor": ["seurat", "seurat_v3"], "cluster": ["mclust_eee"]}
+TYPES = {"spatial_key": "str", "n_domains": "int | None", "n_epochs": "int",
+         "n_hvg": "int", "hvg_flavor": "str", "seed": "int",
+         "cluster": "str", "cluster_name": "str | None"}
+# n_domains defaults to the tutorial's own count -- a convention every ARI
+# benchmark fixes, and the record says so in those words. radius has no default
+# because it is derived from the slice.
+DEFAULTS_NONE = ("radius",)
+DEFAULTS = {"n_domains": 7}
 
 
 class Verdict:
@@ -93,6 +99,12 @@ def check_schema(V):
                     p.get("ge") == ge and p.get("le") == le, p)
         if name in ENUMS:
             V.claim(f"  {name}: enum is {ENUMS[name]}", p.get("enum") == ENUMS[name], p)
+        if name in DEFAULTS_NONE:
+            V.claim(f"  {name}: default is None, so the tool never picks it",
+                    p["default"] is None, p.get("default"))
+        if name in DEFAULTS:
+            V.claim(f"  {name}: default is the tutorial's {DEFAULTS[name]}",
+                    p["default"] == DEFAULTS[name], p.get("default"))
     V.claim("summary is the docstring's first line and non-empty",
             bool(spec["summary"]) and spec["summary"] == (stagate.__doc__ or "").strip().split("\n")[0])
     doc = inspect.getdoc(stagate) or ""
@@ -119,7 +131,8 @@ def check_errors(V):
 def check_end_to_end(V):
     data, truth = fixture()
     t0 = time.perf_counter()
-    res = stagate(data, n_domains=3, n_epochs=30, cluster=lambda z, k: truth)
+    res = stagate(data, n_domains=3, n_epochs=30, cluster=lambda z, k: truth,
+                  cluster_name="test_truth")
     secs = time.perf_counter() - t0
     print(f"  e2e: 600 spots, 300 genes, 30 epochs in {secs:.2f} s")
     V.claim("returns a Result dataclass", isinstance(res, Result))
@@ -139,9 +152,13 @@ def check_end_to_end(V):
     V.claim("provenance records the resolved parameters",
             prov.get("seed") == 42 and prov["params"]["seed"] == 42
             and prov["params"]["hvg_flavor"] == "seurat"
-            and prov["params"]["cluster"] == "callable"
+            and prov["params"]["cluster"] == "test_truth"
             and 1 <= prov["params"]["radius"] <= 1000
             and prov["params"]["n_hvg"] <= 300, prov.get("params"))
+    V.claim("the run record carries the clustering engine by name",
+            prov["record"]["params"]["cluster"]
+            == {"value": "test_truth", "rule": "caller-supplied callable"},
+            prov.get("record", {}).get("params", {}).get("cluster"))
     V.claim("provenance records the adapter and the upstream commit",
             bool(prov.get("device")) and len(prov.get("upstream_commit", "")) >= 7,
             (prov.get("device"), prov.get("upstream_commit")))
@@ -155,13 +172,10 @@ def check_end_to_end(V):
 
 
 def check_empty_graph(V):
-    data, truth = fixture()
-
-    def cluster(z, k):
-        return truth
+    data, _truth = fixture()
 
     try:
-        stagate(data, radius=1, n_domains=3, n_epochs=10, cluster=cluster)
+        stagate(data, radius=1, n_domains=3, n_epochs=10)
     except ToolError as exc:
         V.claim("a too-small radius raises empty_graph", exc.code == "empty_graph",
                 exc.code)
@@ -171,8 +185,7 @@ def check_empty_graph(V):
         if not isinstance(retry, int):
             return
         try:
-            again = stagate(data, radius=retry, n_domains=3, n_epochs=10,
-                            cluster=cluster)
+            again = stagate(data, radius=retry, n_domains=3, n_epochs=10)
         except ToolError as second:
             V.claim("re-running with retry_with['radius'] does not raise empty_graph",
                     second.code != "empty_graph", second.code)
@@ -194,27 +207,55 @@ def check_clustering_engine(V):
         labels, info = _mclust_labels(z.astype(np.float32), 3)
         V.claim("the real mclust engine partitions three separated blobs",
                 labels.shape == (150,) and sorted(set(labels.tolist())) == [0, 1, 2]
-                and info["method"] == "mclust-EEE", info)
+                and info["method"] == "mclust_eee", info)
     else:
         V.skip("the real mclust engine partitions three separated blobs "
                "(mclust_py is absent: pip install statools[cluster]); the "
                "no-engine assertion below still covers the installed behaviour")
 
-    data, _truth = fixture()
+    data, truth = fixture()
+
+    try:
+        stagate(data, n_domains=3, n_epochs=10, cluster=lambda z, k: truth)
+    except ToolError as exc:
+        V.claim("an unnamed cluster callable is refused",
+                exc.code == "invalid_clustering_method"
+                and "cluster_name" in exc.fix, (exc.code, exc.fix))
+    except Exception as exc:  # noqa: BLE001 - any other failure is the finding
+        V.claim("an unnamed cluster callable is refused", False,
+                f"{type(exc).__name__}: {exc}")
+    else:
+        V.claim("an unnamed cluster callable is refused", False, "no error")
+
+    try:
+        stagate(data, n_domains=3, n_epochs=10, cluster="kmeans")
+    except ToolError as exc:
+        V.claim("an engine name that is not implemented is refused",
+                exc.code == "invalid_clustering_method"
+                and "mclust_eee" in exc.fix, (exc.code, exc.fix))
+    except Exception as exc:  # noqa: BLE001 - any other failure is the finding
+        V.claim("an engine name that is not implemented is refused", False,
+                f"{type(exc).__name__}: {exc}")
+    else:
+        V.claim("an engine name that is not implemented is refused", False,
+                "no error")
+
     saved = sys.modules.get("mclust_py", _ABSENT)
     sys.modules["mclust_py"] = None  # makes `import mclust_py` raise ImportError
     try:
-        stagate(data, n_domains=3, n_epochs=10, cluster=None)
+        stagate(data, n_domains=3, n_epochs=10)
     except ToolError as exc:
-        V.claim("cluster=None without an engine raises unknown_clustering_engine",
+        V.claim("the default engine without mclust_py raises "
+                "unknown_clustering_engine",
                 exc.code == "unknown_clustering_engine"
                 and "[cluster]" in exc.fix, (exc.code, exc.fix))
     except Exception as exc:  # noqa: BLE001 - any other failure is the finding
-        V.claim("cluster=None without an engine raises unknown_clustering_engine",
+        V.claim("the default engine without mclust_py raises "
+                "unknown_clustering_engine",
                 False, f"{type(exc).__name__}: {exc}")
     else:
-        V.claim("cluster=None without an engine raises unknown_clustering_engine",
-                False, "no error")
+        V.claim("the default engine without mclust_py raises "
+                "unknown_clustering_engine", False, "no error")
     finally:
         if saved is _ABSENT:
             del sys.modules["mclust_py"]
@@ -240,7 +281,7 @@ def check_in_place(V):
     x = rng.poisson(2.0, size=(180, 600)).astype(np.float32)
     adata = Fake(x, coords)
     out = stagate(adata, n_domains=3, n_epochs=10, n_hvg=500,
-                  cluster=lambda z, k: truth)
+                  cluster=lambda z, k: truth, cluster_name="test_truth")
     V.claim("the object form writes into the object and returns it", out is adata)
     V.claim("obs['domain'], obsm['STAGATE'] are written",
             adata.obs["domain"].shape == (180,)
@@ -253,7 +294,7 @@ def check_in_place(V):
             layer.shape)
     V.claim("uns['statools'] carries the provenance",
             adata.uns["statools"]["tool"] == "stagate"
-            and adata.uns["statools"]["params"]["cluster"] == "callable")
+            and adata.uns["statools"]["params"]["cluster"] == "test_truth")
 
 
 class _Absent:

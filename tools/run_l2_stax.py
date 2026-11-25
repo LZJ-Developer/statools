@@ -39,7 +39,7 @@ from sklearn.metrics import adjusted_rand_score
 
 from statools.kernels.stax import Stax
 from statools.prep import prepare
-from statools.stagate import _cluster, _graph
+from statools.stagate import DEFAULT_ENGINE, _cluster, _graph
 
 ROOT = str(root())
 TUTORIAL_MEAN = 0.5763                 # stax tutorial 1, twelve-section mean
@@ -107,7 +107,7 @@ def one_section(section, epochs, seed, dump_dir=None):
     for _ in range(epochs):
         model.step()
     z = model.dev.read("mu", (matrix.shape[0], model.HL)).astype(np.float64)
-    labels, _ = _cluster(z, N_DOMAINS[section], None)
+    labels, _ = _cluster(z, N_DOMAINS[section], DEFAULT_ENGINE)
     labels = np.asarray(labels)
     seconds = time.perf_counter() - t0
 

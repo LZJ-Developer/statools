@@ -38,6 +38,10 @@ def labels(path, obs_names):
 
 def main(argv):
     n_epochs = int(argv[1]) if len(argv) > 1 else 1000
+    # `auto` leaves the count to the engine's BIC sweep over 4..12 -- the
+    # product's default path -- so the L2 number can be read against what the
+    # tool would do on its own, not only against a count we passed in.
+    auto = len(argv) > 2 and argv[2] == "auto"
     adata = ad.read_h5ad(SPOTS)
     truth = labels(TRUTH, list(adata.obs_names))
     keep = truth != ""
@@ -45,14 +49,26 @@ def main(argv):
           f"{keep.sum()} with a published layer label, {len(set(truth[keep]))} layers")
 
     t0 = time.perf_counter()
-    stagate(adata, n_domains=7, n_epochs=n_epochs, n_hvg=3000, seed=42)
+    stagate(adata, n_domains=None if auto else 7, n_epochs=n_epochs,
+            n_hvg=3000, seed=42)
     seconds = time.perf_counter() - t0
 
     pred = np.asarray(adata.obs["domain"])
     ari_all = adjusted_rand_score(truth[keep], pred[keep])
+    provenance = adata.uns.get("statools", {}) if hasattr(adata, "uns") else {}
+    clustering = (provenance.get("record", {}).get("params", {})
+                  .get("n_domains", {}))
     print(f"\n{'tutorial (tf1)':>22s}  ARI {TUTORIAL_ARI:.4f}")
     print(f"{'port (this run)':>22s}  ARI {ari_all:.4f}   "
           f"{adata.n_obs} spots, {n_epochs} epochs, {seconds:.1f} s")
+    print(f"{'domain count':>22s}  {clustering.get('value')} "
+          f"({clustering.get('rule')})")
+    if clustering.get("evidence", {}).get("bic"):
+        evidence = clustering["evidence"]
+        print(f"{'BIC curve':>22s}  {evidence['bic']}")
+        print(f"{'resolved':>22s}  {evidence['resolved']} "
+              f"margin {evidence['bic_margin']} ambiguous "
+              f"{evidence['ambiguous_frac']}")
     print(f"{'domain sizes':>22s}  {np.bincount(pred).tolist()}")
     print(f"{'truth sizes':>22s}  "
           f"{np.bincount(np.unique(truth[keep], return_inverse=True)[1]).tolist()}")

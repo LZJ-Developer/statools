@@ -26,7 +26,7 @@ from _data import data
 from sklearn.metrics import adjusted_rand_score
 
 from statools.kernels.stagate_epoch import Epoch
-from statools.stagate import _cluster, _graph, _prepare, _resolve_radius
+from statools.stagate import DEFAULT_ENGINE, _cluster, _graph, _prepare, _resolve_radius
 
 SPOTS = data("dlpfc/DLPFC_151507.h5ad")
 TRUTH = (data("tutorial/stagate/Data/DLPFC_annotations/151507_truth.txt"))
@@ -95,7 +95,7 @@ def main(argv):
             ep.epoch()
         ep.bind()
         z = ep.dev.read("z", (matrix.shape[0], 30), ep.b)
-        labels, _summary = _cluster(z, N_DOMAINS, None)
+        labels, _summary = _cluster(z, N_DOMAINS, DEFAULT_ENGINE)
         member_labels.append(np.asarray(labels))
         ari_m = adjusted_rand_score(truth[keep], np.asarray(labels)[keep])
         print(f"member {m} (seed {42 + m}): ARI {ari_m:.4f}")

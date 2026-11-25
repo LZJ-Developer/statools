@@ -2,19 +2,24 @@
 spots x 161 genes, annotated with the section's own cell types).
 
 The tutorial's reported number is **Accuracy 0.869 / Macro F1 0.596** for
-transferring a single-cell reference's labels onto these spots. That pipeline
-needs the 30,370-cell scRNA-seq reference, which is not in the local mirror, so
-this runs the graph half the reference feeds: the same heterogeneous graph
-(five relations: express, expressed_by, similar_to, the two self loops), the
-same three modules, and a **held-out split of the spots themselves**.
+transferring a single-cell reference's labels onto these spots. The 30,370-cell
+scRNA reference is on this machine
+(`viewer-datasets/tutorial/stamapper/hypothalamic_sc.h5ad`, 30,370 x 20,320,
+`obs['celltype']` with 12 types); what is missing is the port of upstream's
+heterogeneous-graph pipeline that consumes it. Until that port exists this runs
+the graph half the reference feeds: the same heterogeneous graph (five
+relations: express, expressed_by, similar_to, the two self loops), the same
+three modules, and this section's own annotation standing in for the
+reference's labels.
 
 Two deviations, both visible in the number:
 
 * the reference is replaced by the section's own annotation, so what is
   measured is not cross-platform transfer;
-* held-out spots are masked out of the loss through the head's per-class
-  weights (`set_labels(labels, weights)`) rather than removed from the graph --
-  they stay as nodes, which is what upstream's transductive setting does too.
+* there is no held-out split. The head's weights are per class, not per row
+  (``set_labels`` asserts ``(C,)``), so spots cannot be masked out of the loss;
+  the score is a transductive fit on labels the model saw, and the driver says
+  so where it prints.
 
     python tools/run_l2_stamapper.py [steps]
 """
@@ -31,8 +36,8 @@ from statools.kernels.stamapper import CGGC
 from statools.stagate import _graph, _prepare
 
 H5 = (data("tutorial/stamapper/MERFISH_hypothalamic_15.h5ad"))
-TUTORIAL = ("Accuracy 0.869 / Macro F1 0.596 (with the sc reference; "
-            "not reproducible without it)")
+TUTORIAL = ("Accuracy 0.869 / Macro F1 0.596 (cross-platform transfer; "
+            "upstream's pipeline over the sc reference)")
 RAD = 28.0          # `_resolve_radius` on this section's coordinates
 PER_CELL = 20       # expressed genes kept as edges per spot
 
@@ -108,8 +113,9 @@ def main(argv):
     print(f"transductive accuracy {acc:.4f}  macro F1 {f1:.4f}")
     print(f"\n{'tutorial':>22s}  {TUTORIAL}")
     print(f"{'port':>22s}  transductive accuracy {acc:.4f} on the section's "
-          f"own annotation; no sc reference on this machine, so this is a fit "
-          f"on labels the model saw, not cross-platform transfer")
+          f"own annotation; the sc reference is present on this machine but "
+          f"the pipeline that consumes it is not ported, so this is a fit on "
+          f"labels the model saw, not cross-platform transfer")
     return 0
 
 

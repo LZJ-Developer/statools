@@ -20,8 +20,8 @@ clustering uses ``mclust_py`` only when it is installed.
 """
 from __future__ import annotations
 
+import inspect
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
@@ -29,6 +29,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from statools import _clustering, _graph
+from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -80,6 +81,83 @@ def _package_version() -> str:
         return "0+unknown"
 
 
+def _rule(name, value) -> str:
+    """Whether ``value`` is the signature's default, carried through unchanged.
+
+    Read off the signature rather than restated here: a second copy of the
+    defaults would be a second place to keep them, and the record's whole point
+    is that "this was the default, not a choice" is visible.
+    """
+    dflt = inspect.signature(stagate).parameters[name].default
+    return "tool default (unchanged)" if value == dflt else "caller"
+
+
+def _domains_rule(n_domains) -> str:
+    """What the record says about the count.
+
+    The default is the tutorial's own count, and saying "tool default" would
+    hide that it is a convention copied from one dataset rather than something
+    read off this slice. A count chosen by the engine carries its clause; a
+    count typed by the caller says so.
+    """
+    if n_domains is None:
+        return "engine's BIC sweep (see evidence)"
+    dflt = inspect.signature(stagate).parameters["n_domains"].default
+    return ("the tutorial's count (comparable to a published ARI)"
+            if n_domains == dflt else "caller")
+
+
+def _params_record(spatial_key, n_domains, radius_used, p50, n_epochs, n_hvg,
+                   hvg_flavor, seed, cluster_engine, selected_hvgs,
+                   cluster_rule=None, clustering=None) -> dict:
+    """The params half of the record, each value next to the rule behind it.
+
+    ``radius`` is the one that matters most: a radius derived from the slice's
+    own spacing and a radius copied from a tutorial are the same number type
+    and different claims, and only the record separates them. ``cluster_engine``
+    is the resolved name, never the raw callable: the engine is part of the
+    result, so the record carries the name that produced the domains.
+    ``n_domains`` is the same problem one step further: a count the engine chose
+    and a count the caller typed are both ints, so when the engine chose, the
+    rule is the clause it chose under and the evidence is the curve it chose
+    from.
+    """
+    radius = (_record.param(int(radius_used), "caller") if p50 is None else
+              _record.param(int(radius_used), "2 x median NN spacing",
+                            {"nn_p50": round(float(p50), 6)}))
+    if n_domains is None and clustering:
+        domains = _record.param(
+            int(clustering.get("n_domains") or 0),
+            clustering.get("n_domains_rule",
+                           "mclust EEE BIC over a pre-declared sweep"),
+            {"bic": clustering.get("bic"),
+             "bic_margin": clustering.get("bic_margin"),
+             "ambiguous_frac": clustering.get("ambiguous_frac"),
+             "resolved": clustering.get("resolved"),
+             "why_unresolved": clustering.get("why_unresolved")})
+    else:
+        domains = _record.param(int(n_domains), _domains_rule(n_domains))
+    return {
+        "spatial_key": _record.param(spatial_key,
+                                     _rule("spatial_key", spatial_key)),
+        "n_domains": domains,
+        "radius": radius,
+        "n_epochs": _record.param(int(n_epochs), _rule("n_epochs", n_epochs)),
+        "n_hvg": _record.param(int(n_hvg), _rule("n_hvg", n_hvg),
+                               {"selected": int(selected_hvgs)}),
+        "hvg_flavor": _record.param(hvg_flavor,
+                                    _rule("hvg_flavor", hvg_flavor)),
+        "seed": _record.param(int(seed), _rule("seed", seed)),
+        "cluster": _record.param(
+            cluster_engine,
+            cluster_rule or _rule("cluster", cluster_engine)),
+        "model": _record.param(
+            {"hidden": [HIDDEN, LATENT], "lr": LR,
+             "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP},
+            "the vendored Trainer's constants (upstream ae1158c)"),
+    }
+
+
 @tool
 def stagate(
     data: Annotated[Any, Param(
@@ -90,13 +168,18 @@ def stagate(
     spatial_key: Annotated[str, Param(
         description="obsm key holding the spot coordinates, in the slice's own "
                     "coordinate units.")] = "spatial",
-    n_domains: Annotated[int, Param(
-        description="Number of domains to partition the section into. Fitted "
-                    "once at exactly this count, with no BIC search.",
+    n_domains: Annotated[int | None, Param(
+        description="Number of domains to partition the section into. The "
+                    "default is the count the authors' tutorial uses, which is "
+                    "the convention every ARI benchmark in this field fixes. "
+                    "None asks the engine's BIC sweep over G in 4..12 to "
+                    "choose instead -- measured on DLPFC 151676, BIC picks 11 "
+                    "where the annotation has 7, so treat that path as a "
+                    "reading, not a recovery of the tissue's own count.",
         ge=2, le=20,
         basis={"kind": "claim", "evidence": [
             "an obs column whose levels you would accept as the answer",
-            "a sweep that records the value chosen and why it stopped",
+            "the tutorial's count, so an ARI is comparable to a published one",
             "a stated biological prior"]})] = 7,
     radius: Annotated[int | None, Param(
         description="Radius-graph cutoff in coordinate units. None derives it "
@@ -129,9 +212,20 @@ def stagate(
     seed: Annotated[int, Param(
         description="Seed for the autoencoder's initial weights; same-seed runs "
                     "are repeatable.")] = 42,
-    cluster: Annotated[Callable[[np.ndarray, int], np.ndarray] | None, Param(
-        description="Optional (embedding, n_domains) -> labels callable. When "
-                    "None the mclust_py engine (EEE) is used.")] = None,
+    cluster: Annotated[str, Param(
+        description="Clustering engine that turns the embedding into domains. "
+                    "'mclust_eee' is the engine the tutorials use; it is the "
+                    "default. The engine is part of the result: quote it with "
+                    "every domain number, because another engine partitions "
+                    "the same embedding differently. A callable is accepted "
+                    "for tests and doctests only and must be named with "
+                    "cluster_name.",
+        choices=_clustering.ENGINES)] = _clustering.DEFAULT_ENGINE,
+    cluster_name: Annotated[str | None, Param(
+        description="Name recorded for a custom cluster callable. Required "
+                    "when cluster is callable and refused when cluster names "
+                    "a built-in engine; the name travels in the run record "
+                    "next to the domains it produced.")] = None,
 ) -> Any:
     """Identify spatial domains: train a graph-attention autoencoder on a spot graph, then cluster its 30-d embedding.
 
@@ -158,6 +252,13 @@ def stagate(
           the selected HVG set are NaN, because the model only covers that set.
         The array form returns the same three arrays in a :class:`Result`.
 
+    The clustering engine is part of the result. ``cluster`` names it
+    (``"mclust_eee"``, the tutorials' engine, is the default) and
+    ``provenance['params']['cluster']`` carries the resolved name; quote that
+    name whenever you quote a domain count or an ARI, because another engine
+    partitions the same embedding differently. A callable is a test hook and
+    must be named with ``cluster_name``.
+
     >>> import numpy as np
     >>> rng = np.random.RandomState(0)
     >>> centres = np.array([[0.0, 0.0], [200.0, 0.0], [100.0, 170.0]])
@@ -166,7 +267,8 @@ def stagate(
     >>> x = rng.poisson(2.0, size=(120, 300)).astype(np.float32)
     >>> x[:, :60] += blob[:, None] * 3.0
     >>> res = stagate({"x": x, "coords": coords}, n_domains=3, n_epochs=20,
-    ...               n_hvg=500, cluster=lambda z, k: blob)
+    ...               n_hvg=500, cluster=lambda z, k: blob,
+    ...               cluster_name="test_blob")
     >>> res.embedding.shape, res.denoised.shape, res.labels.shape
     ((120, 30), (120, 300), (120,))
     >>> sorted(set(res.labels.tolist()))
@@ -175,6 +277,12 @@ def stagate(
     ('stagate', 42)
     """
     t0 = time.perf_counter()
+
+    # Refuse an unknown engine or an unnamed callable before the training
+    # budget is spent on producing an embedding nothing will partition.
+    cluster_engine = _clustering.resolve(cluster, name=cluster_name)[1]
+    cluster_rule = ("caller-supplied callable" if callable(cluster)
+                    else _rule("cluster", cluster))
 
     x, coords, target, n_vars = _read_input(data, spatial_key)
     n = x.shape[0]
@@ -188,7 +296,12 @@ def stagate(
     z, rec, device = _train(xs, src, dst, int(n_epochs), int(seed))
     denoised = _denoise(rec, n)
 
-    labels, clustering = _cluster(z, int(n_domains), cluster)
+    labels, clustering = _cluster(z, n_domains, cluster,
+                                  name=cluster_name)
+    # Whether the count was asked for or chosen is the whole point of the
+    # record, so the caller's value is kept before the resolved one replaces it.
+    n_domains_requested = n_domains
+    n_domains = int(clustering["n_domains"])
 
     graph_stats = {
         "radius": int(radius_used),
@@ -223,7 +336,7 @@ def stagate(
             "n_hvg": int(k),
             "hvg_flavor": hvg_flavor,
             "seed": int(seed),
-            "cluster": "callable" if cluster is not None else "mclust_py",
+            "cluster": cluster_engine,
         },
         "model": {"hidden": [HIDDEN, LATENT], "lr": LR,
                   "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP},
@@ -232,6 +345,24 @@ def stagate(
         "graph": graph_stats,
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
+    provenance["record"] = _record.build(
+        tool="stagate",
+        params=_params_record(spatial_key, n_domains_requested, radius_used, p50,
+                              n_epochs, n_hvg, hvg_flavor, seed,
+                              cluster_engine, k, cluster_rule, clustering),
+        inputs={"x": _record.digest(x), "coords": _record.digest(coords)},
+        outputs={"embedding": _record.digest(z),
+                 "denoised": _record.digest(denoised),
+                 "labels": _record.digest(np.asarray(labels, np.int64))},
+        device=device,
+        model_inferred=("embedding", "denoised", "labels"),
+        determinism={
+            "class": "seed_sensitive",
+            "note": "a different seed refits the weights; no run-to-run "
+                    "envelope has been measured for this tool",
+        },
+        upstream_commit=UPSTREAM_COMMIT,
+    )
 
     if target is None:  # the array form
         return Result(embedding=z, denoised=denoised, labels=labels,
@@ -349,14 +480,32 @@ def _normalise(x):
 
 
 def _prepare(x, n_hvg, flavor):
-    """``(matrix, gene_index)``: the model's input columns, in gene order."""
+    """``(matrix, gene_index)``: the model's input columns, in gene order.
+
+    The order is the tutorial's, and it differs by flavor -- easy to get wrong,
+    and when it is wrong the matrix is plausible but not the one upstream
+    trains on:
+
+    * ``seurat`` ranks variance on the **normalised full** matrix, so the
+      library-size total is the spot's whole library and the model's columns
+      are a slice of that matrix;
+    * ``seurat_v3`` ranks raw counts, so the subset comes first and its
+      normalisation divides by the *subset's* total -- upstream's own order.
+
+    Normalising the subset in the ``seurat`` case divides every gene by a
+    smaller total and inflates the matrix: on DLPFC 151676 that is max 6.58
+    instead of 6.11, and ARI 0.4533 instead of 0.6163 against the published
+    layers. ``prep.prepare`` documents the same distinction.
+    """
+    x = np.asarray(x, np.float32)
     idx = _prep.select_hvg(x, int(n_hvg), flavor)
     if idx.size < 2:
         raise ToolError(
             "too_few_hvgs", f"only {idx.size} gene(s) were selected",
             fix="raise n_hvg or pass a matrix with more genes",
         )
-    return np.ascontiguousarray(_normalise(np.asarray(x, np.float32)[:, idx])), idx
+    matrix = _normalise(x[:, idx]) if flavor == "seurat_v3" else _normalise(x)[:, idx]
+    return np.ascontiguousarray(matrix), idx
 
 
 def _scanpy_hvg(x, k):
@@ -503,9 +652,11 @@ def _denoise(rec, n):
 
 # ------------------------------------------------------------- clustering
 # The engine is shared with SEAREG; the old names stay bound here because the
-# L2 drivers import them from this module.
+# L2 drivers import them from this module, and `DEFAULT_ENGINE` keeps those
+# drivers from spelling the engine name a second time.
 _cluster = _clustering.cluster
 _mclust_labels = _clustering.mclust_labels
+DEFAULT_ENGINE = _clustering.DEFAULT_ENGINE
 
 
 # ---------------------------------------------------------------- write

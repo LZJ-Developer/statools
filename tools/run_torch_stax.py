@@ -108,14 +108,14 @@ def ari(argv):
     """The statools side: cluster an upstream latent with the port's engine."""
     from sklearn.metrics import adjusted_rand_score
 
-    from statools.stagate import _cluster
+    from statools.stagate import DEFAULT_ENGINE, _cluster
 
     z = np.load(argv[argv.index("--ari") + 1])
     mu = z["mu"].astype(np.float64)
     truth = np.asarray(z["truth"]).astype(str)
     keep = truth != ""
     n_domains = int(z["n_domains"]) if "n_domains" in z.files else 7
-    labels, info = _cluster(mu, n_domains, None)
+    labels, info = _cluster(mu, n_domains, DEFAULT_ENGINE)
     labels = np.asarray(labels)
     ari = adjusted_rand_score(truth[keep], labels[keep])
     print(f"upstream latent, {info['method']}  ARI {ari:.4f} raw")

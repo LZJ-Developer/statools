@@ -196,19 +196,19 @@ def main(argv):
     # a driver makes when it scores its own clustering instead of the tutorial's.
     from sklearn.cluster import KMeans
 
-    from statools.stagate import _cluster
+    from statools.stagate import DEFAULT_ENGINE, _cluster
 
     z = np.asarray(z, np.float64)
     out = f"/tmp/staligner_z_{data}_{epochs}_{pretrain}_{prep}.npz"
     np.savez(out, z=z, truth=truth, keep=keep, slices=slices)
     print(f"latent -> {out}")
-    labels, info = _cluster(z[keep], N_DOMAINS, None)
+    labels, info = _cluster(z[keep], N_DOMAINS, DEFAULT_ENGINE)
     km = KMeans(n_clusters=N_DOMAINS, n_init=10, random_state=0).fit_predict(z[keep])
     seconds = time.perf_counter() - t0
 
     ari = adjusted_rand_score(truth[keep], labels)
     print(f"\n{'tutorial':>22s}  ARI {tutorial_ari:.4f}")
-    print(f"{'port (mclust-EEE)':>22s}  ARI {ari:.4f}   {epochs} epochs "
+    print(f"{'port (mclust_eee)':>22s}  ARI {ari:.4f}   {epochs} epochs "
           f"({pretrain} plain + {epochs - pretrain} triplet), {seconds:.1f} s")
     if not kmeans_only:
         print(f"{'  same latent, k-means':>22s}  ARI "

@@ -1,7 +1,10 @@
 """L2 for stacame on tutorial T4 (MERFISH human1 + mouse1, cross-species).
 
-The tutorial's number for this pair is **ARI 0.644 (human) / 0.423 (mouse)**
-after `mclust` at 9 classes on the joint latent. What this runs is the ported
+The tutorial's number for this pair is **ARI 0.644 (mouse) / 0.423 (human)**
+after `mclust` at 9 classes on the joint latent, read off cell 12 of
+`Tutorials/Tutorial4_Cortex_MERFISH.ipynb`: that loop iterates `adata_dict` in
+`species_section_ids` order (Mouse, then Human), prints 0.644 then 0.423, and
+the UMAP titles it draws name Mouse first. What this runs is the ported
 joint step, wired the way `prepare_joint_training` wires it: model A is a
 `STACAME_Decoder` over the pretrain latent (30 -> merge_X), model B an
 autoencoder over the 32-d joint PCA, and both read one edge list.
@@ -65,7 +68,7 @@ FILES = {
     "human": f"{ROOT}/Human/MERFISH_Fang2022Conservation_human1_modified.h5ad",
     "mouse": f"{ROOT}/Mouse/MERFISH_Fang2022Conservation_mouse1_modified.h5ad",
 }
-TUTORIAL = {"human": 0.644, "mouse": 0.423}
+TUTORIAL = {"mouse": 0.644, "human": 0.423}
 N_DOMAINS = 7
 # the tutorial clusters with `mclust` at the annotation count, 9: cell 12's
 # output reads "'Mclust' model object: (EEE,9)" for both species
@@ -178,6 +181,10 @@ def main(argv):
     n_hvg = int(argv[2]) if len(argv) > 2 else T4["n_top_genes"]
     n_homo = int(argv[3]) if len(argv) > 3 else T4["homo_n_top_genes"]
     mnn_mode = argv[5] if len(argv) > 5 else "homolog"
+    # The tutorial leaves random_seed at 666; `--seed N` measures the spread
+    # without editing the constant (the acceptance row quotes both).
+    if "--seed" in argv:
+        T4["seed"] = int(argv[argv.index("--seed") + 1])
 
     homo = pd.read_csv(f"{ROOT}/Mouse_Human.tsv", sep="\t")
     pairs = [(m, h) for m, h in zip(homo["Gene name"].astype(str),

@@ -3,7 +3,10 @@
 The tutorial prints no number -- it shows a Pearson boxplot over the 3,000
 HVGs -- so the bar is the tutorial's protocol on the tutorial's input, with
 the tutorial's parameters (`down_ratio=0.5`, `coord_sf=77`, `batch_size=512`,
-`seed=1234`, `w_recon=w_w=w_l1=0.1`):
+`seed=1234`, `w_recon=w_w=w_l1=0.1`). The budget is the one protocol value
+this does not take from the tutorial, which trains 10,000 epochs: the driver's
+default is 30 and the recorded port/upstream pair ran 200, so the pair measures
+agreement at a far smaller budget than the published fit.
 
 * coordinates are the 10x **array grid** (`array_col, array_row`), not the
   pixel `spatial` embedding, divided by 77 -- `utils.recovery_coord` and

@@ -84,6 +84,19 @@ def main(argv):
         ae_s = time.perf_counter() - t0
         print(f"AE: {ae_epochs} epochs in {ae_s:.1f} s, latent {z.shape}, "
               f"recon per-gene Pearson median {np.nanmedian(r):.3f}")
+        # That number means nothing without a ceiling: PCA to the same width is
+        # the best a 32-d linear decoder can do on this matrix, and the authors'
+        # own model lands at 0.100 here (run_torch_stadiffuser.py). Read it as a
+        # fraction of this, not against 1.
+        from sklearn.decomposition import PCA
+        width = min(z.shape[1], matrix.shape[0] - 1, matrix.shape[1])
+        pca = PCA(n_components=width, random_state=0)
+        ceiling = np.nanmedian(pearson_cols(
+            pca.inverse_transform(pca.fit_transform(matrix)).astype(np.float32),
+            matrix))
+        print(f"    ceiling: PCA({width}) on the same matrix is "
+              f"{ceiling:.3f} per-gene Pearson, so the recon reaches "
+              f"{100 * np.nanmedian(r) / ceiling:.0f}% of it")
     else:
         # the AE's SelfAttention is dense over spots (n x n) and its two
         # unpaced dispatches exceed the workgroup cap at this n; PCA stands in
