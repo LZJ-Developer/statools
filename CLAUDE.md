@@ -147,8 +147,9 @@ A tool is "wrapped" only when all five pieces exist (see `docs/api.md`):
 2. `@tool` registration in `_registry.py`, from which `describe()` and
    `python -m statools schema` emit the schema — **never hand-write a schema**;
 3. `ToolError(code, message, fix=..., retry_with=...)` for every failure path.
-   Codes must already be in `errors.CODES` (imported from the product's tool
-   cards); add the code there before using it;
+   Codes must already be in `errors.CODES`; this package owns that list -- add
+   the code to `errors.RAISED` in the same change that raises it, and
+   `tests/check_codes.py` keeps the two in step;
 4. a docstring with summary, `Use when`, `Not for`, `Writes`;
 5. a contract test `tests/check_<tool>_api.py`;
 6. a router row in `statools._skill.ROUTES` (the question it answers), which is

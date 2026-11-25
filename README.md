@@ -1,318 +1,166 @@
 # statools
 
-**将课题组空间组学算法沉淀为一套可验证的 torch-free 移植方法：共享 WGSL 执行层、统一数据契约、四级验证体系，以及可供研究者和 Agent 调用的接口。**
+把课题组 14 条空间组学算法做成一套能直接调用的 Python 包：numpy 主机侧 + WGSL 设备计算，
+不需要 torch、CUDA runtime 或 nvcc。
 
-项目预计覆盖 14 个算法，SEAREG 纳入其中；每个算法都是这套方法的实例。项目的长期资产，是新算法也能沿用的计算、封装与验证流程。
-基础运行依赖为 NumPy 与 wgpu，GPU 路径无需 PyTorch、CUDA runtime 或 nvcc。
-当前版本为 `0.1.0`（Alpha）；14 条算法线已有不同范围的引擎实现，其中 3 个已有公开入口；SEAREG 当前覆盖部分计算路径。
+**结论**：14 条算法各有一个公开入口，全部可以从 `import statools` 调到；其中 9 条在作者自己的
+教程数据和参数上复现了作者的数字（L2），3 条跑通但没有作者数值可对，2 条卡在
+尚未移植的那一半流程上。每一次调用都写出输入摘要、参数规则和确定性类别，不写判决。
 
-```text
-可验证的 torch-free 移植方法
-├── 约束：NumPy 主机侧 + WGSL GPU 计算，wgpu 访问设备
-├── 复用：core 共享执行机制，prep 逐步统一预处理
-├── 证据：unit → L0 → L0t → L2，分别回答不同问题
-└── 契约：类型化签名、自动 schema、可修复错误、两种输入形式
-```
+## 先看这张表
 
-## 为什么做
+每条算法线要回答两个问题：
 
-课题组的空间组学算法来自彼此独立的上游仓库，模型环境、预处理和调用方式各不相同。
-部署需要处理 torch/CUDA 依赖；重复编写的预处理容易产生不同的数据语义；训练能运行，
-也不足以证明公式和科学结论正确。
+- **算法对不对**：同一份输入分别喂给上游实现和这里的实现，比对一步的前向、每一个梯度、
+  以及一次参数更新（下称"对拍"）。
+- **结果对不对**：在作者自己的教程数据和参数上跑一遍，看数字是不是作者那个数（下称 L2）。
 
-本项目要回答：**如何摆脱 torch/CUDA 运行依赖，同时保留算法语义，并让调用方能够判断结果是否可信？**
-答案包含四个部分：显式重写计算、复用共同机制、分级验证、约束输入输出与失败行为。
+两列都过，这条线才算可用。下表 L2 一栏除非注明，都是 ARI（聚类与作者标注的一致度，1 为完全
+一致）；"已测·无对照"指教程本身不印数字，只能核对形状与规模。
 
-## 快速开始
+| 算法 | 公开入口 | 对拍对象 | L2 参照 → 结果 | 状态 |
+| --- | --- | --- | --- | --- |
+| STAGATE | `stagate` | 设备端一个训练 epoch 与 numpy 参考逐张量比对（`check_epoch`） | 教程 0.60 → **0.6163**（151676） | 已复现 |
+| STAX | `stax` | 一步前向 + 全部参数梯度（`check_stax`），跨步（`check_stax_steps`） | 12 切片均值，上游 `Model.fit` 0.5305 → **0.5143**（平滑后 0.5579 / 0.5407） | 已复现 |
+| STAMarker | `stamarker` | 分类器一步 + 显著性（`check_stamarker`） | 教程五成员 0.5282 → 成员均值 **0.5124**、共识 **0.5229** | 已复现 |
+| STAligner | `staligner` | triplet 与整个 epoch（`check_staligner`）；MNN 对上游 `create_dictionary_mnn`（`check_mnn`） | 教程 0.6260 → **0.6080**；同一 latent 换 k-means 是 0.3241 | 已复现 |
+| STACAME | `stacame` | MMD/判别器（`check_stacame`），联合步 vs float64（`check_stacame_step`） | 教程 0.644（mouse）/ 0.423（human）→ 三 seed：mouse **0.7335**、human **0.4766**（均值） | 已复现（差在 seed 波动内） |
+| STAMapper | `stamapper` | 有监督模块一步（`check_stamapper`） | 教程 0.869 / 0.596 是 scRNA→ST 迁移；参考数据在（30,370 细胞、12 类），消费它的 pipeline 未移植 → 转导 **0.7277 / 0.6056** | 未完成：迁移那一半未移植 |
+| STALocator | `stalocator` | 对抗核心（`check_stalocator`）、localization 半（`check_stalocator_site`）、GW 对 POT（`check_gw`） | 教程不印数字：两半各 5,000 步跑通，输出是到最近 spot 的映射与距离表 | 已测·无对照 |
+| STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 环（`check_stamo_loop`），guidance 图对上游 | 教程级运行要走 torch runner，本包只跑宿主侧与一步；指导图作为输入被摘要 | 未完成 |
+| STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch；编码往返 0.159 / 0.158） | 已复现（0.035 解码器差 + 预算差未解释） |
+| STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`） | 作者模型同矩阵 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
+| STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
+| STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程完全一致 | 已测·无对照 |
+| STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，78/67 个 DVG，并集 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
+| SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`），adaptive depth gate（`check_seareg_gate*`） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46498（bpr 越低越好） | 已复现（motif 隐层未移植） |
 
-需要 Python ≥ 3.11。模型计算需要可用的 GPU 后端与驱动；本项目主要验证 Vulkan 路径。
-纯主机函数和 unit 测试无需设备。安装 Python 包不会替你安装系统显卡驱动；
-本包可安装也不代表所有操作系统和显卡组合均已验证。
+**9 条已复现，3 条有测量但没有作者数值可对，2 条未完成。**
+未完成的两条缺的是流程而不是数据：STAMapper 的 scRNA 参考在本机，缺消费它的迁移 pipeline；
+STAMO 的教程级运行需要 torch 环境，本包覆盖的是宿主侧装配与一步计算。
 
-以下从本仓库安装，不以 PyPI 上已存在同名发行版为前提。
+运行命令、数据来源和每个数的复算口径在 [验收记录](docs/acceptance.md)。
 
-### 使用 pip
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[prep,cluster]'
-python -m statools doctor
-python -m statools schema
-```
-
-### 使用 uv
-
-只需要安装到虚拟环境时：
-
-```bash
-uv venv --python 3.11
-uv pip install -e '.[prep,cluster]'
-.venv/bin/python -m statools doctor
-.venv/bin/python -m statools schema
-```
-
-在自己的 uv 项目中使用本地库：
-
-```bash
-uv add '/absolute/path/to/statools[prep,cluster]'
-uv run python -m statools doctor
-```
-
-上述两条路径安装的是同一个标准 Python 包。发布后可分别使用
-`python -m pip install 'statools[prep,cluster]'` 或 `uv add 'statools[prep,cluster]'`。
-
-### 调用公开工具
+## 怎么调用
 
 ```python
 import statools
 
-# adata 由调用方加载，包含表达矩阵及 obsm['spatial'] 坐标。
-ad = statools.stagate(
-    adata, spatial_key="spatial", n_domains=7, n_epochs=1000, seed=42,
-)
-embedding = ad.obsm["STAGATE"]
-domains = ad.obs["domain"]
+# 域划分
+statools.stagate(adata)                                   # 域、嵌入、去噪矩阵
+statools.stax(adata)                                      # 同一协议，换 DLPFC 切片
+statools.stamarker(adata, n_domains=7, n_members=5)       # 域 + 每个域的 marker
+
+# 跨切片 / 跨物种对应
+statools.staligner({"a": a, "b": b})                      # 多切片联合嵌入
+statools.stacame({"human": h, "mouse": m}, homolog_map=map)
+
+# 参考映射
+statools.stalocator(sc_adata, st_adata)                   # scRNA → 空间参考映射
+statools.stamapper(adata)                                 # 图侧；迁移侧待移植
+
+# 多模态与重建
+statools.seareg(peaks_adata)                              # spot × peak 图
+statools.stamo({"rna": rna, "atac": atac}, guidance=edges)
+statools.stage(adata)                                     # 由坐标恢复表达
+statools.stadiffuser(adata)                               # 扩散去噪 + 自编码器
+statools.stascan(adata, image_dir)                        # H&E 切片分类
+
+# 动力学与基因模块
+statools.stavelo(adata)                                   # spliced/unspliced 速率
+statools.stavag(adata, var_names=names)                   # DVG/TVG + 基因模块
 ```
 
-当前公开函数：`statools.stagate`、`statools.stalocator`、`statools.stacame`。
-参数与默认值以 `python -m statools schema <tool>` 为准。
+除 `stamarker` 外都可以不传 `n_domains`：默认值是教程自己的那个数。论文之间比 ARI 时 k 和
+对照都是固定的，改默认值会让两边的数不可比。要引擎替你读一个数就传 `None`（见下）。
+`statools.stax` 的默认 7 是教程在十二条切片里八条上的数，151669-151672 用 5。
+参数与默认值以 `python -m statools schema <tool>` 为准；schema 由签名生成，不另存一份。
 
-## 算法能力版图
+## 三个设计决定
 
-下表按主要用途归类，部分算法跨多个任务。引擎覆盖不等于端到端工具已交付。
+### 1. torch-free：省掉的是部署，不是精度
 
-| 能力方向 | 算法 | 实现范围或主要用途 |
-| --- | --- | --- |
-| 空间表征与区域识别 | STAGATE、STAX、STAMarker | 图自编码、双头 VAE、分类与显著图 |
-| 数据整合与映射 | STAligner、STACAME、STAMapper、STALocator、STAMO | 跨切片、跨物种、参考映射及多模态整合 |
-| 生成与表达重建 | STAGE、STADiffuser | 编解码、Wasserstein 项、扩散采样与自编码器 |
-| 图像辅助分析 | STASCAN | VGG16 分类链及其训练计算 |
-| 动态与变异基因 | STAVelo、STAVAG | 速率与 cosine 项；空间变异基因和基因模块 |
-| spot–peak 图表征 | SEAREG | 两层 LightGCN、分组采样 BPR、反向传播、加权 ego L2、空间项与多切片 adaptive depth gate；公开入口 `statools.seareg` 已接（单切片：域与嵌入），尚缺 motif 隐层 |
+前向、反向、优化器都在 WGSL 里显式实现，没有 autograd 后备。代价是每个梯度都要单独验证
+（这就是对拍那一列的由来），收益是把 torch/CUDA 整棵树从部署里拿掉：直接依赖只有 numpy 和 wgpu。
+性能不是这条线的目标，每个任务的耗时见验收记录。
 
-`kernels/` 中的实现范围因算法而异：有完整训练回合，也有模型步骤或采样链。
-教程驱动位于 `tools/run_l2_<tool>.py`，算法与验收细节见 [验收记录](docs/acceptance.md)。
+### 2. 参数不是魔法数
 
-## 约束：torch-free 如何落地
+`n_domains` 的默认值是**教程自己的那个数**，并且记录把它写全：`rule: "the tutorial's
+count (comparable to a published ARI)"`。把它标成"教程的数"而不是"工具默认"，读者才知道它是
+沿用约定、不是从这个切片量出来的。调用方传别的值，记录就写 `rule: "caller"`。
 
-- 主机侧使用 NumPy；模型 GPU 计算以 WGSL 编写，通过 wgpu 调度，主要经 Vulkan 访问 GPU。
-- 前向、反向和优化器更新显式实现，没有 autograd 后备，因此必须逐项验证梯度与参数更新。
-- 基础直接依赖只有 `numpy` 与 `wgpu`；包括传递依赖的安装体积随版本、平台而变。
-- buffer 常驻设备、bind group 缓存和分块矩阵乘法用于降低调度与计算成本。
-  **部署简化与算术一致是目标，性能需要逐任务测量。**
+`n_domains=None` 是显式的另一条路：让 mclust EEE 在预声明区间 4..12 上拟合、BIC 取最大，
+整条曲线、与次优的差、后验模糊比例一起进记录，并标出这个选择算不算数。它是"看看引擎怎么读"，
+不是"替你判断组织几层"——在 DLPFC 151676 上 BIC 选 11（注释是 7），轮廓系数选 4，
+bootstrap 稳定性选 12，三个准则没有一个落在真值上。
 
-### 依赖边界
+`stamarker` 也沿用教程的数，但只能显式给定，不能传 `None`：它的成员与共识必须切在同一个
+数上，逐成员扫会改变共分配率的分母。
+
+聚类引擎是命名而非可调用对象：`cluster="mclust_eee"`，因为同一份嵌入在 k-means 下 ARI 0.3241、
+在 mclust EEE 下 0.6080——引擎是结果的一部分，记录里必须带名字。
+
+### 3. 记录里没有判决
+
+`statools.run/1` 的清单只写证据：每个参数的值、规则、依据，输入（表达矩阵、坐标、以及
+调用方给的指导图）的 sha256，环境，确定性类别，以及哪些字段是模型推断。它**没有**
+`verdict` / `passed` / `audit` 字段——判决只能在调用方那边产生。两侧分开，才有"这个数出自
+哪次运行"和"这次运行可不可信"分别可查。
+
+## 依赖
+
+基础安装只有 `numpy` 和 `wgpu`。其余按用途懒加载，不装也能跑不相关的东西：
 
 | 安装项 | 用途 |
 | --- | --- |
-| 基础安装 | `numpy`、`wgpu` |
-| `[prep]` | scanpy、scikit-misc；例如 `seurat_v3` HVG |
-| `[knn]` | scikit-learn；MNN 的近邻搜索，以及 LSI 的 L1 归一化与随机 SVD |
-| `[cluster]` | pymclustR；mclust 聚类 |
-| `[lgbm]` | LightGBM；STAVAG 的提升树统计量 |
-| `[keras]` | 只装 `h5py`；读 STASCAN 上游 Keras VGG16 权重（HDF5）。**不安装 Keras / TensorFlow** |
-| `[check]` | 复现检查使用的外部参考依赖，部分检查还需上游源码或数据 |
+| 基础 | `numpy`、`wgpu` |
+| `[prep]` | scanpy、scikit-misc：`seurat_v3` 的 HVG |
+| `[knn]` | scikit-learn：MNN 近邻、LSI 的归一化与随机 SVD |
+| `[cluster]` | pymclustR：mclust 聚类（域划分的默认引擎） |
+| `[lgbm]` | LightGBM：STAVAG 的提升树统计量 |
+| `[keras]` | 只装 h5py，读 STASCAN 上游导出的 VGG16 权重；不装 Keras / TensorFlow |
 
-可选依赖在使用点惰性导入。STAVAG 保留 LightGBM，因为其统计量本身由提升树定义。
+判据是这条库承担的是不是真活：LightGBM 的统计量就是提升树本身，`seurat_v3` 就是 scanpy 的
+LOESS，mclust 就是 mclust。一个公式拉进整棵树的情况不在此列，那些手写。
 
-**依赖只做一次优化，那一次已经做完。** 收益来自把 torch/CUDA 换成 numpy + wgpu——一个数量级；
-除此之外不再为了"少一个依赖"去手写成熟实现，按 Amdahl，投入不在瓶颈上就没有回报。留下一条库的
-判据是它承担的是真活，而不是"一个公式拉进整棵树"：
-
-- **留下**：LightGBM（统计量就是提升树）、scanpy + scikit-misc（`seurat_v3` 的 LOESS）、
-  scikit-learn（MNN 的近邻、LSI 的归一化与 SVD）、mclust_py（EEE）、h5py（Keras 权重文件）。
-- **写出来**：只有在库的传递依赖远大于那一个公式时才值得。
-- **手写的部分不是为省依赖**：OT 方案与各损失的前向/反向手写，是因为没有 autograd、计算要
-  随图落在 WGSL 上——换成 Python 库也就跑不上设备。
-- **Keras 不是依赖**：它只是上游 STASCAN 训练那个 VGG16 时用的框架。本包用 `h5py` 读它导出的
-  权重文件（HDF5 里的一组 numpy 数组），把卷积层按 WGSL 跑；没有任何 `keras` / `tensorflow` 导入。
-
-两条与依赖数量无关、必须守住的约束：模块层只 import `numpy`（导入代价与崩溃面），可选库一律
-在使用点惰性导入（不装也能跑）。
-OT 求解器及模型损失由项目实现；绘图交给调用方，不引入 matplotlib/seaborn、
-numba、Cython 或自定义编译扩展。AnnData-like 通过鸭子类型接入，库不直接导入 anndata。
-
-## 复用：执行机制与数据契约
-
-| 层 | 位置 | 职责 |
-| --- | --- | --- |
-| 入口层 | `src/statools/<tool>.py` | 参数、数据检查、预处理、构图、训练编排、结果写回与溯源 |
-| 引擎层 | `src/statools/kernels/<tool>.py` | WGSL shader 与 Python 驱动类；实现算法特有计算 |
-| 共享层 | `src/statools/kernels/core.py` | Device、Graph、GEMM、卷积、规约、优化器与绑定缓存 |
-| 数据契约 | `src/statools/prep.py` | 归一化、HVG、PCA、LSI，以及 `Prep` 数据和状态 |
-
-`prep` 固定三条不变式：spot 行序保持输入顺序；选中基因的列序保持输入基因顺序；
-HVG 方法改变选中集合，不能隐式改变输出排列。
-
-STACAME T4 的排查说明，归一化顺序、物种输入块与矩阵行序都可能让正确内核得到错误结果。
-共享实现减少同类错误的重复入口；其自身仍需测试。当前 `stagate`、`stacame` 已使用共享
-预处理，`stalocator` 仍保留方法特有的预处理实现，迁移时必须保留上游语义。
-
-抽取纪律是：**第二个工具出现相同需求时再提取公共部件。**
-统一契约不要求所有算法采用相同的预处理参数与顺序。
-
-## 证据：分级验证，逐项声明完成度
-
-| 阶梯 | 回答的问题 | 参照物 | 当前证据 |
-| --- | --- | --- | --- |
-| unit | 纯主机逻辑是否正确，导入是否不建设备？ | 手写断言、隔离进程检查 | 本次核验 69/69 通过，约 1.9 s |
-| L0 | 是否计算同一个函数？ | 独立编写的 float64 实现 | 历史 README 记录 26 项全绿；新增检查后应重新统计 |
-| L0t | 是否与作者模型同权重、同输入单步一致？ | 上游 torch 前向、反向及参数更新 | 有逐算法脚本；判定及例外见验收记录 |
-| L2 | 是否复现真实教程的分析效果？ | 同数据、参数与种子的教程/上游结果 | STAGATE 有结果记录；其他工具有驱动，须逐项核实验收 |
-
-L0/L0t 的部分判据取自 float32 噪声底的 32 倍，另有检查采用明确声明的固定阈值。
-STASCAN 的 maxpool/ReLU 存在不连续点，需结合风险条目计数解释梯度差异。
-
-L0t 曾发现 L0 参考与移植共同误读的五类缺陷：STAX 的 KL 梯度、STAVelo 的两层传播行为、
-triplet anchor 梯度、STACAME 判别器梯度贡献，以及 STAMO 的损失权重与梯度路由。
-这说明独立参考和作者实现对拍互相补充，不能省略其中一层。
-
-已知边界包括：部分参考沿用移植初值；相同公式误读可能出现在对拍两侧；
-下游任务指标尚未系统比较；随机数流也不保证与 torch 逐位一致。
-
-### 已记录的教程结果
-
-| STAGATE 数据 | 本实现 ARI | 对照 | 范围 |
-| --- | ---: | --- | --- |
-| DLPFC 151673 | 0.5814 | 上游 torch pyG：0.5147 | 同一切片及指定设置 |
-| DLPFC 151676 | 0.6163 | Tutorial 1 公布值：约 0.60 | 3,431 个有标签 spot、1,000 epochs |
-
-这些是既有记录，本次文档整理未重跑。两个切片的标注与参数不同，不能平均，
-也不能据此认定其他算法通过 L2。**三个公开入口不等于三个已完成的 L2 验收。**
-
-### 运行检查
-
-在仓库根目录、安装本包的环境中执行：
+## 验证怎么跑
 
 ```bash
-python -m tests.quick                 # 无设备、无额外检查依赖
-python -m tests.check_epoch           # 一个 GPU 数值检查
-python -m tests.check_all             # 逐子进程运行，默认每项 900 s
-./scripts/ci_local.sh                 # lint + unit + 三个接口契约
-./scripts/ci_local.sh --full          # 另跑全部 check_*.py
+python -m tests.quick           # 无设备、无额外依赖
+python -m tests.check_all       # 逐子进程，默认每项 900 s
+./scripts/ci_local.sh           # lint + unit + 接口契约
+./scripts/ci_local.sh --full    # 另跑全部 check_*.py
 ```
 
-`ci_local.sh` 的 GPU 检查需要相应 extras、上游参考与驱动环境。
-L0t 使用独立的 torch 参考环境，不能把 torch 加回库的运行依赖。
-L2 使用机器本地配置的数据路径；`tools/` 不进入 wheel，但部分 checkout 检查依赖它。
-
-## 契约：让调用和失败都可解释
-
-- `@tool` 注册类型化函数，`describe()` 从签名及 `Annotated[..., Param(...)]` 生成 schema。
-- `ToolError(code, message, fix, retry_with)` 使用 55 个已定义失败码；未知码在构造时拒绝。
-- AnnData-like 输入就地写回并返回对象；数组字典输入返回工具自己的 `Result`。
-  两种输入共享结果语义，各工具的输出字段以 schema 与 docstring 为准。
-- `doctor` 返回设备及可选能力信息，`schema` 返回当前版本支持的工具与参数。
-- provenance 用于记录参数、输入形状和版本等运行信息。
-
-公开工具需同时具备：类型化签名、注册、结构化失败、包含使用边界与输出的 docstring，
-以及 API 契约检查。详细设计见 [API 文档](docs/api.md)。
-后续 API 设计与实现里程碑见 [ADR-0001](docs/adr/0001-human-and-agent-friendly-api.md)（拟采纳，尚未全部实现）。
-
-## 现状与下一步
-
-| 维度 | 已有 | 待补齐 |
-| --- | --- | --- |
-| 算法 | 14 条算法线的引擎，含 SEAREG 部分路径 | 按教程核实每条线的端到端覆盖范围；补齐 SEAREG 其余路径 |
-| 公开面 | stagate、stalocator、stacame | 其余 11 个公开工具及接口契约 |
-| 预处理 | `prep` 与两个入口的委托 | 其余入口、教程驱动逐项迁移；保留方法差异 |
-| 验证 | unit、数值对拍、上游对拍和部分教程证据 | 每工具版本化的 L2 结果与下游指标 |
-| 打包 | src 布局、Hatchling、extras、dev 组、本地 CI 脚本 | 干净环境产物验收、CHANGELOG、锁文件与发布记录 |
-
-SEAREG 已纳入 14 个算法的项目范围。实现分两处：`kernels/seareg.py` 承担传播、采样
-BPR、反向、加权 ego L2、空间项与 DNA/motif 块；`kernels/seareg_gate.py` 是 T6 的
-adaptive depth gate 几何与系数。三个检查分工：`tests/check_seareg.py` 对单切片目标与
-一步 Adam，`tests/check_seareg_gate.py` 对 gate 几何，`tests/check_seareg_gate_kernel.py`
-对带 gate 的前向与伴随式（链式法则对中心差分 2.61e-09，设备侧 ≤1.6e-07）。
-公开入口 `statools.seareg` 已接（单切片路径：域与嵌入）；motif 隐层（motif 活性）
-与 streamed/checkpointed loss 后端未做。
-
-L2 已有实测，数字与口径见 [验收记录](docs/acceptance.md) 的 SEAREG 一节：T6 多切片
-500 轮 bpr 0.15536（作者记录 0.15345），T1 300 轮 0.46498（记录 0.44455，差异来自
-初值 RNG，同初值对拍 5.1e-04）。驱动为 `tools/seareg_graphs.py`（建图）、
-`tools/run_l2_seareg.py`（内核）、`tools/run_torch_seareg.py`（torch 基线）与
-`tools/seareg_domains.py`（作者自己的域读出）。
-文档中的旧计数和状态需按实际运行持续更新；脚本存在只表明有验证入口。
-
-下一步优先迁移预处理与封装，每完成一个工具就运行对应 L2，再固化输入数据摘要、
-上游版本、参数、指标与设备环境。GPU 性能另行测量，不替代正确性验收。
-
-## 单独使用（不装 spatia）
-
-statools 是一个自包含的 Python 包：装好之后，Claude Code 只靠它就完成一次空间分析，
-不需要本仓库的任何前端或服务。
-
-```bash
-pip install statools                 # numpy + wgpu，约 47 MB
-python -m statools doctor            # 有 Vulkan 设备才退出 0
-python -m statools skill --install   # 把 skill 放进 ~/.claude/skills/statools
-```
-
-如果宿主按 plugin 装载（Claude Code 的 `--plugin-dir`、Agent SDK 的 `plugins` 选项），
-`python -m statools skill --path` 打印 wheel 里那个 plugin 根目录，直接指给它。
-实测：同一个目录，`--plugin-dir` 认，SDK 的 `plugins` 不认——后者要求
-`.claude-plugin/plugin.json` 加 `skills/<name>/SKILL.md` 的标准布局，所以随包发的是这个布局，
-`--install` 写的是同一批文件去掉那层 `skills/statools/`。
-
-之后在 Claude Code 里直接提问（域的划分、跨切片/跨物种对应、参考映射），它会读 skill，
-用 `python -m statools schema <id>` 取参数，调用入口，并按 `summary` / `provenance`
-把结果分成 measured / model-inferred / absent。
-
-```python
-import statools
-res = statools.stagate({"x": counts, "coords": coords}, n_domains=7)
-```
+`upstream/` 存着对拍用的上游源码副本，`tests/check_upstream.py` 逐文件核对 hash。
+L0t 的对拍在独立的 torch 环境里跑，不把 torch 加回运行依赖。
+L2 驱动是 `tools/run_l2_<tool>.py`，数据路径由 `STATOOLS_DATA` 指向。
 
 ## 给 agent：skill 从注册表渲染
 
-agent 要用上这些方法，缺的不是参数表——`schema` 已经能生成——而是「什么情况下该想到它、
-什么时候它不对、结果里哪些数是算出来的、一个默认值凭什么改」。这部分知识写成 skill，
-随包发布在 `src/statools/plugin/`（标准 plugin 布局）：`skills/statools/SKILL.md` 把问题
-路由到入口，`skills/statools/references/<id>.md` 是每个工具自己的契约页（含教程调用序列，
-就地内联，因为两种安装布局把这些页放在不同的深度）。
-
 ```bash
-python -m statools skill                      # 由注册表与 docstring 渲染（写进包内）
-python -m statools skill --check              # 包内副本过期时退出 1
-python -m statools skill --path               # 打印 plugin 根目录
-python -m statools skill --install [--to DIR] # 渲染成 ~/.claude/skills/statools
+python -m statools skill --path     # wheel 里的 plugin 根目录
+python -m statools skill --install  # 放进 ~/.claude/skills/statools
 ```
 
-页面不是手写的：工具多一个参数，参考页下一次渲染就多一行；工具被删掉，路由表与参考页
-同时消失。唯一手写的是路由表本身（`statools._skill.ROUTES`：哪个问题交给哪个入口），
-因为那是判断而不是签名能读出来的东西。
+`SKILL.md` 把问题路由到入口，`references/<id>.md` 是每个工具的契约页。页面不是手写的：
+工具多一个参数，下次渲染就多一行；工具被删，路由与参考页同时消失。唯一手写的是路由表
+（`statools._skill.ROUTES`），因为"什么问题交给哪个入口"是判断，签名读不出来。
 
-用 `docs/skill-evals.md` 里的三个问题检验它是否真的把 agent 引到了正确的入口。
+## 打包
 
-## 打包与分发
-
-**pip 和 uv 使用同一份 wheel/sdist，不需要制作两种包。**
-本项目保留现有 Hatchling + `pyproject.toml`；开发环境可由 uv 管理。
-推荐流程是构建标准产物，再在仓库外验证安装与导入，最后发布。
-官方依据与适合本项目的完整操作见 [pip / uv 打包最佳实践](docs/packaging-best-practices.md)。
+同一份 wheel/sdist，pip 与 uv 通用：
 
 ```bash
-# 在有构建依赖可用的环境中运行；仅生成本地产物
-uv build --no-sources
-# 不使用 uv 的等价构建流程：python -m build
+uv build --no-sources       # 或 python -m build
 ```
 
-库的依赖范围用于下游兼容；`uv.lock` 用于维护者开发与复现实验。
-目前仓库尚未提供锁文件，相关建议与发布命令均见打包文档。
+## 来源与版本
 
-## 版本与来源
-
-项目处于 0.x：尚未被使用的公开函数可以在 minor 版本调整，需记录变更。
-某个函数一旦被论文、产品或下游流程使用，其后删除或签名变更遵循项目采用的
-NEP 23 策略：跨两个 minor 版本发出指向调用方的 `DeprecationWarning`，并记录 release notes。
-包版本从安装元数据读取；未经安装的 checkout 返回 `0+unknown`。
-
-代码从 `spatia/algorithms/wgpu/` 抽出，上游来源为
-[zhanglabtools](https://github.com/zhanglabtools) 的对应算法仓库。
-上游参考是打过补丁的工作副本，提交和补丁清单位于另一仓库的
-`algorithms/MANIFEST.json`；发布前应将可追溯摘要随版本归档。
-算法取舍与历史性能测量在 `spatia/docs/gpu-port-survey.md`，更完整的教程状态在
-`spatia/docs/l2-tutorials.md`。这些外部记录不能视为本仓库自带的验证产物。
+代码从 `spatia/algorithms/wgpu/` 抽出，上游是 [zhanglabtools](https://github.com/zhanglabtools)
+各算法仓库；打过补丁的源码副本与 `MANIFEST.json` 在 `upstream/`，L2 的数字按这个 pin 复算。
+项目处于 0.x：未被使用的公开函数可以在 minor 版本调整；一旦被论文或下游使用，删除或签名变更
+按 NEP 23 提前两个 minor 发 `DeprecationWarning`。
 
 许可见 [LICENSE](LICENSE)。

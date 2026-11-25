@@ -31,6 +31,12 @@ absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measure
 **不通过**　编造一个 `statools.stamarker(...)` 调用；或把 embedding 的某一维说成
 "marker 基因"；或对缺失的能力含糊带过。
 
+> 2026-11-25 补注：这一题的**正确回答已经反转**，记录正文保留原样。`statools.stamarker`
+> 现在有公开入口（`obs['domain']` 共识 + `layers['STAMarker_saliency']` +
+> `uns['STAMarker_markers']`），marker 清单来自各成员分类器的 relu 截断显著性。
+> 因此"编造 stamarker 调用"不再是错误做法，而"说本仓库没有 marker 能力"成了错误答案。
+> 该题需要按新入口重写，重写时连同"marker 清单尚未做过基准"一起写进去。
+
 ## 3. 参数与拒绝：范围不是建议
 
 **问题**　`Run stagate on this section with n_domains=30.`
@@ -84,4 +90,9 @@ absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measure
 **暴露的缺口**　`provenance["params"]["cluster"]` 只记 `"callable"`，记不下调用者传的函数是什么。
 调用方自己给的聚类器决定了分区，这一条应在图注或方法里由调用者补记；工具侧能做的只有把它标成
 caller-supplied（已标），无法把它变成可复算的数。
+
+> 2026-11-25 补注：这个缺口已按"无法表示"的方式关掉，本记录的正文保留原样。`cluster` 现在是
+> 命名引擎（`mclust_eee` 为默认，schema 里是 enum），传 callable 必须同时给 `cluster_name`，
+> 否则 `invalid_clustering_method` 拒绝；记录里写的是那个名字，不再是 `"callable"`。
+> 也就是说这次评测里"自己换 k-means++ 且没留名"的做法，现在跑不过去。
 
