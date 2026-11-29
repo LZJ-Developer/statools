@@ -78,6 +78,7 @@ python -m statools schema                       # every registered tool's signat
 python -m statools skill                        # render src/statools/plugin from the registry
 python -m statools skill --check                # exit 1 when the shipped skill is stale
 python -m statools skill --path                 # the plugin root a host passes to --plugin-dir
+python -m statools run <tool> --in x.npz --out dir   # one entry point, with its record
 
 python -m tests.quick                           # device-free unit tier (~2 s)
 python -m tests.quick mnn                       # substring filter on test names

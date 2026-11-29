@@ -123,3 +123,62 @@ def test_lsi_drops_the_first_component_and_is_deterministic():
     dead[0, :] = 0
     out = reduce_lsi(dead.tocsr(), 12, random_state=1)
     assert np.isfinite(out).all()
+
+
+def test_spatial_coords_never_narrows_a_3d_section():
+    # Two columns and three are both valid; slicing to :2 is how a volume
+    # silently becomes a flat section, so the helper keeps the width and says
+    # what it is.
+    from statools.prep import spatial_coords
+
+    xy = np.array([[0.0, 0.0], [1.0, 1.0]])
+    xyz = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 5.0]])
+    got2, d2 = spatial_coords(xy, 2, "t")
+    got3, d3 = spatial_coords(xyz, 2, "t")
+    assert d2 == 2 and d3 == 3
+    assert got3.shape == (2, 3)
+    assert np.array_equal(got3, xyz)
+
+    # The radius graph reads every column, so a z separation is a distance.
+    from statools import _graph
+
+    src, dst, _ = _graph.radius_edges(xyz, 1.5)
+    assert src.size == 0          # 1 apart in x/y, 5 apart in z
+    src, dst, _ = _graph.radius_edges(xy, 1.5)
+    assert src.size == 2
+
+    for bad, code in ((np.zeros((2, 1)), "missing_spatial"),
+                      (np.zeros((2, 4)), "missing_spatial"),
+                      (np.full((2, 2), np.nan), "missing_spatial")):
+        try:
+            spatial_coords(bad, 2, "t")
+        except Exception as exc:  # ToolError
+            assert exc.code == code, exc
+        else:
+            raise AssertionError("bad coordinates were accepted")
+
+
+def test_filter_genes_counts_cells_and_counts_never_spots():
+    from statools.errors import ToolError
+    from statools.prep import filter_genes
+
+    x = np.zeros((4, 3), np.float32)
+    x[0, 0] = 5.0                      # gene 0: 1 cell, 5 counts
+    x[:, 1] = 1.0                      # gene 1: 4 cells, 4 counts
+    x[:2, 2] = 2.0                     # gene 2: 2 cells, 4 counts
+
+    kept, names, kept_idx, report = filter_genes(
+        x, np.array(["a", "b", "c"]), min_cells=2)
+    assert kept.shape == (4, 2)        # rows never change
+    assert names.tolist() == ["b", "c"] and kept_idx.tolist() == [1, 2]
+    assert report == {"in": 3, "kept": 2, "min_cells": 2, "min_counts": 0.0}
+
+    kept, names, _, _ = filter_genes(x, min_counts=4.5)
+    assert names is None and kept.shape == (4, 1)   # only gene 0 reaches 5
+
+    try:
+        filter_genes(x, min_cells=9)
+    except ToolError as exc:
+        assert exc.code == "too_few_hvgs"
+    else:
+        raise AssertionError("a filter that keeps nothing should be refused")

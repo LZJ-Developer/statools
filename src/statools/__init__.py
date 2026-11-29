@@ -26,6 +26,7 @@ except PackageNotFoundError:  # a checkout that was never installed
 
 from statools._schema import Param, describe  # noqa: E402
 from statools.errors import CODES, ToolError  # noqa: E402
+from statools.prep import filter_genes  # noqa: E402
 from statools.seareg import Result as SearegResult  # noqa: E402
 from statools.seareg import seareg  # noqa: E402
 from statools.stacame import StacameResult, stacame  # noqa: E402
@@ -42,7 +43,7 @@ from statools.stavag import StavagResult, stavag  # noqa: E402
 from statools.stavelo import StaveloResult, stavelo  # noqa: E402
 from statools.stax import StaxResult, stax  # noqa: E402
 
-__all__ = ["CODES", "Param", "SearegResult", "StacameResult",
+__all__ = ["CODES", "Param", "SearegResult", "filter_genes", "StacameResult",
            "StadiffuserResult", "StageResult", "StalignerResult",
            "StamapperResult", "StamarkerResult", "StamoResult",
            "StascanResult", "StavagResult", "StaveloResult", "StaxResult",

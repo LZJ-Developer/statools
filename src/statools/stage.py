@@ -39,13 +39,16 @@ upstream, the kernel's batch-statistics decode here -- is median per-gene
 Pearson **0.168** upstream and **0.133** in this port; the encoder round trip
 is **0.159** upstream and **0.158** here; per-gene agreement
 between the two recoveries is median 0.729; a 1-hop spatial-mean control
-scores **0.061**. The 0.035 decoder gap with a matching encoder is
-**unexplained** and open -- the conditioning path and the training trajectory
-are the two candidates. The row names slice 151507 while
-``run_l2_stage.py`` reads ``dlpfc/DLPFC_151676.h5ad``; a run of this entry at
-the same protocol on that file (2026-11-25) reproduced the row's port numbers
--- decoder 0.133, round trip 0.158 -- so the row's slice name is the
-discrepancy, and neither the row nor the driver is edited here. The tutorial
+scores **0.061**. The 0.035 gap is the **training trajectory, not the decode
+path**: given the same weights and the same latent, the port's decode and
+upstream's decoder agree at per-gene Pearson 1.0 (max |output difference|
+1.6e-5), and decoding with the batch's statistics costs 0.0125 against
+eval-mode running estimates on those same weights. Over ten seeds at this
+200-epoch budget the port's ``decoder(coords)`` spans 0.0415-0.1638 (median
+0.1323) and upstream's spans 0.1108-0.1740 (median 0.1550) -- overlapping
+ranges around a median shift; at 1,000 epochs upstream reaches 0.255-0.269
+and the port 0.170-0.192. The row names slice 151676, the file
+``run_l2_stage.py`` reads. The tutorial
 prints no number -- it shows a Pearson boxplot -- so the bar is the tutorial's
 protocol on its input, with upstream as the reference.
 
@@ -397,10 +400,12 @@ def stage(
         median per-gene Pearson 0.168 upstream and 0.133 here, the encoder
         round trip is 0.159 / 0.158, and per-gene agreement between the two
         recoveries is median 0.729. A 1-hop spatial-mean control scores 0.061.
-        The 0.035 decoder gap with a matching encoder is unexplained and open.
-        The row names slice 151507 while the driver it names reads
-        ``DLPFC_151676.h5ad``; a run of this entry on that file reproduced the
-        row's 0.133 / 0.158, so the slice name is the discrepancy.
+        The 0.035 gap is the training trajectory, not the decode path: on the
+        same weights and latent both decoders agree at per-gene Pearson 1.0
+        (max |output difference| 1.6e-5), and batch statistics cost 0.0125
+        against eval-mode running estimates. Ten seeds span 0.0415-0.1638
+        (port, median 0.1323) and 0.1108-0.1740 (upstream, median 0.1550);
+        at 1,000 epochs upstream reaches 0.255-0.269, the port 0.170-0.192.
 
         The tutorial prints no value -- it shows a Pearson boxplot -- so this
         entry does not claim a published score. It reports this run's median,

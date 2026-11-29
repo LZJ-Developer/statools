@@ -34,6 +34,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from statools import _clustering, _graph
+from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
@@ -412,18 +413,7 @@ def _read_input(data, spatial_key):
             "no_open_peaks", "the count matrix has no non-zero entries",
             fix="pass a spot x peak count matrix with at least one open peak",
         )
-    if coords.ndim != 2 or coords.shape[0] != n_spot or coords.shape[1] < 2:
-        raise ToolError(
-            "missing_spatial",
-            f"coordinates have shape {coords.shape} for {n_spot} spots; "
-            "expected (n_spots, 2)",
-            fix="pass one x/y row per spot",
-        )
-    if not np.isfinite(coords[:, :2]).all():
-        raise ToolError(
-            "missing_spatial", "coordinates contain NaN or inf",
-            fix="drop or impute the missing coordinates before calling",
-        )
+    coords, _ = _prep.spatial_coords(coords, n_spot, "seareg")
     if n_spot < 100:
         raise ToolError(
             "too_few_spots",
@@ -441,7 +431,7 @@ def _read_input(data, spatial_key):
             fix="pass raw non-negative counts",
         )
     return (rows.astype(np.int64), cols.astype(np.int64), data_vals), \
-        coords[:, :2], names, target, n_spot, n_vars
+        coords, names, target, n_spot, n_vars
 
 
 def _coo(matrix):

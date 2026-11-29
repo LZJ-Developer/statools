@@ -337,6 +337,7 @@ def stagate(
             "hvg_flavor": hvg_flavor,
             "seed": int(seed),
             "cluster": cluster_engine,
+            "coords_dim": int(coords.shape[1]),
         },
         "model": {"hidden": [HIDDEN, LATENT], "lr": LR,
                   "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP},
@@ -428,18 +429,7 @@ def _read_input(data, spatial_key):
             "too_few_spots", f"expression matrix has shape {x.shape}",
             fix="pass an (n_spots, n_genes) matrix with at least 100 spots",
         )
-    if coords.ndim != 2 or coords.shape[0] != x.shape[0] or coords.shape[1] < 2:
-        raise ToolError(
-            "missing_spatial",
-            f"coordinates have shape {coords.shape} for {x.shape[0]} spots; "
-            "expected (n_spots, 2)",
-            fix="pass one x/y row per spot",
-        )
-    if not np.isfinite(coords[:, :2]).all():
-        raise ToolError(
-            "missing_spatial", "coordinates contain NaN or inf",
-            fix="drop or impute the missing coordinates before calling",
-        )
+    coords, _ = _prep.spatial_coords(coords, x.shape[0], "stagate")
     if x.shape[0] < 100:
         raise ToolError(
             "too_few_spots",
@@ -462,7 +452,7 @@ def _read_input(data, spatial_key):
             "invalid_data_type", "the expression matrix has negative values",
             fix="pass raw or log-normalised non-negative values",
         )
-    return x, coords[:, :2], target, n_vars or int(x.shape[1])
+    return x, coords, target, n_vars or int(x.shape[1])
 
 
 def _dense(x):

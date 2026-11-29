@@ -39,6 +39,8 @@ MODULE_LEVEL = {"numpy"}
 LAZY = {
     "wgpu": "the Vulkan device, constructed by core.Device",
     "scanpy": "seurat_v3's LOESS variance fit (hvg_flavor='seurat_v3')",
+    "anndata": "the CLI's .h5ad input path (`statools run --in x.h5ad`), "
+              "which arrives with statools[prep]",
     "mclust_py": "the EEE clustering the tool cards name",
     "h5py": "the Keras VGG16 weight file",
     "sklearn": "the k nearest neighbours behind the MNN pairing",

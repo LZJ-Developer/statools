@@ -123,8 +123,136 @@ def main(argv: list[str]) -> int:
         written = write_skill(root)
         print(f"wrote {len(written)} file(s) under {root}")
         return 0
-    print(f"unknown command {cmd!r}; try: doctor | schema | skill", file=sys.stderr)
+    if cmd == "run":
+        return run_cli(argv[1:])
+    print(f"unknown command {cmd!r}; try: doctor | schema | skill | run",
+          file=sys.stderr)
     return 2
+
+
+def _load_input(path):
+    """``(data, inputs)`` from a ``.npz`` of arrays or an ``.h5ad``.
+
+    The ``.npz`` form needs no optional dependency and is what a driver or a
+    shell script can write: ``x``, ``coords``, and optionally ``genes``,
+    ``truth``, ``spliced``/``unspliced``, or ``modalities.<name>.x`` rows.
+    ``.h5ad`` goes through anndata, which is the ``[prep]`` extra.
+    """
+    from pathlib import Path
+
+    import numpy as np
+
+    path = Path(path)
+    if path.suffix == ".npz":
+        with np.load(path) as z:
+            flat = {k: z[k] for k in z.files}
+        # A dotted key nests: `rna.x`, `rna.coords` is the two-modality form
+        # stamo and stacame take, and it is the only way an npz can carry one.
+        data = {}
+        for k, v in flat.items():
+            if k in ("genes", "truth", "var_names") and v.dtype.kind in "US":
+                v = v.astype(str)
+            node, parts = data, k.split(".")
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+            node[parts[-1]] = v
+        if "x" not in data and not any(isinstance(v, dict) for v in data.values()):
+            raise SystemExit(f"{path} has no 'x' array; keys: {sorted(flat)}")
+        return data, {str(path): "npz"}
+    try:
+        import anndata as ad
+    except ImportError:
+        raise SystemExit(
+            f"{path.suffix} needs anndata; install statools[prep] or write "
+            "an .npz with 'x' and 'coords'") from None
+    adata = ad.read_h5ad(path)
+    return adata, {str(path): "h5ad"}
+
+
+def _summary_of(value):
+    """A JSON-able view of a result: arrays become shape/dtype, not values."""
+    import dataclasses
+
+    import numpy as np
+
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _summary_of(getattr(value, f.name))
+                for f in dataclasses.fields(value)}
+    if isinstance(value, np.ndarray):
+        return {"shape": list(value.shape), "dtype": str(value.dtype)}
+    if isinstance(value, dict):
+        return {str(k): _summary_of(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_summary_of(v) for v in value]
+    if isinstance(value, (np.integer, np.floating, np.bool_)):
+        return value.item()
+    return value
+
+
+def run_cli(argv):
+    """``python -m statools run <tool> --in <file> --out <dir> [--params JSON]``
+
+    Runs one entry point and writes what a reader needs to check the number:
+    ``run.manifest.json`` (the record the tool built), ``summary.json`` (the
+    human summary, arrays reduced to shape), and ``arrays.npz`` (every ndarray
+    the result carries, under its field name). Exit 0 only when the tool ran.
+    """
+    import dataclasses
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    import statools
+    from statools._registry import TOOLS
+
+    if not argv:
+        print("usage: python -m statools run <tool> --in <file> --out <dir> "
+              "[--params JSON]", file=sys.stderr)
+        return 2
+    name = argv[0]
+    if name not in TOOLS:
+        print(f"unknown tool {name!r}; tools: " + ", ".join(sorted(TOOLS)),
+              file=sys.stderr)
+        return 2
+    rest = argv[1:]
+
+    def flag(f, default=None):
+        return rest[rest.index(f) + 1] if f in rest else default
+
+    path_in, path_out = flag("--in"), flag("--out")
+    if not path_in or not path_out:
+        print("run needs --in <file> and --out <dir>", file=sys.stderr)
+        return 2
+    params = json.loads(flag("--params", "{}"))
+    data, inputs = _load_input(path_in)
+
+    result = getattr(statools, name)(data, **params)
+
+    out = Path(path_out)
+    out.mkdir(parents=True, exist_ok=True)
+    arrays = {}
+    if dataclasses.is_dataclass(result) and not isinstance(result, type):
+        for f in dataclasses.fields(result):
+            value = getattr(result, f.name)
+            if isinstance(value, np.ndarray):
+                arrays[f.name] = value
+    if arrays:
+        np.savez_compressed(out / "arrays.npz", **arrays)
+
+    summary = _summary_of(result)
+    record = summary.get("record") if isinstance(summary, dict) else None
+    provenance = summary.get("provenance") if isinstance(summary, dict) else None
+    if isinstance(provenance, dict) and "record" in provenance:
+        record = provenance["record"]
+    (out / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+    if record is not None:
+        (out / "run.manifest.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, default=str))
+    print(json.dumps({"tool": name, "out": str(out),
+                      "arrays": sorted(arrays)}, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":

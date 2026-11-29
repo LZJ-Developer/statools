@@ -153,6 +153,73 @@ def _seurat_v3(x, k: int) -> np.ndarray:
     return np.flatnonzero(mask)
 
 
+def filter_genes(counts, genes=None, *, min_cells: int = 0,
+                 min_counts: float = 0.0):
+    """Keep genes seen in at least ``min_cells`` spots or ``min_counts`` counts.
+
+    A gene filter, never a spot filter: dropping spots would break the contract
+    that every output row is the input's row of the same index, which is what
+    lets a caller write results back into the object it passed. Upstream's
+    ``sc.pp.filter_genes`` applies the same two rules per gene.
+
+    Returns ``(counts, genes, mask, report)``; ``genes`` is ``None`` when the
+    caller had none. The report is what the record should carry.
+    """
+    x = np.asarray(counts, np.float32)
+    if x.ndim != 2:
+        raise ToolError(
+            "invalid_data_type", f"counts have shape {x.shape}; expected 2-D",
+            fix="pass an (n_spots, n_genes) matrix",
+        )
+    n_cells = (x > 0).sum(axis=0)
+    totals = x.sum(axis=0)
+    mask = (n_cells >= int(min_cells)) & (totals >= float(min_counts))
+    if not mask.any():
+        raise ToolError(
+            "too_few_hvgs",
+            f"min_cells={min_cells}, min_counts={min_counts} keep no gene",
+            fix="lower the filters; every gene is below at least one of them",
+        )
+    kept = np.flatnonzero(mask)
+    names = None if genes is None else np.asarray(genes)[kept]
+    report = {"in": int(x.shape[1]), "kept": int(kept.size),
+              "min_cells": int(min_cells), "min_counts": float(min_counts)}
+    return np.ascontiguousarray(x[:, kept]), names, kept, report
+
+
+def spatial_coords(coords, n_spots: int, tool: str) -> np.ndarray:
+    """The caller's coordinates, at full width: two columns or three.
+
+    A section either has x/y or x/y/z, and nothing downstream needs to know
+    which: the radius graph and the neighbour statistics are Euclidean over
+    however many columns arrive. Slicing to the first two columns is how a 3D
+    dataset silently becomes a 2D one, so this function is the one place that
+    decides the width, and it never narrows.
+
+    Returns ``(coords, n_dim)``.
+    """
+    c = np.asarray(coords, np.float64)
+    if c.ndim != 2 or c.shape[0] != n_spots or c.shape[1] < 2:
+        raise ToolError(
+            "missing_spatial",
+            f"coordinates have shape {c.shape} for {n_spots} spots; "
+            "expected (n_spots, 2) or (n_spots, 3)",
+            fix="pass one x/y (or x/y/z) row per spot",
+        )
+    if c.shape[1] > 3:
+        raise ToolError(
+            "missing_spatial",
+            f"coordinates have {c.shape[1]} columns; at most three are read",
+            fix="pass x/y or x/y/z only",
+        )
+    if not np.isfinite(c).all():
+        raise ToolError(
+            "missing_spatial", "coordinates contain NaN or inf",
+            fix="drop or impute the missing coordinates before calling",
+        )
+    return np.ascontiguousarray(c), int(c.shape[1])
+
+
 def reduce_lsi(counts, n_components: int = 50,
                random_state: int = 42) -> np.ndarray:
     """``(n, n_components - 1)`` LSI embedding, Seurat v3's ATAC recipe.
