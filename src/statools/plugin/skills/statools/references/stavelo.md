@@ -48,11 +48,14 @@ Measured facts, and what is not claimed
   On the tutorial's DLPFC 151676 slice the structural bar is met exactly
   (`tools/run_l2_stavelo.py`): 3,430 spots, 19,954 directed edges at
   `rad_cutoff=150` and 1,000 genes, which are the tutorial's own
-  3430 / 19954 / 1000, in 1,000 epochs in 6.9 s. The fit is a mean cosine
-  of 0.875 on `ds` and 0.926 on `du` against the observed moments, and
+  3430 / 19954 / 1000, in 1,000 epochs in 9.4 s of epoch loop (36.7 s
+  when the GPU was shared; the fit is unchanged). The fit is a mean cosine
+  of 0.660 on `ds` and 0.942 on `du` against the observed moments, and
   the field's smoothness (the velocity against its neighbourhood mean) is
-  0.402; this entry at the defaults below gives 0.875 / 0.929 / 0.400 on
-  the same spot set. The tutorial prints no accuracy -- it draws the
+  0.618; this entry at the defaults below gives 0.649 / 0.932 / 0.606 on
+  the same spot set, the gap being its dense float32 weight matrix against
+  the driver's sparse float64 one (the two targets differ by 1e-7
+  relative). The tutorial prints no accuracy -- it draws the
   velocity field and a `velocity_graph` -- so this entry does not claim
   one: the cosines are the quantity the loss optimises and the smoothness
   is a property it does not ask for, and neither is an independent
@@ -89,7 +92,7 @@ Measured facts, and what is not claimed
 | `data` | Any | required |  | AnnData-like object with obs/obsm/layers, spot coordinates in obsm[spatial_key] and raw counts in layers['spliced'] and layers['unspliced'], or a dict with 'spliced', 'unspliced' (n x G counts), 'coords' (n x 2) and optionally 'genes'. |
 | `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. Exactly two columns are used; the radial graph is built from them. |
 | `n_hvg` | int | `1000` | 100 .. 10000 | Genes the model, the rates and the velocity cover. The shared-count filter runs first, so the subset is drawn from the genes that survive it; clamped to that count. |
-| `min_shared_counts` | int | `2` | 1 .. 100 | A gene survives when the smaller of its spliced and unspliced totals reaches this. 2 is the Visium and slide-seq tutorials' value; the Stereo-seq tutorials pass 1. It is a per-platform prior, not a measurement of this slice, so name the tutorial you followed. |
+| `min_shared_counts` | int | `2` | 1 .. 100 | A gene survives when its spliced+unspliced total over the spots where both layers are positive reaches this (scvelo's filter_genes sums the two layers on the intersection of their >0 masks, not each total alone). 2 is the Visium and slide-seq tutorials' value; the Stereo-seq tutorials pass 1. It is a per-platform prior, not a measurement of this slice, so name the tutorial you followed. |
 | `radius` | float | `150.0` | 1.0 .. 2000.0 | Radius-graph cutoff in coordinate units. The default is the tutorial's rad_cutoff=150 on Visium pixels, where the L2 run's graph is the tutorial's own 19,954 edges; on another platform 150 may be the wrong unit, and a graph whose median degree leaves [2, 30] is refused with a radius measured on this slice instead. |
 | `n_epochs` | int | `1000` | 10 .. 5000 | Velocity-model epochs; each epoch is one full-batch forward, backward and Adam step. The default is the authors' 1000, which is also the budget the L2 row was measured at; a pilot run cuts it to the floor. |
 | `lr` | float | `0.001` | 1e-05 .. 1.0 | Adam learning rate for the velocity model. |

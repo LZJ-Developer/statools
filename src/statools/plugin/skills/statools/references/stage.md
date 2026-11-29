@@ -46,10 +46,12 @@ Measured facts, and what is not claimed
   median per-gene Pearson 0.168 upstream and 0.133 here, the encoder
   round trip is 0.159 / 0.158, and per-gene agreement between the two
   recoveries is median 0.729. A 1-hop spatial-mean control scores 0.061.
-  The 0.035 decoder gap with a matching encoder is unexplained and open.
-  The row names slice 151507 while the driver it names reads
-  `DLPFC_151676.h5ad`; a run of this entry on that file reproduced the
-  row's 0.133 / 0.158, so the slice name is the discrepancy.
+  The 0.035 gap is the training trajectory, not the decode path: on the
+  same weights and latent both decoders agree at per-gene Pearson 1.0
+  (max |output difference| 1.6e-5), and batch statistics cost 0.0125
+  against eval-mode running estimates. Ten seeds span 0.0415-0.1638
+  (port, median 0.1323) and 0.1108-0.1740 (upstream, median 0.1550);
+  at 1,000 epochs upstream reaches 0.255-0.269, the port 0.170-0.192.
 
   The tutorial prints no value -- it shows a Pearson boxplot -- so this
   entry does not claim a published score. It reports this run's median,

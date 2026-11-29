@@ -22,16 +22,16 @@
 | --- | --- | --- | --- | --- |
 | STAGATE | `stagate` | 设备端一个训练 epoch 与 numpy 参考逐张量比对（`check_epoch`） | 教程 0.60 → **0.6163**（151676） | 已复现 |
 | STAX | `stax` | 一步前向 + 全部参数梯度（`check_stax`），跨步（`check_stax_steps`） | 12 切片均值，上游 `Model.fit` 0.5305 → **0.5143**（平滑后 0.5579 / 0.5407） | 已复现 |
-| STAMarker | `stamarker` | 分类器一步 + 显著性（`check_stamarker`） | 教程五成员 0.5282 → 成员均值 **0.5124**、共识 **0.5229** | 已复现 |
+| STAMarker | `stamarker` | 分类器一步 + 显著性（`check_stamarker`） | 教程五成员 0.5282 → 成员均值 **0.5124**、共识 **0.5229**；marker 半两档损失都测：上游 batch 损失下分类器塌缩（每成员把 63–88% 的 spot 判给同一个类），表 AUC 0.740；换类轴交叉熵 **0.909**，域不变（两档 ARI 1.0000） | 已复现 |
 | STAligner | `staligner` | triplet 与整个 epoch（`check_staligner`）；MNN 对上游 `create_dictionary_mnn`（`check_mnn`） | 教程 0.6260 → **0.6080**；同一 latent 换 k-means 是 0.3241 | 已复现 |
 | STACAME | `stacame` | MMD/判别器（`check_stacame`），联合步 vs float64（`check_stacame_step`） | 教程 0.644（mouse）/ 0.423（human）→ 三 seed：mouse **0.7335**、human **0.4766**（均值） | 已复现（差在 seed 波动内） |
-| STAMapper | `stamapper` | 有监督模块一步（`check_stamapper`） | 教程 0.869 / 0.596 是 scRNA→ST 迁移；参考数据在（30,370 细胞、12 类），消费它的 pipeline 未移植 → 转导 **0.7277 / 0.6056** | 未完成：迁移那一半未移植 |
+| STAMapper | `stamapper` | 有监督模块一步（`check_stamapper`） | 教程 0.869 / 0.596；端口跑通同一迁移任务（上游代码同数据复现 0.86495）→ **0.4362 / 0.2883**（500 步） | 未完成：缺 minibatch 采样路径 |
 | STALocator | `stalocator` | 对抗核心（`check_stalocator`）、localization 半（`check_stalocator_site`）、GW 对 POT（`check_gw`） | 教程不印数字：两半各 5,000 步跑通，输出是到最近 spot 的映射与距离表 | 已测·无对照 |
 | STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 环（`check_stamo_loop`），guidance 图对上游 | 教程级运行要走 torch runner，本包只跑宿主侧与一步；指导图作为输入被摘要 | 未完成 |
-| STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch；编码往返 0.159 / 0.158） | 已复现（0.035 解码器差 + 预算差未解释） |
+| STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现 |
 | STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`） | 作者模型同矩阵 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
-| STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程完全一致 | 已测·无对照 |
+| STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程一致；`filter_and_normalize` 按 scvelo 0.2.5 重做（1,000 基因取自 6,441 个过筛基因，拟合 cos(ds) **0.660** / cos(du) **0.942**） | 已测·无对照 |
 | STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，78/67 个 DVG，并集 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
 | SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`），adaptive depth gate（`check_seareg_gate*`） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46498（bpr 越低越好） | 已复现（motif 隐层未移植） |
 
@@ -98,6 +98,13 @@ bootstrap 稳定性选 12，三个准则没有一个落在真值上。
 `stamarker` 也沿用教程的数，但只能显式给定，不能传 `None`：它的成员与共识必须切在同一个
 数上，逐成员扫会改变共分配率的分母。
 
+`marker_loss` 记录的是损失的身份，不是"是否默认"。默认 `"batch"` 是作者自己的组合——沿 batch
+轴的 softmax 再交给类轴交叉熵——它让分类器塌缩：每个成员把 63–88% 的 spot 判给同一个类，于是每个域
+拿到同一份梯度，作者那张表每个域列的是同一批基因。`"class"` 把 logits 直接交给类轴交叉熵，
+是偏离上游的那一档；域划分不变（两档之间 ARI 1.0000），marker 表才分得开域（AUC 0.740 →
+0.909）。默认不动，所以不写这个参数的调用仍可与作者的表对照；summary 和记录都写明这一档，
+并附分类器每个成员的 argmax 类计数作为塌缩检查。
+
 聚类引擎是命名而非可调用对象：`cluster="mclust_eee"`，因为同一份嵌入在 k-means 下 ARI 0.3241、
 在 mclust EEE 下 0.6080——引擎是结果的一部分，记录里必须带名字。
 
@@ -107,6 +114,22 @@ bootstrap 稳定性选 12，三个准则没有一个落在真值上。
 调用方给的指导图）的 sha256，环境，确定性类别，以及哪些字段是模型推断。它**没有**
 `verdict` / `passed` / `audit` 字段——判决只能在调用方那边产生。两侧分开，才有"这个数出自
 哪次运行"和"这次运行可不可信"分别可查。
+
+## 共享输入与命令行
+
+- **坐标可以是 2 列或 3 列。** `prep.spatial_coords` 原样保留宽度，半径图按所有列计算欧氏距离；
+  `stagate`、`stamarker`、`seareg` 不再截到 `[:, :2]`，第三个坐标参与构图。
+- **`statools.filter_genes(counts, genes=None, min_cells=0, min_counts=0)` 只过滤基因**，
+  返回 `(counts, genes, kept_idx, report)`。行永远不变：输出第 i 行就是输入第 i 行。
+- **命令行：**
+
+```bash
+python -m statools run stagate --in slice.npz --out runs/one \
+    --params '{"n_epochs": 100}'
+```
+
+  `--in` 收 `.npz`（`x`、`coords`，可选 `genes`/`truth`；点号键嵌套成多模态，如 `rna.x`）
+  或 `.h5ad`（需要 `[prep]`）；`--out` 写 `run.manifest.json`、`summary.json` 与 `arrays.npz`。
 
 ## 依赖
 
