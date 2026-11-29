@@ -1,16 +1,29 @@
 # statools
 
-把课题组 14 条空间组学算法做成一套能直接调用的 Python 包：numpy 主机侧 + WGSL 设备计算，
-不需要 torch、CUDA runtime 或 nvcc。
+把课题组 14 条空间组学算法做成一套能直接调用的 Python 包。读者有两类：想在自己的切片上跑
+这些方法的研究者，和替他们调方法的 agent。
 
-**状态**：14 条算法各有一个公开入口，全部可调用，并且每条运行都写出 `uns['statools']['record']`
-（`run.manifest.json` 的来源）。10 条复现了作者教程上的数字，3 条跑通但没有作者数值可对，
-STAMO 只在一步与 host 环上与上游对拍、教程级 L2 尚未跑。每条线的证据、缺口和下一步在
-[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md)；每个数的复算口径在 [验收记录](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md)。
+计算是 numpy（主机）+ WGSL（WebGPU 的着色语言，设备）：前向、反向、优化器都写在 shader 里，
+于是部署里没有 torch、不用装 CUDA runtime 或 nvcc，装 Python 包就是装完。代价是每个梯度都得
+手动验证——没有 autograd 兜底，唯一的保证是「对拍」：同一份输入分别喂给上游实现和这里的实现，
+比对一步的前向、每一个梯度与一次参数更新
+（见[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md) §1）。
+需要一张 wgpu 能用的 GPU（Linux 上就是可用的 Vulkan 驱动）；缺驱动时
+`python -m statools doctor` 会指名失败项。Python ≥ 3.11。
+
+**状态**：14 个入口都能调用，每次调用都把输入摘要、参数规则与确定性类别写进
+`uns['statools']['record']`。其中 10 个在作者教程的数据和参数上跑出了作者的数字；STALocator、
+STAVelo、STAVAG 的教程本身不印数字，只核对了结构与规模；STAMO 目前只对拍过一步前向与
+host 循环（`check_stamo_loop`），端口还没在教程数据上跑过。逐条证据、缺口与下一步见
+[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md)，每个数的复算口径见
+[验收记录](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md)。
 
 ## 安装
 
+从仓库 checkout 安装：
+
 ```bash
+git clone git@github.com:LZJ-Developer/statools.git && cd statools
 pip install .          # 基础依赖只有 numpy 和 wgpu
 pip install '.[prep]'  # 需要 seurat_v3 的 HVG 时加 scanpy + scikit-misc
 ```
@@ -18,6 +31,9 @@ pip install '.[prep]'  # 需要 seurat_v3 的 HVG 时加 scanpy + scikit-misc
 其余可选依赖按用途分组，见[依赖说明](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md#依赖)。
 
 ## 怎么调用
+
+入口收 AnnData 风格对象（按 `obs`/`obsm`/`layers` 鸭子类型，不 import anndata）：就地写回并返回
+这个对象；传 dict 则返回该工具的 `Result`。
 
 ```python
 import statools
@@ -36,7 +52,7 @@ statools.stalocator(sc_adata, st_adata)                   # scRNA → 空间参�
 statools.stamapper(adata, reference=scrna, batch_size=8192)  # 参考 → 切片迁移，上游 minibatch 协议
 
 # 多模态与重建
-statools.seareg(peaks_adata)                              # spot × peak 图；给 motifs 时导出 kout 与域对比
+statools.seareg(peaks_adata)                              # spot × peak 图；给 motifs 时导出 motif 活性（kout）与逐域对比
 statools.stamo({"rna": rna, "atac": atac}, guidance=edges)
 statools.stage(adata)                                     # 由坐标恢复表达
 statools.stadiffuser(adata)                               # 扩散去噪 + 自编码器
@@ -44,11 +60,13 @@ statools.stascan(adata, image_dir)                        # H&E 切片分类
 
 # 动力学与基因模块
 statools.stavelo(adata)                                   # spliced/unspliced 速率
-statools.stavag(adata, var_names=names)                   # DVG/TVG + 基因模块
+statools.stavag(adata, var_names=names)                   # 空间可变基因（DVG/TVG）+ 基因模块
 ```
 
-除 `stamarker` 外都可以不传 `n_domains`：默认值是教程自己的那个数。论文之间比 ARI 时 k 和
-对照都是固定的，改默认值会让两边的数不可比。要引擎替你读一个数就传 `None`。
+除 `stamarker` 外都可以不传 `n_domains`：默认值是教程自己的那个数，因为论文之间比 ARI 时
+k 和对照都得固定，改默认值会让两边的数不可比。传 `None` 时由 mclust EEE 在 4..12 里按 BIC
+选一个，并把整条 BIC 曲线和与次优的差写进记录——这是"看引擎怎么读"，不是"替你判断组织几层"
+（在 DLPFC 151676 上三个准则都没落在注释的 7 上，见[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md) §2）。
 参数与默认值以 `python -m statools schema <tool>` 为准；schema 由签名生成，不另存一份。
 
 不知道用哪个入口时，按问题的词去找，而不是背工具名：
@@ -78,17 +96,17 @@ python -m statools schema stamarker                      # 签名 + 卡片
 ```
 
 - **卡片**：每个入口写明 `requires`（输入必须携带什么，以及哪个错误码会拒绝它）、
-  `fails_as`（错数长什么样）与 `cost`（多贵）。"不能用来做什么"不在卡片里另写，
-  直接读 docstring 的 `Not for` 一节，因此只有一份。
+  `fails_as`（错数长什么样）与 `cost`（在同一张卡上与上游实测过时是墙钟，否则是它随规模增长的阶）。
+  "不能用来做什么"不在卡片里另写，直接读 docstring 的 `Not for` 一节，因此只有一份。
 - **记录**：每次运行写 `uns['statools']['record']`——参数（包括"是你给的还是引擎选的"）、
-  输入输出摘要、确定性类别，**不写判决**；`upstream_runs` 指回产出这份输入的那几次运行，
-  所以一条链可以走到底。`python -m statools run` 把它落成 `run.manifest.json`，
-  并且不覆盖已有运行的输出目录。
+  输入输出摘要、确定性类别（`seed_sensitive`，或没有测量时的 `unmeasured`），**不写判决**；
+  `upstream_runs` 列出产出这份输入的运行及其摘要，所以一条链可以走到底。
+  `python -m statools run` 把记录落成 `run.manifest.json`，并且不覆盖已有运行的输出目录。
 - **重跑**：本次不再产出的键会被删除，不留上一次的测量；同一对象上跑过多个工具，
   各自的记录在 `uns['statools']['runs']` 里，重跑同一工具时原位替换。
 - **冷启动可量**：`export STATOOLS_EVENT_LOG=$PWD/session.jsonl` 后，每次
   `python -m statools` 都记一行；`python tools/ttfsc.py --log session.jsonl` 读出
-  "到达第一次成功运行用了几轮"。它读包自己的日志，不依赖会话记录。
+  "到达第一次成功运行用了几次调用"——探测与失败都算。它读包自己的日志，不依赖会话记录。
 
 细节见 [接口契约](https://github.com/LZJ-Developer/statools/blob/main/docs/api.md)。
 

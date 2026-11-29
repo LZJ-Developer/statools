@@ -4,38 +4,44 @@
 > 使用与安装见 [README](README.md)；每个数的复算命令与数据来源见 [验收记录](docs/acceptance.md)。
 > 机器可读的契约（参数、错误码、schemas）以 `python -m statools schema <tool>` 为准。
 
+## 两条判据
+
+每条算法线要回答两个问题，两个都过才算可用：
+
+- **算法对不对（对拍）**：同一份输入分别喂给上游实现和这里的实现，比对一步的前向、每一个
+  梯度、以及一次参数更新。
+- **结果对不对（L2）**：在作者自己的教程数据和参数上跑一遍，看数字是不是作者那个数。
+
+"作者那个数"指同一份教程数据与参数下的同一量级，不是逐位相等。每一行都写了差多少，"已复现"
+是据此下的判断，不是套一个阈值：有的差落在 seed 区间内（STAGE 十 seed 跨 0.0415–0.1638，
+端点就在作者一侧），有的差说明端口略逊（SEAREG 的 bpr、STASCAN 少对 1 个）。读那一行的数，
+别只看状态标签。验收记录里另有一张阈值提议表，尚未逐条落成判据。
+
 ## 现状（2026-11-29）
 
-14 条算法各有一个公开入口，全部可以从 `import statools` 调到；其中 10 条在作者自己的教程数据
-和参数上复现了作者的数字（L2），3 条跑通但没有作者数值可对（教程本身不印数字），STAMO 只有
-一步与 host 环的对拍、教程级 L2 尚未跑（它的教程级运行目前跑的是上游包）。
-每一次调用都写出输入摘要、参数规则和确定性类别，不写判决。
+14 条算法各有一个公开入口，全部可以从 `import statools` 调到；其中 10 条通过了 L2，3 条跑通
+但没有作者数值可对（教程本身不印数字），STAMO 只有一步与 host 循环的对拍、L2 未跑（它的一次
+教程级运行跑的是上游包，不是端口）。每一次调用都写出输入摘要、参数规则和确定性类别，不写判决。
 
-每条算法线要回答两个问题：
-
-- **算法对不对**：同一份输入分别喂给上游实现和这里的实现，比对一步的前向、每一个梯度、
-  以及一次参数更新（下称"对拍"）。
-- **结果对不对**：在作者自己的教程数据和参数上跑一遍，看数字是不是作者那个数（下称 L2）。
-
-两列都过，这条线才算可用。下表 L2 一栏除非注明，都是 ARI（聚类与作者标注的一致度，1 为完全
-一致）；"已测·无对照"指教程本身不印数字，只能核对形状与规模。
+下表 L2 一栏除非注明，都是 ARI（聚类与作者标注的一致度，1 为完全一致）；151673 / 151676 是
+DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印数字，只能核对形状与规模。
 
 | 算法 | 公开入口 | 对拍对象 | L2 参照 → 结果 | 状态 |
 | --- | --- | --- | --- | --- |
 | STAGATE | `stagate` | 设备端一个训练 epoch 与 numpy 参考逐张量比对（`check_epoch`） | 教程 0.60 → **0.6163**（151676） | 已复现 |
 | STAX | `stax` | 一步前向 + 全部参数梯度（`check_stax`），跨步（`check_stax_steps`） | 12 切片均值，上游 `Model.fit` 0.5305 → **0.5143**（平滑后 0.5579 / 0.5407） | 已复现 |
-| STAMarker | `stamarker` | 分类器一步 + 显著性（`check_stamarker`） | 教程五成员 0.5282 → 成员均值 **0.5124**、共识 **0.5229**；marker 半两档损失都测：上游 batch 损失下分类器塌缩（每成员把 63–88% 的 spot 判给同一个类），表 AUC 0.740；换类轴交叉熵 **0.909**，域不变（两档 ARI 1.0000） | 已复现 |
+| STAMarker | `stamarker` | 分类器一步 + 显著性（`check_stamarker`） | 教程五成员 0.5282 → 成员均值 **0.5124**、共识 **0.5229**；marker 表的两个损失档都测：上游 batch 损失下分类器塌缩（每成员把 63–88% 的 spot 判给同一个类），表 AUC 0.740；换类轴交叉熵 **0.909**，域不变（两档 ARI 1.0000） | 已复现 |
 | STAligner | `staligner` | triplet 与整个 epoch（`check_staligner`）；MNN 对上游 `create_dictionary_mnn`（`check_mnn`） | 教程 0.6260 → **0.6080**；同一 latent 换 k-means 是 0.3241 | 已复现 |
 | STACAME | `stacame` | MMD/判别器（`check_stacame`），联合步 vs float64（`check_stacame_step`） | 教程 0.644（mouse）/ 0.423（human）→ 三 seed：mouse **0.7335**、human **0.4766**（均值） | 已复现（差在 seed 波动内） |
-| STAMapper | `stamapper` | 有监督模块一步，含 minibatch 掩码（`check_stamapper`） | 教程 0.869 / 0.596；上游同数据 0.86495 / 0.59467（500 epochs）→ 端口 seed 1234：整图 500 步 **0.8642 / 0.6153**；minibatch 8192 500 步（125 epochs）0.8589 / 0.5374；2,000 minibatch 步 × h_dim 512（4 步/epoch，即 500 epochs）**0.8765 / 0.6096**，seed 1/2/3 为 0.8756/0.6518、0.8757/0.5757、0.8742/0.6034 | 已复现：2,000 步四 seed 准确率均高于作者实测；macro F1 三高一低 |
+| STAMapper | `stamapper` | 有监督模块一步，含 minibatch 掩码（`check_stamapper`） | 教程 0.869 / 0.596；上游同数据 0.86495 / 0.59467（500 epochs）→ 端口 seed 1234（准确率 / macro F1）：整图 500 步 **0.8642 / 0.6153**；minibatch 8192 500 步（125 epochs）0.8589 / 0.5374；2,000 minibatch 步 × h_dim 512（4 步/epoch，即 500 epochs）**0.8765 / 0.6096**，seed 1/2/3 为 0.8756/0.6518、0.8757/0.5757、0.8742/0.6034 | 已复现：2,000 步四 seed 准确率均高于作者实测；macro F1 三高一低 |
 | STALocator | `stalocator` | 对抗核心（`check_stalocator`）、localization 半（`check_stalocator_site`）、GW 对 POT（`check_gw`） | 教程不印数字：两半各 5,000 步跑通，输出是到最近 spot 的映射与距离表 | 已测·无对照 |
-| STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字；端口自身只有一步与 host 环的对拍。2026-11-29 的教程级运行跑的是**上游 torch 包**（`omics-stamo-1.0.0`，9,370 spot、4,527 RNA / 17,391 CUT&Tag 特征、7 个域、两模态 latent ARI 0.5029、训练 1,371 s，早停在 91/300），是上游基线，不是端口证据 | 已对拍·教程级 L2 未跑 |
-| STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现 |
-| STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`） | 作者模型同矩阵 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
+| STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 循环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字；端口自身只有一步与 host 循环的对拍。2026-11-29 的教程级运行跑的是**上游 torch 包**（`omics-stamo-1.0.0`，9,370 spot、4,527 RNA / 17,391 CUT&Tag 特征、7 个域、两模态 latent ARI 0.5029、训练 1,371 s，早停在 91/300），是上游基线，不是端口证据 | 已对拍·教程级 L2 未跑 |
+| STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch，读数是逐基因 Pearson：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现 |
+| STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`） | 作者模型同矩阵，逐基因重建 Pearson 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
 | STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程一致；`filter_and_normalize` 按 scvelo 0.2.5 重做（1,000 基因取自 6,441 个过筛基因，拟合 cos(ds) **0.660** / cos(du) **0.942**） | 已测·无对照 |
-| STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，78/67 个 DVG，并集 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
-| SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 越低越好）；motif 传播与逐域对比已导出 | 已复现 |
+| STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，两路各 78 / 67 个 DVG，去重后 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
+| SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 是 Bayesian Personalized Ranking 损失，越低越好；T1–T6 是教程里的任务编号）；motif 传播与逐域对比已导出 | 已复现 |
 
 **10 条已复现，3 条有测量但没有作者数值可对，1 条教程级 L2 尚未跑（STAMO）。**
 
@@ -54,7 +60,7 @@ torch 实现**（`tools/run_torch_*.py`），不是作者机器上的原版—�
 | 配对 | 端口 | 同卡上游 | 比 |
 | --- | ---: | ---: | --- |
 | SEAREG T1–T5，每优化步 | 1 | 3.9–4.1× | 端口快 3.9–4.1× |
-| SEAREG T6，500 epochs | 2 046.0 s（5090，2026-11-29 复跑） | 2 659.8 s（随附记录，RTX 3090） | 跨卡，不作结论 |
+| SEAREG T6，500 epochs | 2 046.0 s（5090，2026-11-29 复跑） | 2 659.8 s（RTX 3090） | 跨卡，不作结论 |
 | STAMapper（18 586 × 30 370） | 2 000 minibatch 步（500 epochs）**140.6–142.6 s**；整图 500 步 **31.9 s**；minibatch 500 步（125 epochs）**33.3 s** | 未测 | — |
 | STAMO 教程级（9 370 spots） | 不参与 | 1 371 s（torch 环境跑的是上游代码） | — |
 
@@ -64,24 +70,21 @@ STALocator 5 000 集成步 **44.5 s** + 5 000 定位步 **20.6 s**；STAGATE 151
 **16.9 s**；STAMapper 2 000 minibatch 步 **140.6–142.6 s**（h_dim 512），整图 500 步 31.9 s、
 minibatch 500 步 33.3 s。
 
-为什么配对这么少：上游每个工具都要独立环境（torch + DGL/pyG + 各自版本），只有 SEAREG 的
+配对只有 SEAREG 一条：上游每个工具要独立环境（torch + DGL/pyG + 各自版本），只有
 `run_torch_seareg.py` 记了逐步时间，STAGE 与 STADiffuser 的配对脚本只记了得分。补齐一张完整
-速度表 = 每个工具各一次同卡跑，成本约一天。另外验收记录里 STAGATE 的两句对不上——151673 那节的
-"每 epoch 是上游 CPU 的几十倍" 与 151676 的 1 000 epochs / 16.9 s 不可能同时成立，两处的计时
-口径没记全；在重新量之前，本表不引用 STAGATE 做速度对比。
+速度表要给每个工具各做一次同卡跑，约一天。
+
+STAGATE 不进这张表：验收记录里 151673 的"每 epoch 是上游 CPU 的几十倍"与 151676 的
+1 000 epochs / 16.9 s 不可能同时成立，两处计时口径没记全，重新量之前不作对比。
 
 ## 已知缺口与下一步
 
 | 项 | 现状 | 缺什么 | 谁在等 |
 | --- | --- | --- | --- |
-| STAMapper 训练协议（评审 F1/F2） | 2026-11-29 已修：有参考时切片行不再进入 loss（去掉哨兵类，改为设备端行掩码，C = 参考类数）；minibatch 改为上游的 epoch 遍历——每个 epoch 对训练行做一次排列、按 `batch_size` 逐批消费、尾批较短（`DataLoader(shuffle=True, drop_last=False)`），不再每步独立抽样。2,000 步 × 8192 在 30,370 行上是 4 步/epoch，即 500 epochs；`patience=100` 与 epoch-500 下限在该预算内不触发（最优 epoch 162–364） | 剩余差异是结构性的、不是流程：h_dim 256 默认 vs 512（`hidden=512` 可配）、无 dropout（上游隐藏层 0.2）、无 `num>1` 集成、读最优 epoch 的标准是切片准确率而不是 AMI（上游还要求 `train_acc > 0.9`）；特征归一化已是上游的 `normalize_total(target_sum=None)`（各 block 中位数后 log1p，再逐基因 z-score），但 1e4 的消融是在旧哨兵协议下测的，未在新协议下复测。上游的邻居采样 fanout=50 大于本图平均度，整图传播与采样子图数值一致 | 论文里 STAMapper 那一栏 |
-| STAMO 教程级 L2（评审 F4） | 教程级运行已在本机跑通，但 `run_l2_stamo.py` 执行的是上游 torch 包（`omics-stamo-1.0.0`），是上游基线；端口自身仍只有一步与 host 环的对拍（`check_stamo_loop`） | 端口在教程输入与参数上跑一遍，并与这次上游运行对形状与跨模态 ARI | 论文里 STAMO 那一栏 |
+| STAMapper 训练协议（评审 issue #1 的 F1/F2） | 2026-11-29 已修：有参考时切片行不再进入 loss（去掉哨兵类，改为设备端行掩码，C = 参考类数）；minibatch 改为上游的 epoch 遍历——每个 epoch 对训练行做一次排列、按 `batch_size` 逐批消费、尾批较短（`DataLoader(shuffle=True, drop_last=False)`），不再每步独立抽样。2,000 步 × 8192 在 30,370 行上是 4 步/epoch，即 500 epochs；`patience=100` 与 epoch-500 下限在该预算内不触发（最优 epoch 162–364） | 剩余差异是结构性的、不是流程：h_dim 256 默认 vs 512（`hidden=512` 可配）、无 dropout（上游隐藏层 0.2）、无 `num>1` 集成、读最优 epoch 的标准是切片准确率而不是 AMI（上游还要求 `train_acc > 0.9`）；特征归一化已是上游的 `normalize_total(target_sum=None)`（各 block 中位数后 log1p，再逐基因 z-score），但 1e4 的消融是在旧哨兵协议下测的，未在新协议下复测。上游的邻居采样 fanout=50 大于本图平均度，整图传播与采样子图数值一致 | 论文里 STAMapper 那一栏 |
+| STAMO 教程级 L2 | 教程级运行已在本机跑通，但 `run_l2_stamo.py` 执行的是上游 torch 包（`omics-stamo-1.0.0`），是上游基线；端口自身仍只有一步与 host 循环的对拍（`check_stamo_loop`） | 端口在教程输入与参数上跑一遍，并与这次上游运行对形状与跨模态 ARI | 论文里 STAMO 那一栏 |
 | SEAREG 调控读数 | 已导出 `kout = k1 + k2` 与逐域余弦对比（`motif_activity` / `uns['seareg_motif']`）；DNA 图的 `rd` 改回上游语义（只缩放 peak 分支，motif 分支与 motif 表梯度不缩放） | 上游下游分析里 motif 对比之外的部分（distal 选择、network gate）未移植 | 论文里 SEAREG 调控那一栏 |
 | 轻量 CI 契约 | `./scripts/ci_local.sh` 只列 3 个 `check_*_api.py` | 14 个 API 契约只在 `--full`（`tests.check_all` 的 glob）下跑 | 无阻塞 |
-
-评审 F3（`check_stamapper` 把 NaN 行当通过）已在同一轮修复并有回归测试
-（`tests/quick/test_check_stamapper_nan.py`），不是未完成缺口；F5–F8 的修复见
-[CHANGELOG](CHANGELOG.md)。
 
 14 条入口现在都构造 `uns['statools']['record']`（`seareg` / `stacame` / `stalocator`
 于 2026-11-29 补齐），就地跑与 CLI 都能写出 `run.manifest.json`。
@@ -100,7 +103,7 @@ minibatch 500 步 33.3 s。
 count (comparable to a published ARI)"`。把它标成"教程的数"而不是"工具默认"，读者才知道它是
 沿用约定、不是从这个切片量出来的。调用方传别的值，记录就写 `rule: "caller"`。
 
-`n_domains=None` 是显式的另一条路：让 mclust EEE 在预声明区间 4..12 上拟合、BIC 取最大，
+`n_domains=None` 是显式的另一条路：让 mclust 的 EEE 协方差模型（所有簇共用同一个椭球）在预声明区间 4..12 上拟合、按 BIC 取最大，
 整条曲线、与次优的差、后验模糊比例一起进记录，并标出这个选择算不算数。它是"看看引擎怎么读"，
 不是"替你判断组织几层"——在 DLPFC 151676 上 BIC 选 11（注释是 7），轮廓系数选 4，
 bootstrap 稳定性选 12，三个准则没有一个落在真值上。
@@ -185,7 +188,7 @@ python -m tests.check_all       # 逐子进程，默认每项 900 s
 ```
 
 `upstream/` 存着对拍用的上游源码副本，`tests/check_upstream.py` 逐文件核对 hash。
-L0t 的对拍在独立的 torch 环境里跑，不把 torch 加回运行依赖。
+L0t（同权重下与作者 torch 模型的对拍）在独立环境里跑，不把 torch 加回运行依赖。
 L2 驱动是 `tools/run_l2_<tool>.py`，数据路径由 `STATOOLS_DATA` 指向。
 
 ## 给 agent：skill 从注册表渲染

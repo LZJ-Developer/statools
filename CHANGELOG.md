@@ -30,7 +30,7 @@
 
 ### Changed
 
-- STAMapper 训练协议按评审 F1/F2 修正：有参考时切片行由设备端行掩码排除（去掉哨兵类，
+- STAMapper 训练协议按评审（GitHub issue #1）F1/F2 修正：有参考时切片行由设备端行掩码排除（去掉哨兵类，
   C = 参考类数）；minibatch 改为上游的 epoch 遍历（每个 epoch 一次训练行排列、
   `drop_last=False`、尾批较短），2,000 步 × 8192 在 30,370 行上是 4 步/epoch = 500 epochs。
   2026-11-29 重测（seed 1234）：整图 500 步 **0.8642 / 0.6153**；minibatch 500 步
@@ -40,7 +40,7 @@
 - STAMapper 特征归一化保持上游 `normalize_default(target_sum=None)`（各 block 中位数后
   log1p，再逐基因 z-score）。1e4 的消融（整图 0.4362、2,000 步 0.8316）是在旧哨兵协议下
   测的，未在新协议下重测，不再当作当前差距。
-- 文档按评审 F4 更正（`docs/acceptance.md`、`PORTING.md`）：STAMO 的教程级运行执行的是
+- 文档按评审（GitHub issue #1）F4 更正（`docs/acceptance.md`、`PORTING.md`）：STAMO 的教程级运行执行的是
   上游 torch 包，是上游基线，不是端口在教程规模上的证据；端口教程级 L2 列为未跑。
 - README 对外链接改为绝对 URL；包元数据指向本仓库的 Homepage/Source/Issues/Documentation/Changelog。
 - `statools run --out` 不再静默覆盖已有运行：目录里已有 `run.manifest.json`、`results.h5ad`
@@ -52,7 +52,7 @@
 
 ### Fixed
 
-- 评审代码修复（F1–F8，F4 是上条的文档更正）：F1 哨兵类、F2 minibatch 逐 epoch 遍历、
+- 评审代码修复（GitHub issue #1 的 F1–F8；F4 是上条的文档更正）：F1 哨兵类、F2 minibatch 逐 epoch 遍历、
   F3 `check_stamapper` 对 NaN 静默通过（非有限即失败，新增 `test_check_stamapper_nan`）、
   F5 `statools run` 对 AnnData 结果不写盘（写 `results.h5ad` / `run.manifest.json` /
   `summary.json`；缺 `record` 的工具在 stderr 与输出 JSON 的 `missing` 中点名，退出码仍为 0）、
