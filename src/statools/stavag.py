@@ -84,6 +84,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from statools import _runrecord as _record
+from statools import _state
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -801,4 +802,9 @@ def _write(adata, result, module_labels, module_sizes, summary, provenance):
             "sizes": list(module_sizes),
         }
     adata.uns["STAVAG_summary"] = summary
-    adata.uns["statools"] = provenance
+    kept = ["STAVAG_dvgs", "STAVAG_summary"]
+    if result.tvgs is not None:
+        kept.append("STAVAG_tvgs")
+    if result.modules is not None:
+        kept.append("STAVAG_modules")
+    _state.publish(adata, "stavag", provenance, uns=kept)

@@ -39,6 +39,8 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _runrecord as _record
+from statools import _state
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
@@ -283,6 +285,23 @@ def stalocator(
         "upstream_commit": UPSTREAM_COMMIT,
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
+    provenance["record"] = _record.build(
+        tool="stalocator",
+        params=provenance["params"],
+        inputs={"ref_x": _record.digest(ref_x),
+                "sec_x": _record.digest(sec_x),
+                "coords": _record.digest(coords)},
+        outputs={"map_A": _record.digest(map_a), "map_B": _record.digest(map_b),
+                 "mapped": _record.digest(mapped)},
+        device=summary["device"],
+        model_inferred=("map_A", "map_B", "mapped"),
+        determinism={
+            "class": "seed_sensitive",
+            "note": "a different seed refits both phases; no run-to-run "
+                    "envelope has been measured for this tool",
+        },
+        upstream_commit=UPSTREAM_COMMIT,
+    )
 
     if ref_obj is None:  # the array form
         return Result(map_A=map_a, map_B=map_b, mapped=mapped, groups=groups,
@@ -727,4 +746,8 @@ def _write(ref_obj, sec_obj, map_a, map_b, mapped, provenance):
     ref_obj.obsm["STALocator"] = map_a.astype(np.float32)
     if sec_obj is not None:
         sec_obj.obsm["STALocator"] = map_b.astype(np.float32)
-    ref_obj.uns["statools"] = provenance
+    _state.publish(ref_obj, "stalocator", provenance, obsm=("STALocator",),
+                   obs=("x_map", "y_map", "mapped"))
+    if sec_obj is not None:
+        _state.publish(sec_obj, "stalocator", provenance,
+                       obsm=("STALocator",))

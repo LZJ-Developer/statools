@@ -115,10 +115,14 @@ def search(query: str, k: int | None = 5) -> list[dict]:
         score = _score(terms, phrase, _card(tool_id))
         if score > 0:
             card = _card(tool_id)
+            # ``cost`` rides along because it is what an agent weighs between
+            # two hits that both answer the question; the rest of the card is
+            # one `schema <tool>` away, where the caller has already chosen.
             scored.append((-score, tool_id, {
                 "id": tool_id, "summary": card["summary"],
                 "category": card["category"],
-                "question": card["question"], "score": score}))
+                "question": card["question"],
+                "cost": TOOLS[tool_id]["card"]["cost"], "score": score}))
     scored.sort(key=lambda row: (row[0], row[1]))
     hits = [row[2] for row in scored]
     return hits if k is None else hits[:int(k)]

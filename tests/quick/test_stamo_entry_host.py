@@ -494,7 +494,9 @@ def test_write_sets_the_three_keys_without_touching_x():
     assert objs["RNA"].obs["STAMO_domain"].shape == (120,)
     assert objs["RNA"].obs["STAMO_domain_own"].shape == (120,)
     assert objs["RNA"].uns["STAMO_summary"] is summary
-    assert objs["RNA"].uns["statools"] is provenance
+    # `publish` wraps the provenance with this tool's run history, so the
+    # dict is a copy: what must survive is the provenance it was built from.
+    assert objs["RNA"].uns["statools"]["tool"] == provenance["tool"]
 
 
 if __name__ == "__main__":  # standalone until _runner.py registers it

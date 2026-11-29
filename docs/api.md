@@ -30,7 +30,7 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 Result(embe
 ## 找入口：search 与 list_tools
 
 14 个入口的签名不要求先背下来。`statools.search(query, k=5)` 按关键词对每张工具卡打分，
-卡片由注册表（签名、摘要、docstring）与 skill 的问题路由拼成，因此命中不会指向一个 skill
+卡片由注册表（签名、摘要、docstring）与 `_cards` 的路由拼成，因此命中不会指向一个 skill
 里没有的工具；`statools.list_tools(category=None)` 列出全表或某一类
 （`domains` / `integration` / `mapping` / `reconstruction` / `dynamics`）。
 
@@ -39,6 +39,48 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 Result(embe
 - 没有命中时返回 `[]`，不回退到"最像的一个"；调用方改用 `list_tools()`。
 - 类别是算法本身的事实，只写在 `_catalog.CATEGORIES` 一处；漏登记或多登记会让
   `tests/quick/test_catalog.py` 失败。
+- 每个命中带 `cost`：两个都回答问题的方法之间，agent 取舍的是代价，不是措辞。
+
+## 卡片：签名回答不了的两件事
+
+签名能说参数、范围和默认值，说不了"算错会长什么样"、"这一次要花多少"。
+这两项写在 `_cards.CARDS`，每个入口一张卡，进入 `schema <tool>` 的 `card` 字段与
+渲染出的 `references/<tool>.md`（"Before you run this"）；`search` 的命中带 `cost`，
+因为两个都回答问题的方法之间，agent 取舍的是代价。
+
+"什么输入不该用这个入口"不另写一份：每个 docstring 挨着代码就有 `Not for` 一节，
+`not_for_of()` 读它，schema 与页面因此引用的是同一句话——第二份拷贝才是会漂移的那份。
+
+- 注册一个没有卡的入口会在 import 时报错；卡片与工具对不上会让 skill 渲染报错。
+- `fails_as` 每一条都对应 `docs/usage-errors.md` 里一次真实的"看起来对的错数"。
+- `cost` 只写本机能测到的量：有配对墙钟就写墙钟，没有就写"未测"，不拿别处的数字充数。
+
+## 一次运行在对象上留下什么
+
+```python
+adata = statools.stagate(adata)          # 就地写 STAGATE / domain / STAGATE_ReX
+adata.uns["statools"]["record"]          # 这一次的 manifest（run.manifest.json 的来源）
+adata.uns["statools"]["runs"]["stagate"] # 按工具存的历史记录
+```
+
+- 重跑是幂等的：本次不再产出的键（SEAREG 的 `seareg_motif`、STAVAG 的模块表）会被
+  删掉，不会留着上一次的测量；共享键（`obs['domain']`）只覆盖、不删除，因为名字不指向
+  某个工具。
+- 三个工具都往 `obs['domain']` 写，所以顶层 `uns['statools']` 描述的是最近一次运行；
+  一个对象上跑过几个工具，各自的记录在 `runs` 里，重跑同一工具时原位替换。
+- `run.manifest.json` 写的是顶层 `record`，不把历史塞进 manifest。
+
+## 冷启动可以被量：`STATOOLS_EVENT_LOG` 与 `tools/ttfsc.py`
+
+```bash
+export STATOOLS_EVENT_LOG=$PWD/session.jsonl
+python tools/ttfsc.py --write-task /tmp/ttfsc   # 生成任务与导出语句
+python tools/ttfsc.py --log session.jsonl       # turns / probes / failed_runs
+```
+
+`python -m statools` 的每次调用都追加一行（命令、参数、退出码），TTFSC 定义为**到达
+第一次成功 `run` 之前包自己看到的调用次数**，发现调用与失败的运行都算。它读的是包自己
+的日志而不是会话转写，因此不依赖 agent 复述自己做了什么——和记录代替自述是同一条理由。
 
 ## 失败即接口
 

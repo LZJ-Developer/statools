@@ -104,6 +104,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from statools import _runrecord as _record
+from statools import _state
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
@@ -1256,4 +1257,7 @@ def _write(adata, labels, class_index, probabilities, summary, provenance):
     adata.obs["stascan_class"] = np.asarray(class_index, np.int64)
     adata.obsm["STASCAN_probabilities"] = np.asarray(probabilities, np.float32)
     adata.uns["STASCAN_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stascan", provenance,
+                   obsm=("STASCAN_probabilities",),
+                   obs=("stascan_label", "stascan_class"),
+                   uns=("STASCAN_summary",))

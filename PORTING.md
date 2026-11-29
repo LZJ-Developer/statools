@@ -77,14 +77,16 @@ minibatch 500 步 33.3 s。
 | STAMapper 训练协议（评审 F1/F2） | 2026-11-29 已修：有参考时切片行不再进入 loss（去掉哨兵类，改为设备端行掩码，C = 参考类数）；minibatch 改为上游的 epoch 遍历——每个 epoch 对训练行做一次排列、按 `batch_size` 逐批消费、尾批较短（`DataLoader(shuffle=True, drop_last=False)`），不再每步独立抽样。2,000 步 × 8192 在 30,370 行上是 4 步/epoch，即 500 epochs；`patience=100` 与 epoch-500 下限在该预算内不触发（最优 epoch 162–364） | 剩余差异是结构性的、不是流程：h_dim 256 默认 vs 512（`hidden=512` 可配）、无 dropout（上游隐藏层 0.2）、无 `num>1` 集成、读最优 epoch 的标准是切片准确率而不是 AMI（上游还要求 `train_acc > 0.9`）；特征归一化已是上游的 `normalize_total(target_sum=None)`（各 block 中位数后 log1p，再逐基因 z-score），但 1e4 的消融是在旧哨兵协议下测的，未在新协议下复测。上游的邻居采样 fanout=50 大于本图平均度，整图传播与采样子图数值一致 | 论文里 STAMapper 那一栏 |
 | STAMO 教程级 L2（评审 F4） | 教程级运行已在本机跑通，但 `run_l2_stamo.py` 执行的是上游 torch 包（`omics-stamo-1.0.0`），是上游基线；端口自身仍只有一步与 host 环的对拍（`check_stamo_loop`） | 端口在教程输入与参数上跑一遍，并与这次上游运行对形状与跨模态 ARI | 论文里 STAMO 那一栏 |
 | SEAREG 调控读数 | 已导出 `kout = k1 + k2` 与逐域余弦对比（`motif_activity` / `uns['seareg_motif']`）；DNA 图的 `rd` 改回上游语义（只缩放 peak 分支，motif 分支与 motif 表梯度不缩放） | 上游下游分析里 motif 对比之外的部分（distal 选择、network gate）未移植 | 论文里 SEAREG 调控那一栏 |
-| 就地结果缺运行记录 | `statools run` 对 AnnData 结果现在写 `results.h5ad`，11 条工具的 `uns['statools']['record']` 同时给出 manifest；`seareg` / `stacame` / `stalocator` 的 `uns['statools']` 只有 provenance、没有 `record`，`run.manifest.json` 因此缺失（CLI 在 stderr 和输出 JSON 的 `missing` 里点名，退出码仍为 0：计算完成、证据缺失不是失败） | 给这 3 条补 `_record.build`（参数规则、输入/输出摘要、确定性类别） | 论文里这三条的证据链 |
 | 轻量 CI 契约 | `./scripts/ci_local.sh` 只列 3 个 `check_*_api.py` | 14 个 API 契约只在 `--full`（`tests.check_all` 的 glob）下跑 | 无阻塞 |
 
 评审 F3（`check_stamapper` 把 NaN 行当通过）已在同一轮修复并有回归测试
 （`tests/quick/test_check_stamapper_nan.py`），不是未完成缺口；F5–F8 的修复见
 [CHANGELOG](CHANGELOG.md)。
 
-## 三个设计决定
+14 条入口现在都构造 `uns['statools']['record']`（`seareg` / `stacame` / `stalocator`
+于 2026-11-29 补齐），就地跑与 CLI 都能写出 `run.manifest.json`。
+
+## 四个设计决定
 
 ### 1. torch-free：省掉的是部署，不是精度
 
@@ -122,6 +124,24 @@ bootstrap 稳定性选 12，三个准则没有一个落在真值上。
 调用方给的指导图）的 sha256，环境，确定性类别，以及哪些字段是模型推断。它**没有**
 `verdict` / `passed` / `audit` 字段——判决只能在调用方那边产生。两侧分开，才有"这个数出自
 哪次运行"和"这次运行可不可信"分别可查。
+
+### 4. 接口的读者是 agent，不只是人
+
+Scanpy / Squidpy 那一代工具包按"人读教程、看图判断、凭记忆复现"设计，抽象是对的，隐含假设
+不再是。这个包保留它们的抽象（一个共享对象、一组入口、docstring 就是文档），把三件人本来
+负责的事交给接口自己：
+
+- **选入口**：`find` 按问题词排序，命中带 `cost`；`schema <tool>` 的卡片写明
+  `fails_as`（错数长什么样）与 `cost`；"不能用来做什么"直接读 docstring 的 `Not for`，
+  不存第二份。
+- **判结果**：记录只写证据（决策 3）；`docs/usage-errors.md` 把"看起来对的错数"列成清单，
+  每条给出能抓住它的检查。
+- **重跑**：就地写回走 `_state.publish`——本次不再产出的键删掉，同一对象上多个工具各留一份
+  记录在 `uns['statools']['runs']`。agent 会重试，重试不能留下上一次的测量。
+- **量一次冷启动**：`STATOOLS_EVENT_LOG` 记录每次命令行调用，`tools/ttfsc.py` 读出"到达
+  第一次成功运行用了几轮"，读的是包自己的日志而不是会话记录。
+
+判据只有一条：**文档说了但机器读不到的东西，不算接口。**
 
 ## 共享输入与命令行
 

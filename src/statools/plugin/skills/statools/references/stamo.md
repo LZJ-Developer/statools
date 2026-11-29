@@ -75,6 +75,15 @@ the FGW anchor mapping.
 ((120,), 'stamo', 666)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- a lambda weight borrowed from another phase reads as a collapsed discriminator
+- a joint latent quoted without each modality's own partition
+
+**Cost.** tutorial scale (9,370 spots) took 1,371 s on the upstream torch path; the port's own tutorial-scale run is not measured yet
+
 ## Parameters
 
 | name | type | default | range | what it is |

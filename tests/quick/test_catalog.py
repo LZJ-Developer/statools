@@ -52,7 +52,8 @@ def test_search_puts_the_obvious_entry_point_first():
 def test_a_name_finds_its_tool_and_returns_the_card_fields():
     hit = search("stax")[0]
     assert hit["id"] == "stax" and hit["score"] > 0
-    assert set(hit) == {"id", "summary", "category", "question", "score"}
+    assert set(hit) == {"id", "summary", "category", "question", "cost",
+                        "score"}
     assert hit["category"] == category_of("stax")
 
 

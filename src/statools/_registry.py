@@ -5,15 +5,28 @@ function a caller invokes are then the same object, so they cannot disagree.
 """
 from __future__ import annotations
 
+from statools._cards import card_for, not_for_of
 from statools._schema import describe
 
 TOOLS: dict[str, dict] = {}
 
 
 def tool(fn):
-    """Register ``fn`` as the public entry point named after it."""
+    """Register ``fn`` as the public entry point named after it.
+
+    The card comes in here rather than in ``describe``: a signature cannot say
+    what a wrong answer looks like or what the call costs, and an entry point
+    that cannot say so is one an agent will reach for at the wrong moment.
+    Registering without a card raises at import, which is the earliest point
+    that failure can be visible.
+
+    ``not_for`` is read from the docstring instead of the card: the sentence
+    already exists next to the code, and a second copy here would be the one
+    that drifts.
+    """
     spec = describe(fn)
     spec["module"] = fn.__module__
+    spec["card"] = card_for(fn.__name__).as_dict(not_for_of(spec["doc"]))
     TOOLS[fn.__name__] = spec
     return fn
 

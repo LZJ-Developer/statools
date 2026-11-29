@@ -80,3 +80,11 @@ should make checkable afterwards.
 | A label used as both input and validation | circular, and the score looks excellent | the truth file must never enter the model; state where each label column came from |
 | A "reproduction" without the tutorial's reference data | STAMapper runs without its 30,370-cell reference; a held-out split of *seen* labels is a transductive fit, not the tutorial's task | if the reference input is absent, report the run as a fit on this data, not as a reproduction |
 | Repeated runs counted as biological replicates | seed replicates measure stability, not biology | separate the two in the summary you write |
+
+## 10. The object after a re-run
+
+| Symptom | Why | Check |
+| --- | --- | --- |
+| A result that carries a measurement this run did not make | a tool writes only the keys its inputs call for (SEAREG's motif activity, STAVAG's module table). Before `_state.publish`, a second run without motifs left the first run's table in `uns`, and it reached `results.h5ad` | `uns['statools']['runs'][<tool>]` says which run wrote each record; a tool-named key that this run's `summary` does not mention is stale |
+| The first tool's record gone after a second one ran | three tools write `obs['domain']`, and the top-level `uns['statools']` describes the newest run | read `uns['statools']['runs']` for one record per tool rather than the top-level slot |
+| A retry counted as an extra step | keys a run rewrites are overwritten, so a retried call is not a duplicate result -- but it is another call | `STATOOLS_EVENT_LOG` counts every call; `tools/ttfsc.py` lists `failed_runs` before `turns` |

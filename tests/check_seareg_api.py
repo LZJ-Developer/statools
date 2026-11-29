@@ -258,6 +258,11 @@ def check_in_place(V):
             and fake.uns["statools"]["tool"] == "seareg"
             and fake.uns["seareg"]["domains"]["n"] == 3,
             (fake.obsm["SEAREG"].shape, fake.uns.get("statools", {}).get("tool")))
+    V.claim("the record is the run manifest, and the object keeps it",
+            fake.uns["statools"]["record"]["schema"] == "statools.run/1"
+            and fake.uns["statools"]["record"]["tool"] == "seareg"
+            and fake.uns["statools"]["runs"]["seareg"] is not None,
+            sorted(fake.uns["statools"].get("record", {})))
 
 
 def main() -> int:

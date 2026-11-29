@@ -184,6 +184,11 @@ def check_in_place(V):
                 and objs[s].obs["stacame_domain"].shape == (objs[s].X.shape[0],)
                 and objs[s].uns["statools"]["tool"] == "stacame"
                 for s in objs))
+    V.claim("each object carries the run record and its run history",
+            all(objs[s].uns["statools"]["record"]["schema"]
+                == "statools.run/1"
+                and "stacame" in objs[s].uns["statools"]["runs"]
+                for s in objs))
 
 
 def main():

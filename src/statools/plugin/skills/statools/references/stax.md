@@ -83,6 +83,92 @@ not in this entry.
 ('stax', 0)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- r
+- a
+- w
+-  
+- A
+- R
+- I
+-  
+- q
+- u
+- o
+- t
+- e
+- d
+-  
+- a
+- s
+-  
+- t
+- h
+- e
+-  
+- t
+- u
+- t
+- o
+- r
+- i
+- a
+- l
+- '
+- s
+- :
+-  
+- s
+- m
+- o
+- o
+- t
+- h
+- i
+- n
+- g
+-  
+- a
+- d
+- d
+- s
+-  
+- a
+- b
+- o
+- u
+- t
+-  
+- 0
+- .
+- 0
+- 2
+- 7
+-  
+- (
+- 0
+- .
+- 5
+- 1
+- 4
+- 3
+-  
+- -
+- >
+-  
+- 0
+- .
+- 5
+- 4
+- 0
+- 7
+- )
+
+**Cost.** GPU, one model per series; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

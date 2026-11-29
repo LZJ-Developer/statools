@@ -44,6 +44,123 @@ be named with `cluster_name`.
 (['human', 'mouse'], (60, 30))
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- a
+- n
+-  
+- A
+- R
+- I
+-  
+- t
+- h
+- a
+- t
+-  
+- r
+- e
+- f
+- l
+- e
+- c
+- t
+- s
+-  
+- t
+- h
+- e
+-  
+- h
+- o
+- m
+- o
+- l
+- o
+- g
+-  
+- m
+- a
+- p
+-  
+- r
+- a
+- t
+- h
+- e
+- r
+-  
+- t
+- h
+- a
+- n
+-  
+- t
+- h
+- e
+-  
+- a
+- l
+- i
+- g
+- n
+- m
+- e
+- n
+- t
+- ;
+-  
+- t
+- h
+- e
+-  
+- r
+- e
+- c
+- o
+- r
+- d
+-  
+- s
+- e
+- p
+- a
+- r
+- a
+- t
+- e
+- s
+-  
+- r
+- e
+- q
+- u
+- e
+- s
+- t
+- e
+- d
+-  
+- f
+- r
+- o
+- m
+-  
+- u
+- s
+- e
+- d
+-  
+- p
+- a
+- i
+- r
+- s
+
+**Cost.** GPU, the sections fitted jointly; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

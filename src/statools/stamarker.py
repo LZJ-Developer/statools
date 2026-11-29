@@ -44,7 +44,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph
+from statools import _clustering, _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -1118,4 +1118,7 @@ def _write(adata, consensus, member_labels, embeddings, saliency, gene_idx,
                   for g in genes])
         for d, genes in markers.items()}
     adata.uns["STAMarker_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stamarker", provenance,
+                   obsm=("STAMarker_member_labels", "STAMarker_members"),
+                   obs=("domain",),
+                   uns=("STAMarker_markers", "STAMarker_summary"))

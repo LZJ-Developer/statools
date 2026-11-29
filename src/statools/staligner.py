@@ -102,7 +102,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph
+from statools import _clustering, _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -1081,4 +1081,5 @@ def _write(adata, z, labels, summary, provenance):
     adata.obs["domain"] = np.asarray(labels, np.int64)
     adata.obsm["STAligner"] = np.asarray(z, np.float32)
     adata.uns["STAligner_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "staligner", provenance, obsm=("STAligner",),
+                   obs=("domain",), uns=("STAligner_summary",))

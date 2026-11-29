@@ -67,6 +67,97 @@ start used only when `pretrain_epochs=0` -- are in the module docstring.
 ('staligner', 42)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- o
+- n
+- e
+-  
+- l
+- a
+- t
+- e
+- n
+- t
+-  
+- q
+- u
+- o
+- t
+- e
+- d
+-  
+- w
+- i
+- t
+- h
+-  
+- t
+- w
+- o
+-  
+- c
+- l
+- u
+- s
+- t
+- e
+- r
+- e
+- r
+- s
+- :
+-  
+- 0
+- .
+- 3
+- 2
+- 4
+- 1
+-  
+- u
+- n
+- d
+- e
+- r
+-  
+- k
+- -
+- m
+- e
+- a
+- n
+- s
+- ,
+-  
+- 0
+- .
+- 6
+- 0
+- 8
+- 0
+-  
+- u
+- n
+- d
+- e
+- r
+-  
+- m
+- c
+- l
+- u
+- s
+- t
+-  
+- E
+- E
+- E
+
+**Cost.** GPU, joint fit over the series; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

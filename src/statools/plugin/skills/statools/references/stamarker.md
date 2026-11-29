@@ -90,6 +90,15 @@ argmax class counts next to it as the collapse check.
 ('stamarker', 42)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- member classifiers collapsing onto one domain while the consensus still looks reasonable; the class-axis loss is the measured fix
+- a consensus presented as an improvement on its members -- it is not assumed to be
+
+**Cost.** GPU, one classifier per member; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

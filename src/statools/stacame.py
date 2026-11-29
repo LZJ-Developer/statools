@@ -26,7 +26,8 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering
+from statools import _clustering, _state
+from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -36,6 +37,10 @@ LATENT = 30
 HIDDEN = 256
 HIDDEN_AUX = 64
 SPATIAL_KEY = "spatial"
+
+# The vendored tree's base commit, as `upstream/MANIFEST.json` records it for
+# every other tool: a record without it cannot say which upstream it matched.
+UPSTREAM_COMMIT = "6801b6f09715fd4ac6d8de87aaf6e54153d5c4be"
 
 
 @dataclass
@@ -305,6 +310,27 @@ def stacame(
                     "mnn_pairs": int(mnn[0].size)},
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
+    record_inputs, record_outputs = {}, {}
+    for s in order:
+        record_inputs[f"counts.{s}"] = _record.digest(sections[s]["counts"])
+        record_inputs[f"coords.{s}"] = _record.digest(sections[s]["coords"])
+        record_outputs[f"embedding.{s}"] = _record.digest(out_z[s])
+        record_outputs[f"labels.{s}"] = _record.digest(
+            np.asarray(out_l[s], np.int64))
+    provenance["record"] = _record.build(
+        tool="stacame",
+        params=provenance["params"],
+        inputs=record_inputs,
+        outputs=record_outputs,
+        model_inferred=("embedding", "labels"),
+        determinism={
+            "class": "seed_sensitive",
+            "note": "a different seed refits both blocks; the tutorial's mouse "
+                    "section averaged ARI 0.7335 over three seeds, and the "
+                    "spread between seeds is where a difference belongs",
+        },
+        upstream_commit=UPSTREAM_COMMIT,
+    )
     result = StacameResult(embedding=out_z, labels=out_l,
                            summary={"sections": list(order),
                                     "mnn_pairs": int(mnn[0].size),
@@ -317,7 +343,9 @@ def stacame(
             obj.obsm["X_stacame"] = out_z[s]
             obj.obs["stacame_domain"] = out_l[s]
             if hasattr(obj, "uns"):
-                obj.uns["statools"] = provenance
+                _state.publish(obj, "stacame", provenance,
+                               obsm=("X_stacame",),
+                               obs=("stacame_domain",))
             written += 1
     return data if written == len(order) else result
 

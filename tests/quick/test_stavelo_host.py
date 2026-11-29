@@ -477,7 +477,8 @@ def test_write_keeps_the_input_width_and_never_touches_x_or_the_layers():
     assert adata.obsm["STAVelo_latent"].shape == (120, 30)
     assert adata.uns["STAVelo_genes"][:2] == [100, 101]
     assert adata.uns["STAVelo_summary"] is summary
-    assert adata.uns["statools"] is provenance
+    # `publish` wraps the provenance with the run history (see _state.py).
+    assert adata.uns["statools"]["tool"] == provenance["tool"]
     assert np.array_equal(adata.X, x_before)
     assert np.array_equal(adata.layers["spliced"], s)
     assert np.array_equal(adata.layers["unspliced"], u)

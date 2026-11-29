@@ -52,6 +52,15 @@ must be named with `cluster_name`.
 ('seareg', 1234)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- peaks dropped by the frequency window without anyone noticing -- the record's peak counts are where this shows
+- a domain ARI quoted as a point: any two runs of the same data span 0.55-0.60, so the envelope is the result
+
+**Cost.** GPU; 3.9-4.1x faster per step than the torch transcription on the same card (T1-T5)
+
 ## Parameters
 
 | name | type | default | range | what it is |

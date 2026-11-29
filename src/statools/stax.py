@@ -90,7 +90,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph
+from statools import _clustering, _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -1025,4 +1025,6 @@ def _write(adata, latent, impute, domain, domain_smoothed, gene_idx, n_vars,
         layer[:, gene_idx] = impute
     adata.layers["STAX_impute"] = layer
     adata.uns["STAX_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stax", provenance, obsm=("STAX",),
+                   obs=("STAX_domain", "STAX_domain_smoothed"),
+                   uns=("STAX_summary",))

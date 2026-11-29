@@ -67,6 +67,15 @@ classifier head is a fresh He-normal draw, not a Keras initialisation.
 ('stascan', 1234)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- a readout taken at 50 epochs: 0.7193 against 0.8596 at 200
+- accuracy on the spots the patch model trained on
+
+**Cost.** GPU; trains on about 231 crops; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

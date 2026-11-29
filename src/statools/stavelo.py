@@ -118,7 +118,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _graph
+from statools import _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -1166,4 +1166,6 @@ def _write(adata, velocity, rates, latent, gene_idx, n_vars, gene_names,
         str(gene_names[g]) if gene_names is not None else int(g)
         for g in gene_idx]
     adata.uns["STAVelo_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stavelo", provenance,
+                   obsm=("STAVelo_rates", "STAVelo_latent"),
+                   uns=("STAVelo_genes", "STAVelo_summary"))

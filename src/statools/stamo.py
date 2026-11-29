@@ -113,7 +113,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph
+from statools import _clustering, _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -1583,4 +1583,8 @@ def _write(data, latents, labels, own_labels, summary, provenance, names):
             entry.obs["STAMO_domain_own"] = np.asarray(
                 own_labels[name], np.int64)
         entry.uns["STAMO_summary"] = summary
-        entry.uns["statools"] = provenance
+        _state.publish(entry, "stamo", provenance, obsm=("STAMO",),
+                       obs=["STAMO_domain"] + (
+                           ["STAMO_domain_own"]
+                           if own_labels is not None else []),
+                       uns=("STAMO_summary",))

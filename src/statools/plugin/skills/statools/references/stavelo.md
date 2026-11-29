@@ -85,6 +85,15 @@ Measured facts, and what is not claimed
 ('stavelo', 1234)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- a graph built with self-loops -- W approaches I and the velocity becomes cancellation noise
+- spot filtering that changes the edge count: 19,954 edges, or 23,495 with the unannotated spots kept
+
+**Cost.** GPU; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

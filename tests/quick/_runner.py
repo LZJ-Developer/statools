@@ -21,6 +21,7 @@ import traceback
 
 MODULES = (
     "test_catalog",
+    "test_cards",
     "test_upstream_index",
     "test_errors_schema",
     "test_mnn",
@@ -43,6 +44,8 @@ MODULES = (
     "test_stavelo_host",
     "test_prep",
     "test_runrecord",
+    "test_state",
+    "test_events",
     "test_run_cli",
     "test_dependency_surface",
     "test_import_invariant",   # last: it reads sys.modules after everything ran

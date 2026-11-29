@@ -28,7 +28,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph
+from statools import _clustering, _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -663,4 +663,5 @@ def _write(adata, z, denoised, labels, gene_idx, n_vars, provenance):
     adata.obsm["STAGATE"] = z
     adata.layers["STAGATE_ReX"] = layer
     adata.obs["domain"] = labels
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stagate", provenance,
+                   obsm=("STAGATE",), obs=("domain",))

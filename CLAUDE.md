@@ -141,7 +141,7 @@ collapse the naming.
 
 ### Public-tool contract
 
-A tool is "wrapped" only when all five pieces exist (see `docs/api.md`):
+A tool is "wrapped" only when all of these pieces exist (see `docs/api.md`):
 
 1. a typed function with `Annotated[..., Param(...)]` metadata and keyword-only
    parameters;
@@ -153,8 +153,20 @@ A tool is "wrapped" only when all five pieces exist (see `docs/api.md`):
    `tests/check_codes.py` keeps the two in step;
 4. a docstring with summary, `Use when`, `Not for`, `Writes`;
 5. a contract test `tests/check_<tool>_api.py`;
-6. a router row in `statools._skill.ROUTES` (the question it answers), which is
-   what puts it in the skill `python -m statools skill` renders.
+6. a card in `statools._cards.CARDS`: the question it answers, why it is the
+   one, `fails_as` (what a wrong answer looks like) and `cost`. The card's
+   question and why *are* the skill's router row -- `_skill.ROUTES` is derived
+   from the cards -- and "not for" is read from the docstring's `Not for`
+   section by `not_for_of`, never copied into the card. Registering without a
+   card raises at import;
+7. an in-place write through `_state.publish(obj, tool, provenance, obsm=...,
+   obs=..., uns=...)`, never `obj.uns["statools"] = provenance`. Publish deletes
+   the tool-named keys this run did not write (a key written only for some
+   inputs must not survive a run that no longer produces it) and keeps one
+   record per tool under `uns['statools']['runs']`, so a second tool does not
+   erase the first's record. The `obsm`/`obs`/`uns` lists are the keys the run
+   wrote; keys whose name belongs to no tool (`obs['domain']`) are overwritten,
+   never swept.
 
 Two input forms, one result shape: an AnnData-like object (`obs`/`obsm`/
 `layers`, duck-typed — **anndata is never imported**) is written in place and

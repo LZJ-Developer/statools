@@ -37,7 +37,8 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph
+from statools import _clustering, _graph, _state
+from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -270,8 +271,8 @@ def seareg(
     motif_activity = (None if motif_embedding is None else
                       _motif_contrast(z, motif_embedding["propagated"],
                                       labels, motif["n_motif"]))
-    # Asked for or chosen: this tool builds no run manifest, so the provenance
-    # has to carry that distinction itself.
+    # Asked for or chosen: the record's params carry that distinction, so the
+    # provenance has to make it here, before the record is built.
     n_domains_requested = n_domains
     n_domains = int(clustering["n_domains"])
     if n_domains_requested is None:
@@ -346,6 +347,28 @@ def seareg(
         "graph": graph_stats,
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
+    # The COO order is an artefact of the container (AnnData, scipy and a dict
+    # can list the same edges in different orders), so the digest is taken over
+    # the sorted pairs: the same matrix must hash the same however it arrived.
+    edge_order = np.lexsort((x["cols"], x["rows"]))
+    edges = np.stack([x["rows"][edge_order], x["cols"][edge_order]], axis=1)
+    provenance["record"] = _record.build(
+        tool="seareg",
+        params=provenance["params"],
+        inputs={"counts": _record.digest(edges),
+                "coords": _record.digest(coords)},
+        outputs={"embedding": _record.digest(z),
+                 "labels": _record.digest(np.asarray(labels, np.int64))},
+        device=training["device"],
+        model_inferred=("embedding", "labels"),
+        determinism={
+            "class": "seed_sensitive",
+            "note": "a refit moves the domain partition: two runs of the same "
+                    "data on this machine scored a domain ARI of 0.55-0.60 "
+                    "against each other, so compare within that envelope",
+        },
+        upstream_commit=UPSTREAM_COMMIT,
+    )
 
     activity = (None if motif_activity is None else {
         "embedding": motif_embedding["propagated"],
@@ -358,7 +381,6 @@ def seareg(
                       provenance=provenance, motif_activity=activity)
     target.obsm["SEAREG"] = z
     target.obs["seareg_domain"] = labels
-    target.uns["statools"] = provenance
     # The run's own numbers (peak filter, graph, BPR, sizes) travel with the
     # object so the product's runner can record them without re-deriving them
     # from the labels; `uns['statools']` stays the provenance shape every tool
@@ -366,7 +388,9 @@ def seareg(
     target.uns["seareg"] = summary
     if activity is not None:
         target.uns["seareg_motif"] = activity
-    return target
+    active = ["seareg"] + ([] if activity is None else ["seareg_motif"])
+    return _state.publish(target, "seareg", provenance, obsm=("SEAREG",),
+                          obs=("seareg_domain",), uns=active)
 
 
 # ---------------------------------------------------------------- input

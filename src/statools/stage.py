@@ -115,6 +115,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from statools import _runrecord as _record
+from statools import _state
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -1000,4 +1001,5 @@ def _write(adata, recovered, roundtrip, latent, train_index, gene_idx, n_vars,
     trained[np.asarray(train_index, np.int64)] = True
     adata.obs["STAGE_trained"] = trained
     adata.uns["STAGE_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stage", provenance, obsm=("STAGE_latent",),
+                   obs=("STAGE_trained",), uns=("STAGE_summary",))

@@ -78,6 +78,21 @@ def doctor() -> tuple[dict, int]:
 
 
 def main(argv: list[str]) -> int:
+    """Dispatch one command, logging the call when a log was asked for.
+
+    The log is written here rather than in each command so that the count a
+    cold-start measurement reads covers every way an agent can reach this
+    package -- discovery calls included, which is what makes the number about
+    the interface rather than about the tool.
+    """
+    from statools import _events
+
+    code = _dispatch(argv)
+    _events.log(argv[0] if argv else "schema", argv[1:], code)
+    return code
+
+
+def _dispatch(argv: list[str]) -> int:
     cmd = argv[0] if argv else "schema"
     if cmd == "doctor":
         report, code = doctor()

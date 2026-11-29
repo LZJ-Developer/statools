@@ -50,6 +50,15 @@ True
 ('stalocator', 123)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- mapped coordinates landing off tissue; the mapped mask and the distance table are where this shows
+- a distance quoted without the landmark or group it was measured to
+
+**Cost.** GPU, two halves per run; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

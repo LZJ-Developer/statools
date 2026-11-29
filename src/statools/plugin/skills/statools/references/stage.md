@@ -79,6 +79,91 @@ Measured facts, and what is not claimed
 (60, 'stage', 1234)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- a
+-  
+- p
+- e
+- r
+- -
+- g
+- e
+- n
+- e
+-  
+- c
+- o
+- r
+- r
+- e
+- l
+- a
+- t
+- i
+- o
+- n
+-  
+- w
+- i
+- t
+- h
+-  
+- n
+- o
+-  
+- c
+- e
+- i
+- l
+- i
+- n
+- g
+- :
+-  
+- P
+- C
+- A
+- (
+- 3
+- 2
+- )
+-  
+- o
+- n
+-  
+- t
+- h
+- e
+-  
+- s
+- a
+- m
+- e
+-  
+- m
+- a
+- t
+- r
+- i
+- x
+-  
+- g
+- i
+- v
+- e
+- s
+-  
+- 0
+- .
+- 1
+- 3
+- 2
+
+**Cost.** GPU; the tutorial trains 10,000 epochs; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

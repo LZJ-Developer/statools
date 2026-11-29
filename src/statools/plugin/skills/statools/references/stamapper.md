@@ -63,6 +63,15 @@ vocabulary lacks can never be predicted.
 ('stamapper', 1234)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- a cell type absent from the reference still receives one of its classes
+- macro F1 read as a stable number: four seeds span 0.5757-0.6518 while accuracy spans 0.8742-0.8765
+
+**Cost.** GPU; 2,000 minibatch steps about 141 s at 18,586 spots, 500 whole-graph steps about 32 s (RTX 5090)
+
 ## Parameters
 
 | name | type | default | range | what it is |

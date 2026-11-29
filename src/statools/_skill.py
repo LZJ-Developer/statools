@@ -28,7 +28,10 @@ renders the personal layout from the same dict rather than copying it.
     python -m statools skill --install # render to ~/.claude/skills/statools
 
 The router rows are the one hand-written part: "which question does this tool
-answer" is judgement, not something a signature can be read for.
+answer", "what is it not for" and "what is the call likely to cost" are
+judgement, not something a signature can be read for. They live in
+``statools._cards``, one card per tool, so the router and the reference page
+cannot describe the same entry point differently.
 """
 from __future__ import annotations
 
@@ -36,6 +39,7 @@ import json
 import re
 from pathlib import Path
 
+from statools._cards import CARDS
 from statools._registry import TOOLS
 
 # The tutorial recipes ship inside the package: a user who installs the wheel
@@ -53,105 +57,11 @@ DEFAULT_ROOT = Path(__file__).resolve().parent / "plugin"
 SKILL_DIR = "skills/statools"
 MANIFEST = ".claude-plugin/plugin.json"
 
-# One row per registered tool: (the question it answers, why this one).
-# A registered tool without a row fails the render -- an unlisted entry point
-# is invisible to the agent the skill exists for.
+# One router row per registered tool, derived from the card that also carries
+# "not for", "fails as" and cost: an entry point without a card fails at
+# registration, so the skill cannot render one it has nothing to say about.
 ROUTES: dict[str, tuple[str, str]] = {
-    "stagate": (
-        ("Which spatial domains does this section have -- and can I also get "
-         "a denoised expression matrix from the same model?"),
-        ("returns a hard partition at the domain count you choose, plus the "
-         "embedding it was derived from"),
-    ),
-    "seareg": (
-        ("Which domains does this spatial-ATAC (or CUT&Tag) section have, "
-         "from a spot x peak matrix?"),
-        ("the only entry point whose second axis is peaks rather than genes; "
-         "it records which peaks survived the frequency window"),
-    ),
-    "stacame": (
-        ("Which region of this slice corresponds to that region of a slice "
-         "from another species?"),
-        ("aligns sections across species and reports the correspondence it "
-         "found, with its own confidence"),
-    ),
-    "stalocator": (
-        ("Where can I trust a label column from this reference slice on a "
-         "new, unlabelled one?"),
-        ("propagates a supplied label column to the target and reports where "
-         "it was uncertain"),
-    ),
-    "stamarker": (
-        ("Which spatial domains does this section have -- and which genes mark "
-         "each domain?"),
-        ("returns the ensemble's consensus domains, every member's partition, "
-         "and a per-domain marker list; the consensus is not assumed to beat "
-         "the members it came from"),
-    ),
-    "stadiffuser": (
-        ("How do I simulate a fresh slice of this tissue at the same "
-         "coordinates?"),
-        ("returns a sampled latent and its decoded expression, next to the "
-         "autoencoder's latent and reconstruction; the sample is a fresh draw, "
-         "not a denoised copy"),
-    ),
-    "stax": (
-        ("Which spatial domains does this section have -- and can I get the "
-         "model's latent and imputed expression from the same VAE?"),
-        ("the dual-head VAE keeps a posterior over the latent, reports both the "
-         "raw and mclust_R-smoothed partitions, and writes the decoder's "
-         "imputation"),
-    ),
-    "staligner": (
-        ("Do two or more sections of the same tissue share the same anatomical "
-         "regions?"),
-        ("puts every section into one latent and cuts one joint partition, so "
-         "a domain label means the same region in each section, and reports "
-         "the per-section counts"),
-    ),
-    "stage": (
-        ("Given spot coordinates, can I recover an expression profile at them "
-         "-- or at coordinates that were never measured?"),
-        ("returns decoder(coords) and the encoder round trip, with the "
-         "held-out half and the latent error reported separately"),
-    ),
-    "stascan": (
-        ("What cell type is each spot of this H&E-stained section, given a "
-         "prior labelling?"),
-        ("classifies every spot from morphology with a VGG16 trained on the "
-         "prior spots and reports its held-out accuracy on that prior"),
-    ),
-    "stavag": (
-        ("Which genes vary along a spatial axis of this section -- and which "
-         "of them move together as gene modules?"),
-        ("the only entry point that clusters genes rather than spots: it fits "
-         "one boosted regressor per spatial or temporal axis, reports each "
-         "axis's gain-ranked genes against a null, and cuts a correlation "
-         "linkage into modules"),
-    ),
-    "stavelo": (
-        ("In which direction do cells move across this section -- and which "
-         "genes carry the flow?"),
-        ("fits STAVelo's rate head on the spliced/unspliced layers and returns "
-         "the gene-space velocity, its alpha/beta/gamma rates and the encoder "
-         "bottleneck; the scvelo downstream (velocity graph, pseudotime, "
-         "terminal states) is not ported"),
-    ),
-    "stamapper": (
-        ("Which cell type is each spot of this section, according to a labelled "
-         "scRNA reference?"),
-        ("transfers the reference's class vocabulary onto the spots and returns "
-         "per-class probabilities; a type absent from the reference cannot be "
-         "predicted"),
-    ),
-    "stamo": (
-        ("Which spatial domains does this section have from two modalities "
-         "(RNA plus CUT&Tag chromatin accessibility) measured on the same "
-         "spots?"),
-        ("the only entry point that fits two modalities through one guidance "
-         "graph and reports the joint latent, each modality's partition, and "
-         "their agreement"),
-    ),
+    tid: (card.question, card.why) for tid, card in CARDS.items()
 }
 
 HEADER = """\
@@ -454,6 +364,18 @@ def _recipe(tid: str) -> str:
     return RECIPE_HEADING + "\n".join(lines).strip() + "\n"
 
 
+def _card_block(spec: dict) -> str:
+    """What a signature cannot answer, on the tool's page.
+
+    ``not_for`` is not repeated here: it is the page's own ``## Not for``
+    section, rendered from the same docstring this block sits beside.
+    """
+    card = spec["card"]
+    return ("\n## Before you run this\n\n**A wrong answer looks like**\n\n"
+            + "\n".join(f"- {line}" for line in card["fails_as"])
+            + f"\n\n**Cost.** {card['cost']}\n")
+
+
 def render_skill() -> dict[str, str]:
     """Every file of the plugin, keyed by its path under the plugin root."""
     missing = sorted(set(TOOLS) - set(ROUTES))
@@ -486,6 +408,7 @@ def render_skill() -> dict[str, str]:
             lines = lines[1:]
         body = REFERENCE_HEADER.format(
             id=tid, doc="\n".join(lines).strip())
+        body += _card_block(spec)
         params = "\n".join(
             f"| `{p['name']}` | {p['type']} "
             f"| {_default(p.get('default'), p['required'])} "

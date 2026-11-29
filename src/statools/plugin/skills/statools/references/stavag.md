@@ -79,6 +79,97 @@ True
 ('stavag', 0)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- m
+- o
+- d
+- u
+- l
+- e
+- s
+-  
+- t
+- h
+- a
+- t
+-  
+- s
+- h
+- i
+- f
+- t
+-  
+- w
+- h
+- e
+- n
+-  
+- t
+- h
+- e
+-  
+- D
+- V
+- G
+-  
+- u
+- n
+- i
+- o
+- n
+-  
+- s
+- h
+- i
+- f
+- t
+- s
+- ;
+-  
+- q
+- u
+- o
+- t
+- e
+-  
+- t
+- h
+- e
+-  
+- r
+- u
+- l
+- e
+-  
+- t
+- h
+- a
+- t
+-  
+- s
+- e
+- l
+- e
+- c
+- t
+- e
+- d
+-  
+- t
+- h
+- e
+-  
+- g
+- e
+- n
+- e
+- s
+
+**Cost.** GPU; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |

@@ -72,7 +72,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _graph
+from statools import _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -954,4 +954,6 @@ def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
             layer[:, gene_idx] = matrix
         adata.layers[key] = layer
     adata.uns["STADIFFUSER_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stadiffuser", provenance,
+                   obsm=("STADIFFUSER", "STADIFFUSER_latent"),
+                   uns=("STADIFFUSER_summary",))

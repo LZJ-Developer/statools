@@ -181,8 +181,9 @@ def check_object_form(V):
             ref.obsm["STALocator"].shape == (140, 2)
             and sec.obsm["STALocator"].shape == (160, 2),
             (ref.obsm["STALocator"].shape, sec.obsm["STALocator"].shape))
-    V.claim("uns['statools'] holds the provenance",
-            ref.uns.get("statools", {}).get("tool") == "stalocator")
+    V.claim("uns['statools'] holds the provenance and the run record",
+            ref.uns.get("statools", {}).get("tool") == "stalocator"
+            and ref.uns["statools"]["record"]["schema"] == "statools.run/1")
 
 
 def check_errors(V):

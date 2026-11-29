@@ -9,6 +9,16 @@
 
 - `tools/ablate_stamapper_norm.py`：复算旧哨兵协议下被取代的 1e4 归一化配置（见下条）。
 - `docs/provenance.md`：上游来源、commit、patch 与许可。
+- `_cards.py`：每个入口一张卡，回答签名回答不了的两件事——算错会长什么样
+  （`fails_as`）、这一次要花多少（`cost`）。卡片进入 `schema <tool>` 的 `card` 字段与
+  渲染出的 `references/<tool>.md`，"不能用来做什么"直接读 docstring 里已有的
+  `Not for` 一节，不再抄第二份；注册一个没有卡的入口会在 import 时报错。
+- `uns['statools']['runs']`：按工具存运行记录。三个工具都写 `obs['domain']`，此前第二个
+  工具会连第一个的 provenance 一起覆盖。
+- `STATOOLS_EVENT_LOG` 与 `tools/ttfsc.py`：包自己的调用日志，以及"到达第一次成功运行
+  用了几轮"（TTFSC）的读数；`--write-task` 生成一次冷启动测量的工作目录。
+- `seareg` / `stacame` / `stalocator` 补 `_record.build`：14 个入口全部写出
+  `run.manifest.json`，就地运行与 CLI 一致。
 
 ### Changed
 
@@ -25,6 +35,10 @@
 - 文档按评审 F4 更正（`docs/acceptance.md`、`PORTING.md`）：STAMO 的教程级运行执行的是
   上游 torch 包，是上游基线，不是端口在教程规模上的证据；端口教程级 L2 列为未跑。
 - README 对外链接改为绝对 URL；包元数据指向本仓库的 Homepage/Source/Issues/Documentation/Changelog。
+- 就地写回改走 `_state.publish`：本次不再产出的工具名键（SEAREG 的 `seareg_motif`、
+  STAVAG 的 `STAVAG_modules`）会被删除，不再留着上一次运行的测量；共享键
+  （`obs['domain']`）只覆盖、不删除。`uns['statools']` 顶层仍是最新一次运行的
+  provenance，`run.manifest.json` 只写它的 `record`，历史不进 manifest。
 
 ### Fixed
 

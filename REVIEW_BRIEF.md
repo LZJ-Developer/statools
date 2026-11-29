@@ -6,7 +6,8 @@
 
 `statools` 把课题组 14 条空间组学算法重写成不依赖 torch/CUDA 的 Python 包：主机侧是 numpy，
 计算在 WGSL 里手写（前向、反向、优化器都显式实现，没有 autograd 后备），后端是 wgpu。
-仓库即将转为公开，且它的数字会被一篇 Nature Methods 投稿引用。因此评审要回答三件事：
+仓库已公开（`v0.1.0`，第一轮评审的八条见 issue #1），它的数字会被一篇 Nature Methods 投稿
+引用。因此评审要回答三件事：
 
 1. 每个 kernel 的数学与它声称对照的上游实现是否一致；
 2. 文档里的每个数字能否追到一条命令或一次运行输出；
@@ -59,7 +60,11 @@ STAMarker 上游仓库缺 LICENSE 文件（组内已确认开源，待上游补�
 
 - 从注册表渲染的 skill 页面与函数签名是否同源；
 - `statools.run/1` 记录：是否真的没有判决字段；`refused` 与 `failed` 是否分开；
-  `unknown`/`not_asked` 是否被误写成通过；确定性字段是否与实际行为一致。
+  `unknown`/`not_asked` 是否被误写成通过；确定性字段是否与实际行为一致；
+- 卡片是否回答了签名回答不了的问题、是否与 docstring 的 `Not for` 说同一件事
+  （`_cards.not_for_of` 从 docstring 读，卡片里没有第二份拷贝）；
+- 就地写回是否都走 `_state.publish`：本次不再产出的键是否被删除、同一对象上两个工具的
+  记录是否都留在 `uns['statools']['runs']` 里、共享键（`obs['domain']`）是否只覆盖不删。
 
 ### P4 可复现
 
@@ -75,8 +80,17 @@ python -m tests.quick                 # 无 GPU，秒级
 python -m tests.check_all             # 全量契约 + kernel 对拍，需要 GPU
 python -m tests.check_stamapper       # 单条算法
 python -m tests.check_seareg
-python -m statools skill --check      # skill 页面与注册表一致（如该子命令存在）
+python -m statools skill --check      # skill 页面与注册表一致
+python -m statools schema stagate     # 签名 + 卡片，看清 agent 读到的就是这一份
 bash scripts/ci_local.sh
+```
+
+冷启动读数（可选，一次真实会话）：
+
+```bash
+export STATOOLS_EVENT_LOG=/tmp/ttfsc/session.jsonl
+python tools/ttfsc.py --write-task /tmp/ttfsc   # 生成任务描述与导出语句
+python tools/ttfsc.py --log /tmp/ttfsc/session.jsonl
 ```
 
 ## 怎么报

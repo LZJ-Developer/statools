@@ -104,6 +104,7 @@ from typing import Annotated, Any
 import numpy as np
 
 from statools import _runrecord as _record
+from statools import _state
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -1614,4 +1615,6 @@ def _write(adata, predicted, classes, probabilities, summary, provenance):
     adata.obsm["STAMAPPER"] = np.asarray(probabilities, np.float32)
     adata.uns["STAMAPPER_classes"] = [str(c) for c in classes]
     adata.uns["STAMAPPER_summary"] = summary
-    adata.uns["statools"] = provenance
+    _state.publish(adata, "stamapper", provenance, obsm=("STAMAPPER",),
+                   obs=("celltype_pred",),
+                   uns=("STAMAPPER_classes", "STAMAPPER_summary"))

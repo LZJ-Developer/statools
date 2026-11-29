@@ -76,6 +76,130 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 ('stadiffuser', 1234)
 ```
 
+## Before you run this
+
+**A wrong answer looks like**
+
+- a
+- n
+-  
+- a
+- u
+- t
+- o
+- e
+- n
+- c
+- o
+- d
+- e
+- r
+-  
+- r
+- e
+- a
+- d
+-  
+- o
+- u
+- t
+-  
+- a
+- t
+-  
+- 3
+- 0
+-  
+- e
+- p
+- o
+- c
+- h
+- s
+-  
+- (
+- p
+- e
+- r
+- -
+- g
+- e
+- n
+- e
+-  
+- P
+- e
+- a
+- r
+- s
+- o
+- n
+-  
+- 0
+- .
+- 0
+- 0
+- 5
+- )
+-  
+- i
+- s
+-  
+- s
+- t
+- i
+- l
+- l
+-  
+- f
+- a
+- l
+- l
+- i
+- n
+- g
+- ;
+-  
+- t
+- h
+- e
+-  
+- l
+- o
+- s
+- s
+-  
+- a
+- t
+-  
+- t
+- h
+- e
+-  
+- r
+- e
+- a
+- d
+- o
+- u
+- t
+-  
+- e
+- p
+- o
+- c
+- h
+-  
+- s
+- a
+- y
+- s
+-  
+- s
+- o
+
+**Cost.** GPU; 2,000 epochs in the tutorial; wall-clock not measured
+
 ## Parameters
 
 | name | type | default | range | what it is |
