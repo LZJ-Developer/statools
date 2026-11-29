@@ -318,7 +318,7 @@ def test_short_or_malformed_inputs_get_their_own_codes():
 # ---------------------------------------------------------------- record
 def test_params_record_keeps_the_derived_radius_and_member_seeds():
     p = _params_record("spatial", 7, 5, 400, 3000, "seurat", 274, 137.0036,
-                       42, "mclust_eee", 2871, 300, 1.5)
+                       42, "mclust_eee", 2871, 300, 1.5, "batch")
     assert p["radius"] == {"value": 274, "rule": "2 x median NN spacing",
                            "evidence": {"nn_p50": 137.0036}}
     assert p["n_domains"]["rule"] == ("the tutorial's count "
@@ -331,12 +331,46 @@ def test_params_record_keeps_the_derived_radius_and_member_seeds():
 
 def test_params_record_marks_caller_values_as_the_callers():
     p = _params_record("spatial", 3, 2, 100, 500, "seurat_v3", 150, None,
-                       7, "mclust_eee", 500, 0, 2.0)
+                       7, "mclust_eee", 500, 0, 2.0, "class")
     assert p["radius"] == {"value": 150, "rule": "caller"}
     assert p["seed"]["rule"] == "caller"
     assert p["n_epochs"]["rule"] == "caller"
     assert p["hvg_flavor"]["rule"] == "caller"
     assert p["n_marker_epochs"]["rule"] == "caller"
+
+
+def test_the_marker_loss_rule_names_the_loss_not_the_default():
+    # The rule is the loss's identity, so a reader comparing two records can
+    # tell the authors' composition from the deviation even though both were
+    # the tool's defaults in their respective runs. These are the exact words
+    # the acceptance record quotes.
+    batch = _params_record("spatial", 7, 5, 400, 3000, "seurat", 274, None,
+                           42, "mclust_eee", 2871, 300, 1.5, "batch")
+    class_ = _params_record("spatial", 7, 5, 400, 3000, "seurat", 274, None,
+                            42, "mclust_eee", 2871, 300, 1.5, "class")
+    assert batch["marker_loss"] == {
+        "value": "batch",
+        "rule": "upstream's batch-axis softmax (the authors' table collapses)"}
+    assert class_["marker_loss"] == {
+        "value": "class",
+        "rule": "class-axis cross-entropy, a deviation that keeps the "
+                "classifier from collapsing"}
+
+
+def test_the_entry_point_refuses_an_unknown_marker_loss_before_any_device():
+    from statools.stamarker import stamarker
+
+    x, coords = _arrays()
+    try:
+        stamarker({"x": x, "coords": coords}, n_domains=2,
+                  marker_loss="softmax")
+    except ToolError as exc:
+        assert exc.code == "invalid_clustering_method"
+        assert "marker_loss" in exc.message
+        assert "'batch'" in exc.fix and "'class'" in exc.fix
+        assert exc.retry_with == {"marker_loss": "batch"}
+    else:
+        raise AssertionError("an unknown marker loss was accepted")
 
 
 def test_the_entry_point_is_registered_with_the_l2_defaults():
@@ -355,5 +389,19 @@ def test_the_entry_point_is_registered_with_the_l2_defaults():
     assert params["cluster"]["default"] == "mclust_eee"
     assert params["marker_alpha"]["default"] == 1.5
     assert params["n_marker_epochs"]["default"] == 300
+    # The marker loss is a fork with upstream's side as the default, so the
+    # parameter cannot silently change what a run means.
+    assert params["marker_loss"]["default"] == "batch"
+    assert params["marker_loss"]["enum"] == ["batch", "class"]
     assert params["radius"]["basis"]["kind"] == "scale"
     assert params["n_domains"]["basis"]["kind"] == "claim"
+
+
+def test_a_3d_section_keeps_its_third_column():
+    # The radius graph is Euclidean over whatever columns arrive; slicing to
+    # :2 would turn a volume into a flat section and change every neighbour.
+    x, coords = _arrays()
+    xyz = np.column_stack([coords, np.linspace(0.0, 50.0, len(coords))])
+    got = _read_input({"x": x, "coords": xyz}, "spatial", None)
+    assert got[1].shape == (len(coords), 3)
+    assert np.array_equal(got[1], xyz)

@@ -30,8 +30,9 @@
   gene labels when the object carries `var_names`, column indices
   otherwise.
 - `data.uns['STAMarker_summary']`: the same summary the array form
-  returns -- every member's ARI, the consensus ARI, the domain sizes
-  and the marker counts -- so the object form does not lose it.
+  returns -- every member's ARI, the consensus ARI, the domain sizes,
+  the marker counts, the marker loss, and each member's classifier
+  argmax class counts -- so the object form does not lose it.
   The array form returns the same arrays in a `StamarkerResult`.
 
 The consensus is not assumed to be better than its members. On DLPFC
@@ -58,6 +59,19 @@ path needs a classifier for every spot; upstream instead holds out 10% and
 samples it class-balanced. That difference changes the marker list, not
 the domains. With `n_marker_epochs=0` the domain half still runs and the
 marker half is absent, not silently replaced.
+
+The classifier's loss is a real fork, because the authors' is degenerate.
+`marker_loss="batch"` (the default) is upstream's composition -- a
+softmax down the batch axis, then a class-axis cross-entropy on that
+probability matrix. Its classifier predicts one class for nearly every
+spot, so every domain's gradient is the same and the authors' table lists
+the same genes for every domain. `marker_loss="class"` feeds the logits
+straight to a class-axis cross-entropy, the standard classifier head: a
+deviation from upstream, and the reading under which the marker list can
+distinguish the domains. The default is unchanged, so a run that does not
+name the loss stays comparable to the authors'; the summary and the record
+say which one produced the table, and the summary carries the classifier's
+argmax class counts next to it as the collapse check.
 
 ```python
 >>> import numpy as np
@@ -93,6 +107,7 @@ marker half is absent, not silently replaced.
 | `cluster_name` | str | None | None |  | Name recorded for a custom cluster callable. Required when cluster is callable and refused when cluster names a built-in engine. |
 | `n_marker_epochs` | int | `300` | 0 .. 2000 | Epochs for each member's classifier, the model whose gradient is the saliency map. 0 skips the marker stage; the tutorial's classifier_trainer asks for 300. |
 | `marker_alpha` | float | `1.5` | 0.0 .. 10.0 | The SVG cut: a gene is a marker of a domain when, after norming its saliency over the domain's spots and taking log(score + 1e-3), it lies above mean + marker_alpha*std. |
+| `marker_loss` | str | `batch` | batch, class | The marker classifier's loss. 'batch' is upstream's: a softmax down the batch axis, then a class-axis cross-entropy on that probability matrix. It collapses -- the classifier predicts one class for nearly every spot, so the authors' marker table lists the same genes for every domain. 'class' feeds the logits straight to a class-axis cross-entropy, the standard classifier head; it is a deviation from upstream that keeps the classifier from collapsing. The default is upstream's, so a run that does not name the loss stays comparable to the authors'. |
 | `truth_key` | str | None | None |  | obs column (or dict key) with one label per spot. When present, the summary reports every member's ARI and the consensus ARI against it; it is never shown to the model. |
 
 ## Choosing the defaults
@@ -108,6 +123,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stamarker.py seeds member m with 42 + m; upstream trains with seeds 0..n_members-1.
 - `n_marker_epochs` -- no computable basis; name the evidence: stamarker/tutorial/_params/trainer.yaml: classifier_trainer.max_epochs=300; no marker readout has been measured for this port, so 300 is the tutorial's budget, not a reproduced number.
 - `marker_alpha` -- no computable basis; name the evidence: the tutorial's Human-DLPFC notebook uses alpha=1.5; upstream utils.select_svgs defaults to alpha=1.5.
+- `marker_loss` -- no computable basis; name the evidence: upstream stamarker/models.py feeds F.cross_entropy(StackMLPModule's softmax(dim=0) score, y); the authors' table lists the same genes for every domain; tools/run_l2_stamarker_markers.py scores both losses on DLPFC 151507 at the tutorial's 300 classifier epochs, against truth-derived layer markers.
 
 ## Returns
 

@@ -3,29 +3,49 @@ saliency map.
 
 The autoencoder is the one in ``stagate_epoch`` with ``leaky_relu(0.2)`` on the
 score instead of ``sigmoid`` -- ``Epoch(..., activation="leaky")``. What is
-specific to stamarker is here:
+specific to stamarker is here.
 
-* the classifier is a stack of plain ``nn.Linear`` layers, **no activation
-  between them**, followed by ``softmax(dim=0)`` -- down the batch axis, not
-  the class axis;
+The classifier is a stack of plain ``nn.Linear`` layers, **no activation
+between them**, and its loss has two modes. ``loss="batch"`` is upstream's and
+the default:
+
+* ``softmax(dim=0)`` -- down the batch axis, not the class axis;
 * that probability matrix is handed to ``F.cross_entropy``, which treats its
   input as logits and normalises again over classes. The composition is not a
-  no-op, and it is why this loss is not a plain softmax head's;
-* the saliency map is the gradient of the **pre-softmax** logits, gathered at a
-  chosen class and summed over spots, backpropagated to ``x``.
+  no-op, and it is why this loss is not a plain softmax head's. The authors'
+  own marker table collapses under it: the classifier predicts one class for
+  nearly every spot, so every domain's gradient is the same and every domain
+  lists the same genes.
+
+``loss="class"`` is a deliberate deviation: the logits go straight to a
+class-axis cross-entropy, the standard classifier head. It is the same two
+kernels with the batch-axis softmax (and its VJP) omitted, so the per-class
+gradients differ and the marker lists can differ between domains.
+
+The saliency map is the gradient of the **pre-softmax** logits, gathered at a
+chosen class and summed over spots, backpropagated to ``x``. It reads the same
+buffer in both modes, so the saliency path does not depend on the loss.
 
 Reference: `stamarker/modules.py` (``StackMLPModule``, ``get_saliency_map``) and
 `stamarker/models.py` (the classifier step).
 """
 import numpy as np
 
-from statools.kernels.core import fbits, U
+from statools.kernels.core import U, fbits
+
+# The two losses ``Classifier`` implements. The entry point reuses this tuple
+# for its refusal, so a name cannot exist in one place and not the other.
+LOSSES = ("batch", "class")
 
 
 class Classifier:
     def __init__(self, dev, z, y, hidden=(30, 40, 30), n_class=7, seed=0, lr=1e-3,
-                 wd=0.0):
+                 wd=0.0, loss="batch"):
+        if loss not in LOSSES:
+            raise ValueError(
+                f"unknown marker loss {loss!r}; expected one of {LOSSES}")
         self.dev = dev
+        self.loss = loss
         self.n, self.L = z.shape
         self.lr, self.wd, self.t = lr, wd, 0
         self.dims = [self.L, *hidden, n_class]
@@ -80,7 +100,7 @@ class Classifier:
             fan_in, fan_out = self.dims[i], self.dims[i + 1]
             enc.clear_buffer(self.b[f"gw{i}"], 0, fan_in * fan_out * 4)
         cp = dev.pass_(enc)
-        # forward: linear stack, then the batch-axis softmax, then the loss
+        # forward: linear stack, then the loss
         for i in range(self.k):
             cur, nxt = self.dims[i], self.dims[i + 1]
             dev.gemm(cp, f"a{i}", f"w{i}", f"a{i + 1}", n, nxt, cur,
@@ -89,16 +109,17 @@ class Classifier:
             dev.dispatch(cp, "bias", [f"b{i}", f"a{i + 1}"], U(n * nxt, nxt, sb),
                          gb, scope=self.b)
         c = self.dims[-1]
-        dev.dispatch(cp, "smaxb", [f"a{self.k}", "score"], U(n, c), c, scope=self.b)
-        dev.dispatch(cp, "celoss", ["score", "y", "dscore", "ploss"],
-                     U(n, c, fbits(1.0 / n)), n, scope=self.b)
+        top = self._loss_forward(dev, cp, n, c)
         dev.dispatch(cp, "sumv", ["ploss", "loss"], U(n), 1, scope=self.b)
 
-        # backward: class-axis VJP, then batch-axis VJP, then the linear stack
-        dev.dispatch(cp, "smaxbb", ["score", "dscore", "dpre"], U(n, c), c, scope=self.b)
+        # backward: class-axis VJP, then (batch loss only) the batch-axis VJP,
+        # then the linear stack
+        if top == "dpre":
+            dev.dispatch(cp, "smaxbb", ["score", "dscore", "dpre"], U(n, c), c,
+                         scope=self.b)
         for i in reversed(range(self.k)):
             cur, nxt = self.dims[i], self.dims[i + 1]
-            src = "dpre" if i == self.k - 1 else f"d{i + 1}"
+            src = top if i == self.k - 1 else f"d{i + 1}"
             dev.gemm(cp, f"a{i}", src, f"gw{i}", cur, nxt, n,
                      A=(1, cur), B=(nxt, 1), acc=1, scope=self.b)
             dev.dispatch(cp, "colsum", [src, f"gb{i}"], U(n, nxt), nxt, scope=self.b)
@@ -136,12 +157,28 @@ class Classifier:
             dev.dispatch(cp, "bias", [f"b{i}", f"a{i + 1}"], U(n * nxt, nxt, sb),
                          gb, scope=self.b)
         c = self.dims[-1]
-        dev.dispatch(cp, "smaxb", [f"a{self.k}", "score"], U(n, c), c, scope=self.b)
-        dev.dispatch(cp, "celoss", ["score", "y", "dscore", "ploss"],
-                     U(n, c, fbits(1.0 / n)), n, scope=self.b)
+        self._loss_forward(dev, cp, n, c)
         cp.end()
         dev.submit(enc)
         return self.logits()
+
+    def _loss_forward(self, dev, cp, n, c):
+        """Dispatch the configured loss and return the buffer its VJP writes.
+
+        ``batch`` is upstream's composition: softmax down the batch axis, then
+        a class-axis cross-entropy on that probability matrix, whose gradient
+        has to be pulled back through the softmax (``dpre``). ``class`` writes
+        the class-axis gradient directly into ``dscore``, so it is already the
+        gradient on the logits.
+        """
+        if self.loss == "class":
+            dev.dispatch(cp, "celoss", [f"a{self.k}", "y", "dscore", "ploss"],
+                         U(n, c, fbits(1.0 / n)), n, scope=self.b)
+            return "dscore"
+        dev.dispatch(cp, "smaxb", [f"a{self.k}", "score"], U(n, c), c, scope=self.b)
+        dev.dispatch(cp, "celoss", ["score", "y", "dscore", "ploss"],
+                     U(n, c, fbits(1.0 / n)), n, scope=self.b)
+        return "dpre"
 
     # ---- pieces the saliency path and the diff test need --------------
     def logits(self):

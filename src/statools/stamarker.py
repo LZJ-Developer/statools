@@ -124,9 +124,22 @@ def _domains_rule(n_domains) -> str:
             if n_domains == dflt else "caller")
 
 
+def _marker_loss_rule(marker_loss) -> str:
+    """Which loss the marker table came from, and which direction the deviation is.
+
+    The rule is the loss's own identity, not whether it was the default: a
+    reader comparing two records needs to tell the authors' composition from
+    the deviation even when neither call named the parameter.
+    """
+    return ("upstream's batch-axis softmax (the authors' table collapses)"
+            if marker_loss == "batch" else
+            "class-axis cross-entropy, a deviation that keeps the classifier "
+            "from collapsing")
+
+
 def _params_record(spatial_key, n_domains, n_members, n_epochs, n_hvg,
                    hvg_flavor, radius_used, p50, seed, cluster_engine,
-                   selected_hvgs, n_marker_epochs, marker_alpha,
+                   selected_hvgs, n_marker_epochs, marker_alpha, marker_loss,
                    cluster_rule=None) -> dict:
     """The params half of the record, each value next to the rule behind it.
 
@@ -161,6 +174,8 @@ def _params_record(spatial_key, n_domains, n_members, n_epochs, n_hvg,
             int(n_marker_epochs), _rule("n_marker_epochs", n_marker_epochs)),
         "marker_alpha": _record.param(
             float(marker_alpha), _rule("marker_alpha", marker_alpha)),
+        "marker_loss": _record.param(
+            marker_loss, _marker_loss_rule(marker_loss)),
         "model": _record.param(
             {"hidden": [HIDDEN, LATENT], "activation": "leaky",
              "lr": LR, "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP},
@@ -278,6 +293,25 @@ def stamarker(
         basis={"kind": "claim", "evidence": [
             "the tutorial's Human-DLPFC notebook uses alpha=1.5",
             "upstream utils.select_svgs defaults to alpha=1.5"]})] = MARKER_ALPHA,
+    marker_loss: Annotated[str, Param(
+        description="The marker classifier's loss. 'batch' is upstream's: a "
+                    "softmax down the batch axis, then a class-axis "
+                    "cross-entropy on that probability matrix. It collapses -- "
+                    "the classifier predicts one class for nearly every spot, "
+                    "so the authors' marker table lists the same genes for "
+                    "every domain. 'class' feeds the logits straight to a "
+                    "class-axis cross-entropy, the standard classifier head; it "
+                    "is a deviation from upstream that keeps the classifier "
+                    "from collapsing. The default is upstream's, so a run that "
+                    "does not name the loss stays comparable to the authors'.",
+        choices=("batch", "class"),
+        basis={"kind": "claim", "evidence": [
+            ("upstream stamarker/models.py feeds "
+             "F.cross_entropy(StackMLPModule's softmax(dim=0) score, y); the "
+             "authors' table lists the same genes for every domain"),
+            ("tools/run_l2_stamarker_markers.py scores both losses on DLPFC "
+             "151507 at the tutorial's 300 classifier epochs, against "
+             "truth-derived layer markers")]})] = "batch",
     truth_key: Annotated[str | None, Param(
         description="obs column (or dict key) with one label per spot. When "
                     "present, the summary reports every member's ARI and the "
@@ -314,8 +348,9 @@ def stamarker(
           gene labels when the object carries ``var_names``, column indices
           otherwise.
         - ``data.uns['STAMarker_summary']``: the same summary the array form
-          returns -- every member's ARI, the consensus ARI, the domain sizes
-          and the marker counts -- so the object form does not lose it.
+          returns -- every member's ARI, the consensus ARI, the domain sizes,
+          the marker counts, the marker loss, and each member's classifier
+          argmax class counts -- so the object form does not lose it.
         The array form returns the same arrays in a :class:`StamarkerResult`.
 
     The consensus is not assumed to be better than its members. On DLPFC
@@ -342,6 +377,19 @@ def stamarker(
     samples it class-balanced. That difference changes the marker list, not
     the domains. With ``n_marker_epochs=0`` the domain half still runs and the
     marker half is absent, not silently replaced.
+
+    The classifier's loss is a real fork, because the authors' is degenerate.
+    ``marker_loss="batch"`` (the default) is upstream's composition -- a
+    softmax down the batch axis, then a class-axis cross-entropy on that
+    probability matrix. Its classifier predicts one class for nearly every
+    spot, so every domain's gradient is the same and the authors' table lists
+    the same genes for every domain. ``marker_loss="class"`` feeds the logits
+    straight to a class-axis cross-entropy, the standard classifier head: a
+    deviation from upstream, and the reading under which the marker list can
+    distinguish the domains. The default is unchanged, so a run that does not
+    name the loss stays comparable to the authors'; the summary and the record
+    say which one produced the table, and the summary carries the classifier's
+    argmax class counts next to it as the collapse check.
 
     >>> import numpy as np
     >>> rng = np.random.RandomState(0)
@@ -372,6 +420,16 @@ def stamarker(
             "finite and non-negative",
             fix="pass marker_alpha=1.5, the tutorial's threshold",
         )
+    from statools.kernels.stamarker import LOSSES
+    if marker_loss not in LOSSES:
+        raise ToolError(
+            "invalid_clustering_method",
+            f"marker_loss={marker_loss!r}; the marker stage implements "
+            f"{', '.join(LOSSES)}",
+            fix="pass marker_loss='batch' for the authors' loss, or "
+                "marker_loss='class' for the class-axis cross-entropy",
+            retry_with={"marker_loss": "batch"},
+        )
 
     x, coords, target, n_vars, gene_names, truth = _read_input(
         data, spatial_key, truth_key)
@@ -387,10 +445,10 @@ def stamarker(
         cluster, cluster_name)
     consensus, _agree = _consensus(member_labels, int(n_domains))
 
-    saliency, markers = _marker_stage(
+    saliency, markers, argmax_counts = _marker_stage(
         xs, src, dst, member_z, member_params, consensus, int(n_members),
         int(n_marker_epochs), int(seed), int(n_domains), gene_idx,
-        float(marker_alpha), device)
+        float(marker_alpha), marker_loss, device)
     embeddings = np.stack(member_z)
 
     ari = _score_labels(member_labels, consensus, truth,
@@ -418,6 +476,11 @@ def stamarker(
             "n": int(sum(marker_counts.values())),
             "rule": "log(norm(saliency) + 1e-3) > mean + alpha*std per domain",
             "skipped": int(n_marker_epochs) == 0,
+            "loss": marker_loss,
+            # The collapse check next to the table it explains: a classifier
+            # that puts nearly every spot in one class gives every domain the
+            # same gradient, whatever the threshold then selects.
+            "classifier_argmax": _argmax_summary(argmax_counts),
         },
         "graph": graph_stats,
         "training": {
@@ -444,6 +507,7 @@ def stamarker(
             "cluster": cluster_engine,
             "n_marker_epochs": int(n_marker_epochs),
             "marker_alpha": float(marker_alpha),
+            "marker_loss": marker_loss,
             "truth_key": truth_key,
         },
         "model": {"hidden": [HIDDEN, LATENT], "activation": "leaky",
@@ -452,6 +516,7 @@ def stamarker(
         "classifier": {"hidden": list(CLASSIFIER_HIDDEN),
                        "lr": CLASSIFIER_LR,
                        "weight_decay": CLASSIFIER_WEIGHT_DECAY,
+                       "loss": marker_loss,
                        "training_on": "all spots (upstream: 90/10 split)"},
         "device": _device_name(device),
         "upstream_commit": UPSTREAM_COMMIT,
@@ -473,7 +538,7 @@ def stamarker(
     record_params = _params_record(
         spatial_key, n_domains, n_members, n_epochs, n_hvg, hvg_flavor,
         radius_used, p50, seed, cluster_engine, k, n_marker_epochs,
-        marker_alpha, cluster_rule)
+        marker_alpha, marker_loss, cluster_rule)
     record_params["truth_key"] = _record.param(
         truth_key, _rule("truth_key", truth_key))
     record_inputs = {"x": _record.digest(x), "coords": _record.digest(coords)}
@@ -601,18 +666,7 @@ def _read_input(data, spatial_key, truth_key):
             "too_few_spots", f"expression matrix has shape {x.shape}",
             fix="pass an (n_spots, n_genes) matrix with at least 100 spots",
         )
-    if coords.ndim != 2 or coords.shape[0] != x.shape[0] or coords.shape[1] < 2:
-        raise ToolError(
-            "missing_spatial",
-            f"coordinates have shape {coords.shape} for {x.shape[0]} spots; "
-            "expected (n_spots, 2)",
-            fix="pass one x/y row per spot",
-        )
-    if not np.isfinite(coords[:, :2]).all():
-        raise ToolError(
-            "missing_spatial", "coordinates contain NaN or inf",
-            fix="drop or impute the missing coordinates before calling",
-        )
+    coords, _ = _prep.spatial_coords(coords, x.shape[0], "stamarker")
     if x.shape[0] < 100:
         raise ToolError(
             "too_few_spots",
@@ -650,7 +704,7 @@ def _read_input(data, spatial_key, truth_key):
                 "expected (n_spots,)",
                 fix="pass one label per spot, or leave truth_key out",
             )
-    return x, coords[:, :2], target, n_vars or int(x.shape[1]), gene_names, truth
+    return x, coords, target, n_vars or int(x.shape[1]), gene_names, truth
 
 
 def _as_labels(column):
@@ -848,22 +902,29 @@ def _consensus(member_labels, n_domains):
 
 
 def _marker_stage(xs, src, dst, member_z, member_params, consensus, n_members,
-                  n_marker_epochs, seed, n_domains, gene_idx, alpha, device):
-    """``(saliency, markers)``; ``(None, {})`` when ``n_marker_epochs=0``.
+                  n_marker_epochs, seed, n_domains, gene_idx, alpha, marker_loss,
+                  device):
+    """``(saliency, markers, argmax_counts)``; ``(None, {}, None)`` when skipped.
 
     Each member's classifier is rebuilt from the final encoder arrays and trained
     on that member's own embedding and the consensus labels. The saliency map is
     the gradient of the summed argmax class logits to the expression matrix, as
     upstream's ``get_saliency_map`` computes it; members are relu-clipped before
     the mean, which is upstream's order in ``_compute_smap``/``compute_smaps``.
+
+    ``marker_loss`` is the classifier's loss ('batch' upstream, 'class' the
+    deviation). ``argmax_counts`` is the argmax class of every spot for every
+    member at the trained weights -- the same argmax the saliency map gathers,
+    read before it is discarded, so the collapse check costs nothing.
     """
     if n_marker_epochs == 0:
-        return None, {}
+        return None, {}, None
     from statools.kernels.stagate_epoch import Epoch
     from statools.kernels.stamarker import Classifier, saliency
 
     n, G = xs.shape
     total = np.zeros((n, G), np.float64)
+    counts = []
     for m in range(n_members):
         ep = Epoch(xs, src, dst, H=HIDDEN, L=LATENT, seed=int(seed) + m,
                    lr=LR, wd=WEIGHT_DECAY, max_norm=GRAD_CLIP,
@@ -876,7 +937,7 @@ def _marker_stage(xs, src, dst, member_z, member_params, consensus, n_members,
         clf = Classifier(ep.dev, z, np.asarray(consensus, np.uint32),
                          hidden=CLASSIFIER_HIDDEN, n_class=int(n_domains),
                          seed=int(seed) + m, lr=CLASSIFIER_LR,
-                         wd=CLASSIFIER_WEIGHT_DECAY)
+                         wd=CLASSIFIER_WEIGHT_DECAY, loss=marker_loss)
         for e in range(int(n_marker_epochs)):
             clf.lr = CLASSIFIER_LR * (CLASSIFIER_GAMMA
                                       ** (e // CLASSIFIER_STEP))
@@ -890,7 +951,8 @@ def _marker_stage(xs, src, dst, member_z, member_params, consensus, n_members,
         # expression matrix -- not the ones training happened to leave behind.
         ep.forward()
         clf.forward_only(z)
-        dx, _logits = saliency(ep, clf)
+        dx, logits = saliency(ep, clf)
+        counts.append(np.bincount(logits.argmax(1), minlength=int(n_domains)))
         total += np.maximum(dx, 0.0)
         del clf, ep
     smap = np.ascontiguousarray((total / n_members).astype(np.float32))
@@ -904,7 +966,26 @@ def _marker_stage(xs, src, dst, member_z, member_params, consensus, n_members,
                 "higher value is a stricter cut",
             retry_with={"marker_alpha": 0.5} if alpha > 0.5 else None,
         )
-    return smap, markers
+    return smap, markers, counts
+
+
+def _argmax_summary(counts):
+    """The trained classifier's argmax class counts, per member, for the summary.
+
+    A collapsed classifier puts nearly every spot in one class column; then
+    every domain's saliency is the gradient of that one class and the tables
+    cannot be domain-specific. ``max_share`` is the mean over members of the
+    largest class's share: 1.0 is total collapse, ~1/n_domains is a classifier
+    that uses every class equally.
+    """
+    if counts is None:
+        return None
+    per_member = [[int(v) for v in row] for row in counts]
+    return {
+        "per_member": per_member,
+        "max_share": float(np.mean(
+            [max(row) / max(sum(row), 1) for row in per_member])),
+    }
 
 
 def _select_markers(saliency, labels, n_domains, gene_idx, alpha):
