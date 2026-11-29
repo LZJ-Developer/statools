@@ -114,7 +114,7 @@ def main(argv):
     print(f"\n{'tutorial':>22s}  {TUTORIAL}")
     print(f"{'port':>22s}  transductive accuracy {acc:.4f} on the section's "
           f"own annotation; the sc reference is present on this machine but "
-          f"the pipeline that consumes it is not ported, so this is a fit on "
+          f"the reference path is in run_l2_stamapper_xfer.py; this run is a fit on "
           f"labels the model saw, not cross-platform transfer")
     return 0
 

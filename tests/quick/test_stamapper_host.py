@@ -17,17 +17,17 @@ from statools.errors import ToolError
 from statools.stamapper import (
     _align_genes,
     _assemble_edges,
-    _build_graph,
     _class_weights,
     _feature_matrix,
+    _knn_pattern,
     _label_setup,
     _macro_f1,
     _params_record,
     _predict_names,
     _read_input,
     _read_reference,
-    _resolve_radius,
     _score,
+    _similar_to_edges,
     _standardise,
     _subsample_reference,
     _valid_label_mask,
@@ -319,67 +319,63 @@ def test_subsample_reference_keeps_every_class_and_refuses_a_small_cap():
 
 
 # ---------------------------------------------------------------- graph
-def test_graph_adds_self_loops_and_reports_the_median_degree():
-    src, dst, degree, median_degree = _build_graph(GRID, 1.0)
-    assert degree.tolist() == [2, 3, 2, 3, 4, 3, 2, 3, 2]
-    assert median_degree == 3.0
-    assert src.size == 24 + 9
-    assert src[-9:].tolist() == list(range(9))
-    assert dst[-9:].tolist() == list(range(9))
-
-
-def test_a_sparse_radius_is_refused_with_a_measured_retry():
-    try:
-        _build_graph(GRID, 0.4)
-    except ToolError as exc:
-        assert exc.code == "empty_graph"
-        assert "admissible window is [2, 30]" in exc.message
-        retry = exc.retry_with["radius"]
-    else:
-        raise AssertionError("a radius with no edges should be refused")
-    assert retry == 2
-    src, _, _, median = _build_graph(GRID, retry)
-    assert 2 <= median <= 30 and src.size > 0
-
-
-def test_resolve_radius_is_twice_the_spacing_and_keeps_the_measurement():
-    coords = np.array([[0.0, 0.0], [0.0, 3.0], [0.0, 10.0], [0.0, 11.0]])
-    assert _resolve_radius(coords, None) == (4, 2.0)
-    assert _resolve_radius(coords, 5.7) == (5, None)
-
-
-def test_coincident_spots_are_an_implausible_radius():
-    try:
-        _resolve_radius(np.zeros((100, 2)), None)
-    except ToolError as exc:
-        assert exc.code == "implausible_radius"
-        assert "coincide" in exc.message
-    else:
-        raise AssertionError("coincident coordinates should not derive a radius")
-
-
-def test_edges_have_the_five_relations_and_offset_the_spatial_block():
+def test_knn_pattern_is_k_neighbours_and_never_the_point_itself():
+    # Upstream's 5-NN comes from scanpy's connectivities, which carry no
+    # diagonal: the search's self entry is dropped before the ranking.
     rng = np.random.RandomState(0)
-    x_t = rng.poisson(2.0, size=(120, 20)).astype(np.float32)
-    x_r = rng.poisson(2.0, size=(10, 20)).astype(np.float32)
-    src, dst, _d, _m = _build_graph(_grid_coords(), 40)
-    edges, n_express, n_spatial = _assemble_edges(
-        x_t, x_r, src, dst, 3, n_ref=10, n_gene=20, rng=rng)
+    unit = rng.normal(size=(20, 3))
+    rows, cols = _knn_pattern(unit, 4)
+    assert np.bincount(rows, minlength=20).tolist() == [4] * 20
+    assert not (rows == cols).any()
+    assert cols.max() < 20
+
+
+def test_similar_to_is_block_diagonal_and_keeps_reference_edges_same_label():
+    # The tutorial block-diagonals the two datasets' expression networks and
+    # then filters the reference's to same-type pairs (filter_celltype_KNN).
+    rng = np.random.RandomState(1)
+    feat_t = rng.normal(size=(12, 5)).astype(np.float32)
+    feat_r = rng.normal(size=(10, 5)).astype(np.float32)
+    y_r = np.array(["A"] * 5 + ["B"] * 5)
+    src, dst, counts = _similar_to_edges(feat_t, feat_r, y_r)
+    assert set(counts) == {"reference", "section"}
+    n_r = 10
+    in_ref = (src < n_r) & (dst < n_r)
+    in_sec = (src >= n_r) & (dst >= n_r)
+    assert (in_ref | in_sec).all()          # no reference-cell-to-spot edge
+    assert (y_r[src[in_ref]] == y_r[dst[in_ref]]).all()
+    assert counts["reference"] == int(in_ref.sum())
+    assert counts["section"] == int(in_sec.sum())
+
+
+def test_edges_have_the_five_relations_and_put_reference_cells_first():
+    rng = np.random.RandomState(0)
+    x_t = rng.poisson(2.0, size=(12, 6)).astype(np.float32)
+    x_r = rng.poisson(2.0, size=(10, 6)).astype(np.float32)
+    sim_src = np.array([0, 10, 11])
+    sim_dst = np.array([1, 11, 10])
+    edges, counts = _assemble_edges(x_t, x_r, sim_src, sim_dst, None, 6, rng)
     assert set(edges) == {"express", "self_loop_cell", "expressed_by",
                           "similar_to", "self_loop_gene"}
     c, g = edges["express"][2], edges["express"][3]
-    assert n_express == c.size
-    assert c.min() == 0 and c.max() == 129       # reference cells first
-    assert g.min() >= 0 and g.max() < 20
+    assert counts["express"] == c.size
+    assert c.min() == 0 and c.max() == 21       # reference cells first
+    assert g.min() >= 0 and g.max() < 6
     assert np.array_equal(edges["expressed_by"][2], g)
     assert np.array_equal(edges["expressed_by"][3], c)
-    assert np.array_equal(edges["self_loop_cell"][2], np.arange(130))
-    assert np.array_equal(edges["self_loop_gene"][2], np.arange(20))
-    sc, sd = edges["similar_to"][2], edges["similar_to"][3]
-    assert n_spatial == sc.size
-    assert sc.min() >= 10 and sd.min() >= 10      # no reference-cell edges
-    assert sc.max() < 130
-    assert np.array_equal(np.sort(sc[-120:]), np.arange(10, 130))
+    assert np.array_equal(edges["self_loop_cell"][2], np.arange(22))
+    assert np.array_equal(edges["self_loop_gene"][2], np.arange(6))
+    assert np.array_equal(edges["similar_to"][2], sim_src)
+    assert counts["similar_to"] == 3
+
+
+def test_a_per_cell_cap_bounds_the_express_relation():
+    rng = np.random.RandomState(0)
+    x_t = np.ones((4, 6), np.float32)
+    x_r = np.ones((3, 6), np.float32)
+    _edges, counts = _assemble_edges(
+        x_t, x_r, np.array([0]), np.array([1]), 2, 6, rng)
+    assert counts["express"] == 7 * 2       # 7 cells, two kept genes each
 
 
 # ---------------------------------------------------------------- labels
@@ -475,29 +471,34 @@ def test_predict_names_maps_indices_to_the_vocabulary():
 def _params(**over):
     base = {
         "spatial_key": "spatial", "reference_key": "celltype",
-        "labels_key": None, "n_genes": None, "radius_used": 28, "p50": 13.96,
-        "per_cell": 20, "n_epochs": 100, "first_loss": 2.8431,
-        "last_loss": 1.2465, "hidden": 256, "max_reference": None,
-        "seed": 1234, "n_reference": 0, "n_target": 120, "selected": 120,
-        "classes": ["A", "B"], "express_edges": 500, "spatial_edges": 300,
+        "labels_key": None, "n_genes": None, "per_cell": None,
+        "n_epochs": 100, "first_loss": 2.8431, "last_loss": 1.2465,
+        "hidden": 256, "max_reference": None, "seed": 1234,
+        "n_reference": 0, "n_target": 120, "selected": 120,
+        "classes": ["A", "B"],
+        "counts": {"express": 500, "similar_to": 300, "self_loop_cell": 120,
+                   "self_loop_gene": 6, "expressed_by": 500},
+        "sim_counts": {"reference": 0, "section": 300},
         "classes_rule": "read from the section's own labels",
     }
     base.update(over)
     return _params_record(**base)
 
 
-def test_params_record_keeps_the_derived_radius_and_driver_defaults():
+def test_params_record_keeps_the_driver_defaults_and_the_graph_counts():
     p = _params()
-    assert p["radius"] == {"value": 28, "rule": "2 x median NN spacing",
-                           "evidence": {"nn_p50": 13.96}}
+    assert p["similar_to"]["evidence"] == {
+        "edges": 300, "reference_edges": 0, "section_edges": 300}
+    assert "expression 5-NN on 30 PCs" in p["similar_to"]["rule"]
     assert p["n_epochs"]["rule"].startswith("the L2 driver's 100")
     assert p["n_epochs"]["evidence"] == {"first_loss": 2.8431,
                                          "last_loss": 1.2465}
-    assert p["per_cell"]["rule"].startswith("the L2 driver's 20")
+    assert "every non-zero entry" in p["per_cell"]["rule"]
     assert p["per_cell"]["evidence"] == {"express_edges": 500}
+    assert p["graph"]["value"]["express_edges"] == 500
     assert p["hidden"]["rule"].startswith("the L2 driver's width")
     assert p["seed"]["rule"].startswith("the L2 driver's seed")
-    assert p["n_genes"]["rule"].startswith("the L2 driver keeps every gene")
+    assert p["n_genes"]["rule"].startswith("the shared panel")
     assert p["max_reference"]["rule"].startswith("all reference cells")
     assert p["classes"]["value"] == ["A", "B"]
     assert p["model"]["value"]["heads"] == 12
@@ -505,10 +506,9 @@ def test_params_record_keeps_the_derived_radius_and_driver_defaults():
 
 def test_params_record_marks_caller_values_as_the_callers():
     p = _params(
-        n_genes=300, radius_used=150, p50=None, per_cell=5, n_epochs=10,
+        n_genes=300, per_cell=5, n_epochs=10,
         hidden=512, max_reference=50, seed=42, labels_key="layer",
         classes_rule="read from the reference's labels")
-    assert p["radius"] == {"value": 150, "rule": "caller"}
     assert p["n_epochs"]["rule"] == "caller"
     assert p["per_cell"]["rule"] == "caller"
     assert p["hidden"]["rule"] == "caller"
@@ -542,12 +542,12 @@ def test_the_record_has_no_verdict_field():
 def test_scalar_settings_no_device_can_rescue_are_refused_first():
     for kwargs, name, retry in (
         ({"per_cell": 0, "n_epochs": 10, "hidden": 256, "max_reference": None},
-         "per_cell", 20),
-        ({"per_cell": 20, "n_epochs": 0, "hidden": 256, "max_reference": None},
+         "per_cell", None),
+        ({"per_cell": None, "n_epochs": 0, "hidden": 256, "max_reference": None},
          "n_epochs", 100),
-        ({"per_cell": 20, "n_epochs": 10, "hidden": 1, "max_reference": None},
+        ({"per_cell": None, "n_epochs": 10, "hidden": 1, "max_reference": None},
          "hidden", 256),
-        ({"per_cell": 20, "n_epochs": 10, "hidden": 256, "max_reference": 1},
+        ({"per_cell": None, "n_epochs": 10, "hidden": 256, "max_reference": 1},
          "max_reference", None),
     ):
         try:
@@ -571,8 +571,8 @@ def test_the_entry_point_is_registered_with_the_l2_defaults():
     assert params["reference_key"]["default"] == "celltype"
     assert params["labels_key"]["default"] is None
     assert params["n_genes"]["default"] is None
-    assert params["radius"]["default"] is None
-    assert params["per_cell"]["default"] == 20
+    assert "radius" not in params       # the graph is expression kNN now
+    assert params["per_cell"]["default"] is None
     assert params["n_epochs"]["default"] == 100
     assert params["hidden"]["default"] == 256
     assert params["max_reference"]["default"] is None
@@ -581,4 +581,4 @@ def test_the_entry_point_is_registered_with_the_l2_defaults():
     # domain count.
     assert "n_domains" not in params
     assert params["n_epochs"]["basis"]["kind"] == "claim"
-    assert params["radius"]["basis"]["kind"] == "scale"
+    assert params["per_cell"]["basis"]["kind"] == "claim"

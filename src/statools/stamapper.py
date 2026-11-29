@@ -23,67 +23,46 @@ three modules as one wgpu step, and this file is the host layer the package did
 not have -- the input contract, the gene join, the graph, the label encoding,
 the score and the evidence record.
 
-Measured facts (``tools/run_l2_stamapper.py`` on tutorial T1's spatial half,
-MERFISH hypothalamus, 18,586 spots x 161 genes). The driver runs the graph
-without its reference, on the section's own ``celltype`` column: 100
-whole-graph steps at seed 1234 take 3.5 s on this machine (2.9 s in
-``docs/acceptance.md``), loss 2.8431 -> 1.2465, and score **accuracy 0.7277 /
-macro F1 0.6056**. The graph is express 367,312 edges, similar_to 83,718
-directed edges (including 18,586 self loops), a radius of 28 derived as twice
-the measured nn_p50 of 13.96, and a median spatial degree of 3. This entry's
-defaults reproduce that pair: same matrix, root, graph, seed and steps. The
-acceptance row records an earlier run at 0.7285 / 0.6204; the current driver
-and this entry give 0.7277 / 0.6056, and both are kept in the record.
+Measured facts. Two runs, both on tutorial T1 (MERFISH hypothalamus,
+18,586 spots x 161 genes, 154 shared genes; reference 30,370 cells, 12 types).
 
-What the tutorial does not print, and this entry does not claim:
+* **Transfer** (``tools/run_l2_stamapper_xfer.py``, the tutorial's own task):
+  the reference trains, the section is scored. Graph -- express 1,451,057
+  edges, similar_to 382,774 directed (reference 227,984 / section 154,790).
+  500 whole-graph steps at seed 1234 take 32.6 s and score **accuracy 0.4362 /
+  macro F1 0.2883**. The authors' pipeline on the same pair scores 0.86495 /
+  0.59467 at 500 epochs (measured 2026-11-25 on their own code); the paper
+  reports 0.869 / 0.596. The gap is the minibatch sampler this port does not
+  have: upstream draws 8,192 reference cells per update, so its effective
+  schedule over 500 epochs is ~2,000 updates against this port's 500
+  whole-graph steps.
+* **Transductive** (``tools/run_l2_stamapper.py``, no reference): the section's
+  own ``celltype`` column is the training signal, so every scored label
+  entered the loss. 100 steps take 2.9 s and score **0.7277 / 0.6056**. This
+  is a fit on labels the model saw, not a held-out estimate and not the
+  tutorial's task.
 
-* The tutorial's **0.869 / 0.596** scores cross-platform transfer from a
-  30,370-cell scRNA reference. The 0.7277 / 0.6056 above is a **transductive fit
-  on labels the model saw** -- every scored spot's label entered the loss. It is
-  not a held-out estimate and it is not the tutorial's task.
-* The tutorial's same-species pipeline calls ``CGCNet`` (the aligned-feature
-  model) over **expression-space single-cell networks**, at 1000 epochs,
-  minibatch 8192, dropout 0.2/0.6 and ``h_dim=512``. This port has the
-  ``CGGCNet``/``CGCNet`` three modules but no dropout and no minibatch sampler;
-  the driver substitutes a spatial radius graph for ``similar_to`` and runs
-  whole-graph at 100 steps and ``h_dim=256``. The reference path wired below
-  joins the reference cells to the same graph; no run against the tutorial's
-  reference is recorded, and it is not the tutorial's expression-space scnet
-  graph.
-* A class absent from the reference can never be predicted: the vocabulary is
-  the reference's label column, as upstream's is.
-* ``unknown_detection``, ``gene_modules``, the per-class probability file and
-  the ``num>1`` ensemble are not built here.
-* No embedding is written: upstream's readout is the argmax and the
-  probabilities, and the kernel does not read the hidden cell layer back for
-  this entry.
+Deviations from the authors' configuration that the defaults carry:
 
-Deviations from the authors' configuration that the defaults carry, each with
-its measured or structural consequence:
-
-* ``n_epochs=100`` is the driver's budget; ``pipeline.training`` defaults to
-  1000. The measured number belongs to 100, not 1000.
+* ``n_epochs=100`` is the transductive driver's budget; the transfer driver
+  passes 500 and ``pipeline.training`` defaults to 1000. A measured number
+  belongs to the steps that produced it, and the record carries them.
 * ``hidden=256`` is the driver's width; ``PARAMETERS.py`` sets ``h_dim=512``.
-* ``per_cell=20`` samples at most 20 expressed genes per cell as ``express``
-  edges; upstream keeps every nonzero (the driver's 367,312 edges are the
-  sampled graph). It bounds the graph, not the biology.
-* ``similar_to`` is a spatial radius graph on the section's coordinates, with
-  the radius graph's self loops kept, plus a separate ``self_loop_cell``
-  relation -- the driver's graph. Upstream's tutorial graph uses expression
-  kNN networks (``scnets``) within each dataset and no spatial graph.
-* Features are per-gene z-scores within each block (the driver's
-  ``(x - mean) / std``), matching upstream's ``scale_within``/``unit_var``
-  intent but not its exact scaler.
-* The **reference path** does not slice the loss to reference rows, because the
-  head's loss has no row mask: section rows are assigned a sentinel class whose
-  class weight is 0, so their NLL term is exactly zero, but the label-smoothing
-  term still touches every row and the sentinel consumes one output column,
-  which is dropped before the argmax. Predictions are over the reference's
-  real classes only.
-* ``n_genes=None`` keeps every shared gene (the driver keeps all 161). Setting
-  it selects by ``seurat`` variance on the concatenated matrix; upstream's
-  ``preprocess_aligned`` instead unions per-dataset DEG/HVG lists, which this is
-  not.
+* **No minibatch sampler.** Upstream's ``train_minibatch`` draws reference
+  cells per update; this entry runs the whole graph and the head has one loss
+  over all rows. This is the structural difference behind the transfer gap.
+* Features are per-gene z-scores within each block, matching upstream's
+  ``scale_within``/``unit_var`` intent but not its exact scaler.
+* The loss is not sliced to reference rows, because the head has no row mask:
+  section rows are assigned a sentinel class whose class weight is 0, so their
+  NLL term is exactly zero, but the label-smoothing term still touches every
+  row and the sentinel consumes one output column, dropped before the argmax.
+* ``n_genes=None`` keeps every shared gene (154 here). Setting it selects by
+  ``seurat`` variance on the concatenated matrix; upstream's
+  ``preprocess_aligned`` instead unions per-dataset DEG/HVG lists.
+* A class absent from the reference can never be predicted, as upstream.
+* ``unknown_detection``, ``gene_modules``, the per-class probability file and
+  the ``num>1`` ensemble are not built here. No embedding is written.
 """
 from __future__ import annotations
 
@@ -95,12 +74,12 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _graph
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
+from statools.kernels import mnn as _mnn
 
 # The vendored source the modules reproduce (upstream/MANIFEST.json). ``CGCNet``
 # is ``CGGCNet`` with the aligned graph's relation set; the layers this port runs
@@ -118,7 +97,15 @@ LABEL_SMOOTHING = 0.1          # PARAMETERS.py _params_lossfunc smooth_eps
 SLOPE = 0.05                   # PARAMETERS.py negative_slope
 LR = 3e-4                      # utils/train.py:312
 WEIGHT_DECAY = 1e-2            # utils/train.py:313
-PER_CELL = 20                  # the driver's expressed genes kept per cell
+# ``similar_to``'s construction: ``preprocess_aligned(use_scnets=True,
+# n_pcs=30, nneigh_scnet=5)`` -> ``quick_preprocess``' PCA(30) ->
+# ``sc.pp.neighbors(n_pcs=30, n_neighbors=5)`` -> ``get_scnet``'s
+# ``connectivities``. The two numbers are the tutorial's, not the driver's.
+SIM_PCS = 30
+SIM_NEIGHBORS = 5
+# Every non-zero entry is an ``express`` edge, which is upstream's ``ov_adj``:
+# the count matrix itself, not a sample of it. An int here bounds the graph.
+PER_CELL = None
 TARGET_SUM = 1e4
 MIN_SHARED_GENES = 100         # the product card's precondition
 
@@ -157,19 +144,16 @@ def _rule(name, value) -> str:
     return "tool default (unchanged)" if value == dflt else "caller"
 
 
-def _params_record(spatial_key, reference_key, labels_key, n_genes, radius_used,
-                   p50, per_cell, n_epochs, first_loss, last_loss, hidden,
-                   max_reference, seed, n_reference, n_target, selected, classes,
-                   express_edges, spatial_edges, classes_rule) -> dict:
+def _params_record(spatial_key, reference_key, labels_key, n_genes, per_cell,
+                   n_epochs, first_loss, last_loss, hidden, max_reference, seed,
+                   n_reference, n_target, selected, classes, counts,
+                   sim_counts, classes_rule) -> dict:
     """The params half of the record: every value next to its rule and evidence.
 
-    A default that is the L2 driver's protocol says so; the evidence is this
-    run's measurement (the graph's edge counts, the selected gene count, the
-    reference's cell count), never the acceptance row's number.
+    A default that the L2 driver's protocol sets says so; the evidence is this
+    run's measurement (the graph's per-relation edge counts, the selected gene
+    count, the reference's cell count), never the acceptance row's number.
     """
-    radius = (_record.param(int(radius_used), "caller") if p50 is None else
-              _record.param(int(radius_used), "2 x median NN spacing",
-                            {"nn_p50": round(float(p50), 6)}))
     return {
         "spatial_key": _record.param(spatial_key,
                                      _rule("spatial_key", spatial_key)),
@@ -179,17 +163,27 @@ def _params_record(spatial_key, reference_key, labels_key, n_genes, radius_used,
                                     _rule("labels_key", labels_key)),
         "n_genes": _record.param(
             None if n_genes is None else int(n_genes),
-            ("the L2 driver keeps every gene (tools/run_l2_stamapper.py)"
+            ("the shared panel: every gene both inputs carry, which is the "
+             "tutorial's branch for a panel under 2,000 genes"
              if n_genes is None else _rule("n_genes", n_genes)),
             {"selected": int(selected)}),
-        "radius": radius,
         "per_cell": _record.param(
-            int(per_cell),
-            ("the L2 driver's 20 expressed genes per cell "
-             "(tools/run_l2_stamapper.py)"
+            None if per_cell is None else int(per_cell),
+            ("every non-zero entry is an 'express' edge (upstream's ov_adj is "
+             "the count matrix itself)"
              if per_cell == inspect.signature(stamapper)
              .parameters["per_cell"].default else "caller"),
-            {"express_edges": int(express_edges)}),
+            {"express_edges": int(counts["express"])}),
+        "similar_to": _record.param(
+            {"n_pcs": SIM_PCS, "neighbors": SIM_NEIGHBORS,
+             "reference": "same-label edges only",
+             "blocks": "block diagonal: no reference-cell-to-spot edge"},
+            "expression 5-NN on 30 PCs, the reference restricted to same-label "
+            "edges (preprocess_aligned -> quick_preprocess -> get_scnet, then "
+            "filter_celltype_KNN)",
+            {"edges": int(counts["similar_to"]),
+             "reference_edges": int(sim_counts.get("reference", 0)),
+             "section_edges": int(sim_counts.get("section", 0))}),
         "n_epochs": _record.param(
             int(n_epochs),
             ("the L2 driver's 100 whole-graph steps "
@@ -217,8 +211,7 @@ def _params_record(spatial_key, reference_key, labels_key, n_genes, radius_used,
         "n_target": _record.param(int(n_target), "measured on this call"),
         "classes": _record.param([str(c) for c in classes], classes_rule),
         "graph": _record.param(
-            {"express_edges": int(express_edges),
-             "similar_to_edges": int(spatial_edges)},
+            {f"{name}_edges": int(n) for name, n in counts.items()},
             "measured on this call, from the graph that trained"),
         "model": _record.param(
             {"hidden": int(hidden), "heads": HEADS,
@@ -261,44 +254,42 @@ def stamapper(
                     "'labels'/'truth' in the dict form.")] = None,
     n_genes: Annotated[int | None, Param(
         description="Gene panel size. None keeps every gene shared by the "
-                    "reference and the section (the L2 driver keeps all 161); "
-                    "a value selects that many by seurat variance on the "
-                    "concatenated matrix. Clamped to the shared panel.",
+                    "reference and the section (the tutorial's pair shares "
+                    "154, and its own branch for a panel under 2,000 genes is "
+                    "the whole shared panel); a value selects that many by "
+                    "seurat variance on the concatenated matrix. Clamped to "
+                    "the shared panel.",
         ge=2, le=20000,
         basis={"kind": "claim", "evidence": [
-            ("tools/run_l2_stamapper.py prepares the section with x.shape[1] "
-             "genes, i.e. all 161"),
-            ("the tutorial's preprocess_aligned selects a DEG/HVG panel "
-             "instead, which this entry does not reproduce")]})] = None,
-    radius: Annotated[int | None, Param(
-        description="Radius-graph cutoff for the section's spatial "
-                    "'similar_to' edges, in coordinate units. None derives it "
-                    "from the measured nearest-neighbour spacing (~2x "
-                    "nn_p50); the L2 driver's section derives 28. A radius "
-                    "leaving the graph's median degree outside [2, 30] is "
-                    "refused with the radius to retry.",
-        ge=1, le=1000, unit="coordinate units",
-        basis={"kind": "scale", "from": "nn_p50", "factor": [1.1, 3],
-               "aim": [1.5, 2.5]})] = None,
-    per_cell: Annotated[int, Param(
+            ("preprocess_aligned: a panel under 2,000 genes takes "
+             "vars_feat = vars_node = the shared genes"),
+            ("the L2 drivers keep every shared gene "
+             "(tools/run_l2_stamapper_xfer.py: 154)")]})] = None,
+    per_cell: Annotated[int | None, Param(
         description="Expressed genes kept as 'express' edges per cell, "
                     "sampled without replacement from that cell's positive "
-                    "entries. The L2 driver's 20; it bounds the graph's size, "
-                    "not which genes the model can see.",
+                    "entries. None keeps every non-zero entry, which is "
+                    "upstream's ov_adj (the count matrix itself: 1,451,057 "
+                    "edges on the tutorial pair); an int bounds the graph "
+                    "instead and is a deviation.",
         ge=1, le=1000,
         basis={"kind": "claim", "evidence": [
-            ("tools/run_l2_stamapper.py builds the express relation at "
-             "PER_CELL=20; the measured 367,312 edges are that graph")]})] = PER_CELL,
+            ("upstream make_whole_net's ov_adj is the count matrix; every "
+             "non-zero is an edge"),
+            ("tools/run_l2_stamapper_xfer.py measures 1,451,057 express "
+             "edges on the 48,956-cell tutorial graph")]})] = PER_CELL,
     n_epochs: Annotated[int, Param(
         description="Whole-graph training steps. This is the model's whole "
-                    "budget. The L2 driver measured 100; the tutorial's "
-                    "pipeline.training defaults to 1000, and the measured "
-                    "0.7277 belongs to 100.",
+                    "budget. The tutorial's pipeline.training takes 1000 at "
+                    "minibatch 8192; the L2 drivers run whole-graph at 100 "
+                    "(transductive) and 500 (the cross-platform driver, the "
+                    "budget upstream's own measurement used).",
         ge=10, le=5000,
         basis={"kind": "claim", "evidence": [
-            ("tools/run_l2_stamapper.py: 100 steps, 3.5 s, accuracy 0.7277 / "
-             "macro F1 0.6056 on 18,586 spots x 161 genes"),
-            ("pipeline.training(n_epochs=1000) in the authors' tutorial")]})] = 100,
+            ("tools/run_l2_stamapper_xfer.py: 500 whole-graph steps, the "
+             "budget of the upstream measurement"),
+            ("pipeline.training(n_epochs=1000, batch_size=8192) in the "
+             "authors' tutorial")]})] = 100,
     hidden: Annotated[int, Param(
         description="Cell/gene hidden width. The L2 driver's 256; "
                     "PARAMETERS.py's h_dim is 512, so a caller reproducing the "
@@ -405,10 +396,11 @@ def stamapper(
         y_t, y_r, reference is not None, n_target)
     n_class = len(classes) + (0 if sentinel is None else 1)
 
-    radius_used, p50 = _resolve_radius(coords, radius)
-    src, dst, degree, median_degree = _build_graph(coords, radius_used)
-    edges, n_express, n_spatial = _assemble_edges(
-        x_t_sel, x_r_sel, src, dst, int(per_cell), n_ref, k, rng)
+    feat_t = np.ascontiguousarray(feat[n_ref:])
+    feat_r = None if x_r_sel is None else np.ascontiguousarray(feat[:n_ref])
+    sim_src, sim_dst, sim_counts = _similar_to_edges(feat_t, feat_r, y_r)
+    edges, counts = _assemble_edges(
+        x_t_sel, x_r_sel, sim_src, sim_dst, per_cell, k, rng)
 
     logits, first_loss, last_loss, device = _train(
         feat, edges, y_all, weights, n_class, int(hidden), int(n_epochs),
@@ -421,13 +413,15 @@ def stamapper(
                    reference is not None)
 
     graph_stats = {
-        "radius": int(radius_used),
-        "express_edges": int(n_express),
-        "similar_to_edges": int(n_spatial),
-        "median_degree": float(median_degree),
-        "isolated_spots": int((degree == 0).sum()),
-        "nn_p50": None if p50 is None else round(float(p50), 6),
+        f"{name}_edges": int(n) for name, n in counts.items()
     }
+    graph_stats["similar_to_reference_edges"] = int(sim_counts.get("reference", 0))
+    graph_stats["similar_to_section_edges"] = int(sim_counts.get("section", 0))
+    graph_stats["similar_to_rule"] = (
+        f"expression {SIM_NEIGHBORS}-NN on {SIM_PCS} PCs, block diagonal; the "
+        "reference's edges are restricted to same-label pairs")
+    graph_stats["n_cells"] = int(n_ref + n_target)
+    graph_stats["n_genes"] = int(k)
     max_prob = probabilities.max(axis=1)
     summary = {
         "classes": [str(c) for c in classes],
@@ -469,22 +463,34 @@ def stamapper(
                              "class-weighted cross-entropy)",
         },
         "l2": {
-            "measured": {"accuracy": 0.7277, "macro_f1": 0.6056,
-                         "driver": "tools/run_l2_stamapper.py",
-                         "protocol": "18,586 spots x 161 genes, 100 "
-                                     "whole-graph steps, seed 1234"},
-            "tutorial": {"accuracy": 0.869, "macro_f1": 0.596,
-                         "needs": "a 30,370-cell scRNA reference; the "
-                                  "tutorial's CGCNet pipeline"},
-            "caveat": "the measured number is a fit on labels the model saw, "
-                      "not a held-out estimate, and is not the tutorial's "
-                      "0.869",
+            "xfer": {
+                "port": {"driver": "tools/run_l2_stamapper_xfer.py",
+                         "protocol": "30,370-cell scRNA reference + 18,586 "
+                                     "MERFISH spots, 154 shared genes, "
+                                     "whole-graph, seed 1234"},
+                "upstream": {
+                    "paper": {"accuracy": 0.869, "macro_f1": 0.596},
+                    "measured": {"accuracy": 0.86495, "macro_f1": 0.59467,
+                                 "epochs": 500, "on": "2026-11-25",
+                                 "source": "the authors' pipeline, run by the "
+                                           "tracer: not this port's number"},
+                },
+            },
+            "transductive": {
+                "driver": "tools/run_l2_stamapper.py",
+                "protocol": "18,586 spots x 161 genes, no reference, 100 "
+                            "whole-graph steps, seed 1234",
+            },
+            "caveat": "the port's numbers are its own runs; the tutorial's "
+                      "0.869 / 0.596 is the authors' pipeline, and the "
+                      "transductive fit is scored on labels the model saw",
         },
         "not_claimed": [
-            "cross-platform transfer at the tutorial's 0.869 / 0.596",
+            "the authors' 0.869 / 0.596 as this port's score",
             ("a held-out estimate, an embedding, unknown detection or gene "
              "modules"),
-            "upstream's expression-space scnets, dropout or minibatch sampler",
+            "upstream's dropout, its minibatch sampler, or its approximate "
+            "kNN above 4,096 points",
         ],
     }
     provenance = {
@@ -498,8 +504,7 @@ def stamapper(
             "labels_key": labels_key,
             "n_genes": None if n_genes is None else int(n_genes),
             "selected_genes": k,
-            "radius": int(radius_used),
-            "per_cell": int(per_cell),
+            "per_cell": None if per_cell is None else int(per_cell),
             "n_epochs": int(n_epochs),
             "hidden": int(hidden),
             "max_reference": None if max_reference is None else int(max_reference),
@@ -525,9 +530,9 @@ def stamapper(
     if score is not None:
         inferred += ("score",)
     record_params = _params_record(
-        spatial_key, reference_key, labels_key, n_genes, radius_used, p50,
-        per_cell, n_epochs, first_loss, last_loss, hidden, max_reference, seed,
-        n_ref, n_target, k, classes, n_express, n_spatial, classes_rule)
+        spatial_key, reference_key, labels_key, n_genes, per_cell,
+        n_epochs, first_loss, last_loss, hidden, max_reference, seed,
+        n_ref, n_target, k, classes, counts, sim_counts, classes_rule)
     provenance["record"] = _record.build(
         tool="stamapper",
         params=record_params,
@@ -573,7 +578,6 @@ def _validate_scalars(per_cell, n_epochs, hidden, max_reference):
     configuration cannot run, and the retry is the tool's default.
     """
     checks = (
-        ("per_cell", per_cell, 1, PER_CELL),
         ("n_epochs", n_epochs, 1, 100),
         ("hidden", hidden, 2, HIDDEN),
     )
@@ -585,6 +589,15 @@ def _validate_scalars(per_cell, n_epochs, hidden, max_reference):
                 fix=f"pass {name}={retry}, the L2 driver's value",
                 retry_with={name: retry},
             )
+    if per_cell is not None and int(per_cell) < 1:
+        raise ToolError(
+            "invalid_experiment",
+            f"per_cell={per_cell!r}; an edge budget needs at least one gene "
+            "per cell",
+            fix="pass per_cell=None to keep every non-zero entry, which is "
+                "upstream's graph",
+            retry_with={"per_cell": None},
+        )
     if max_reference is not None and int(max_reference) < 2:
         raise ToolError(
             "invalid_experiment",
@@ -1008,108 +1021,115 @@ def _standardise(m):
 
 
 # ---------------------------------------------------------------- graph
-def _resolve_radius(coords, radius):
-    """``(radius, nn_p50_or_None)``; None derives it from the measured spacing."""
-    if radius is not None:
-        return max(1, int(radius)), None
-    p50 = _graph.nn_spacing(coords)
-    if not np.isfinite(p50) or p50 <= 0:
-        raise ToolError(
-            "implausible_radius",
-            f"nearest-neighbour spacing is {p50!r}; no radius can be derived "
-            "because the spots coincide or the coordinates are degenerate",
-            fix="supply coordinates in the slice's own unit, or pass radius "
-                "explicitly if the spots really sit on one point",
-        )
-    # ~2x the median spacing, the scale stagate and SEAREG use; on the L2
-    # driver's section this is 2 x 13.9646 -> 28, the driver's RAD.
-    return max(1, min(1000, round(2.0 * p50))), p50
+def _principal_components(block, n_comps):
+    """``n_comps`` principal-component scores of one dataset's expression.
 
-
-def _build_graph(coords, radius):
-    """Build and validate the spatial graph, or refuse with a measured retry.
-
-    This wrapper (radius edges -> degree window -> self loops) is the same one
-    stagate and stamarker carry; ``_graph`` has no validation entry, and this
-    copy is the one duplicated fact the three tools share. The self loops are
-    appended because the L2 driver's helper appended them (``G + I``): the
-    ``similar_to`` relation therefore carries them, and ``self_loop_cell`` is a
-    second, separate relation, exactly as the driver built the graph.
+    An exact SVD of the column-centred matrix, so the scores are sklearn's
+    ``PCA(svd_solver='full')`` up to a column sign.  The sign does not
+    survive: the only thing read from these scores is a neighbour order.
+    numpy only -- no scanpy on this path, and 154 columns make the thin SVD
+    of a 30k-row block cheap.
     """
-    n = coords.shape[0]
-    src, dst, total = _graph.radius_edges(coords, radius)
-    if src is None:
-        return _refuse_graph(coords, radius, float(total) / n, True, total)
-
-    degree = np.bincount(src, minlength=n)
-    median_degree = float(np.median(degree))
-    if total == 0 or not (2 <= median_degree <= 30):
-        return _refuse_graph(coords, radius, median_degree, False, total)
-
-    loops = np.arange(n, dtype=np.uint32)
-    src = np.concatenate([src, loops])
-    dst = np.concatenate([dst, loops])
-    return src, dst, degree, median_degree
+    m = np.asarray(block, np.float64)
+    m = m - m.mean(axis=0, keepdims=True)
+    u, s, _vt = np.linalg.svd(m, full_matrices=False)
+    n = int(min(int(n_comps), s.size - 1))  # the centred matrix has rank <= G-1
+    return np.ascontiguousarray(u[:, :n] * s[:n], np.float64)
 
 
-def _refuse_graph(coords, radius, median_degree, overflow, total):
-    p50 = _graph.nn_spacing(coords)
-    if not np.isfinite(p50) or p50 <= 0:
+def _knn_pattern(unit, k):
+    """The directed ``k``-NN pattern of one block, with the self entry gone.
+
+    ``_mnn.kneighbors`` is the same sklearn search STAligner's MNN pairing
+    runs, and it answers with the query point itself among the neighbours when
+    ``src is dst``.  That entry is dropped, as scanpy's ``neighbors`` drops it:
+    the tutorial's ``connectivities`` carry no diagonal.
+    """
+    n = int(unit.shape[0])
+    if n < 2:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    k = int(min(int(k), n - 1))
+    idx = np.asarray(_mnn.kneighbors(unit, unit, k + 1), np.int64)
+    rows = np.repeat(np.arange(n, dtype=np.int64), k + 1)
+    cols = idx.ravel()
+    pos = np.tile(np.arange(k + 1), n)       # the search's own ranking
+    keep = cols != rows
+    rows, cols, pos = rows[keep], cols[keep], pos[keep]
+    order = np.lexsort((pos, rows))
+    rows, cols = rows[order], cols[order]
+    rank = np.arange(rows.size) - np.searchsorted(rows, rows, "left")
+    keep = rank < k
+    return rows[keep], cols[keep]
+
+
+def _symmetrise(rows, cols, n):
+    """Both directions of every kNN edge, deduped: the ``connectivities`` pattern.
+
+    Upstream's ``get_scnet`` returns UMAP's fuzzy simplicial set of the
+    directed kNN graph (``set_op_mix_ratio=1``), which is the fuzzy union of
+    that graph with its transpose.  Every weight it produces is positive, so
+    its non-zero pattern is exactly this union.  The weights themselves are
+    dropped downstream anyway -- ``scipy_edge_dict_for_dgl`` keeps ``(row,
+    col)`` only, and ``GraphConvLayer`` aggregates with ``1/in-degree``.
+    """
+    r = np.concatenate([rows, cols])
+    c = np.concatenate([cols, rows])
+    key = np.unique(r * np.int64(n) + c)
+    return key // np.int64(n), key % np.int64(n)
+
+
+def _similar_to_edges(feat_t, feat_r, y_r):
+    """``(src, dst, per-block counts)`` for ``similar_to``, upstream's scnets.
+
+    ``AlignedDataPair.set_oo_adj`` block-diagonals the two datasets' own
+    networks: no reference cell is joined to a spot, and each dataset's edges
+    are its expression 5-NN on 30 PCs (``preprocess_aligned`` ->
+    ``quick_preprocess(n_pcs=30, nneigh=5)`` -> ``get_scnet``).  The
+    reference's network is then filtered to same-label edges
+    (``filter_celltype_KNN``, pipeline.py:1089), so a reference cell only
+    smooths with its own type.  The section's network is never filtered: its
+    label column is what the transfer is scored against.
+
+    Cell order is the graph's -- reference cells first, then the spots.
+    """
+    src, dst, counts = [], [], {}
+    offset = 0
+    blocks = (("reference", feat_r, y_r), ("section", feat_t, None))
+    for name, block, labels in blocks:
+        if block is None:
+            continue
+        pcs = _principal_components(block, SIM_PCS)
+        unit = pcs / np.maximum(np.linalg.norm(pcs, axis=1, keepdims=True),
+                                1e-12)
+        r, c = _knn_pattern(unit, SIM_NEIGHBORS)
+        r, c = _symmetrise(r, c, int(block.shape[0]))
+        if labels is not None:
+            lab = np.asarray(labels).astype(str)
+            same = lab[r] == lab[c]
+            r, c = r[same], c[same]
+        counts[name] = int(r.size)
+        src.append(r + offset)
+        dst.append(c + offset)
+        offset += int(block.shape[0])
+    if not src:
         raise ToolError(
             "empty_graph",
-            f"radius {radius} gives median degree {median_degree:g} and the "
-            "spots coincide, so no radius separates them",
-            fix="check the coordinate unit; every spot sits on one point",
+            "neither the reference nor the section produced a 'similar_to' "
+            "edge",
+            fix="pass a section (or reference) with positive expression in "
+                "more than two rows",
         )
-    retry = _landed_radius(coords, radius, median_degree, p50)
-    detail = (f"more than {total} directed edges" if overflow
-              else f"median degree {median_degree:g}")
-    raise ToolError(
-        "empty_graph",
-        f"radius {radius} gives {detail}; the admissible window is [2, 30]",
-        fix="pass radius in retry_with: it is derived from this slice's "
-            f"measured nearest-neighbour spacing (nn_p50 {p50:.4g})",
-        retry_with={"radius": retry},
-    )
+    return np.concatenate(src), np.concatenate(dst), counts
 
 
-def _landed_radius(coords, radius, median_degree, p50):
-    """A radius whose measured median degree is inside [2, 30].
-
-    Degree grows roughly with r^2, so ``r * sqrt(6 / degree)`` aims at six
-    neighbours and each following probe corrects with the degree just measured.
-    Every candidate is verified by building the graph, because a retry that
-    fails the same check is worse than no retry.
-    """
-    target, lo, hi = 6.0, 1, 1000
-    n = coords.shape[0]
-    cand = int(np.clip(round(radius * np.sqrt(target / max(median_degree, 0.25))),
-                       lo, hi))
-    measured = median_degree
-    for _ in range(4):
-        src, _, _ = _graph.radius_edges(coords, cand)
-        if src is None:  # still far too dense
-            measured = float(_graph.EDGE_LIMIT)
-            nxt = int(np.clip(round(cand * np.sqrt(target / measured)), lo, hi))
-        else:
-            measured = float(np.median(np.bincount(src, minlength=n)))
-            if 2 <= measured <= 30:
-                return cand
-            nxt = int(np.clip(round(cand * np.sqrt(target / max(measured, 0.25))),
-                              lo, hi))
-        if nxt == cand:
-            break
-        cand = nxt
-    return int(np.clip(round(2.0 * p50), lo, hi))
-
-
-def _assemble_edges(x_t, x_r, src, dst, per_cell, n_ref, n_gene, rng):
-    """``(edges, express_edges, similar_to_edges)``: the five relations.
+def _assemble_edges(x_t, x_r, sim_src, sim_dst, per_cell, n_gene, rng):
+    """``(edges, counts)``: the five relations, each with its edge count.
 
     Cell order is reference cells first, then the section's spots -- upstream's
-    ``AlignedDataPair`` layout. The spatial ``similar_to`` edges are the
-    section's own (offset by ``n_ref``); reference cells have no coordinates,
-    so they connect through ``express``/``expressed_by`` and their self loop.
+    ``AlignedDataPair`` layout, and the order ``_similar_to_edges`` already
+    used.  ``per_cell`` None keeps every non-zero entry as an ``express``
+    edge, which is upstream's ``ov_adj`` (the count matrix itself); an int
+    samples that many per cell and bounds the graph instead.
     """
     blocks = [x_t] if x_r is None else [x_r, x_t]
     c, g = [], []
@@ -1117,7 +1137,7 @@ def _assemble_edges(x_t, x_r, src, dst, per_cell, n_ref, n_gene, rng):
     for block in blocks:
         for i in range(block.shape[0]):
             nz = np.flatnonzero(block[i] > 0)
-            if nz.size > per_cell:
+            if per_cell is not None and nz.size > int(per_cell):
                 nz = rng.choice(nz, int(per_cell), replace=False)
             c.append(np.full(nz.size, offset + i, np.int64))
             g.append(nz.astype(np.int64))
@@ -1132,8 +1152,8 @@ def _assemble_edges(x_t, x_r, src, dst, per_cell, n_ref, n_gene, rng):
             fix="pass raw counts with positive entries",
         )
     n_cell = int(offset)
-    src_c = src.astype(np.int64) + int(n_ref)
-    dst_c = dst.astype(np.int64) + int(n_ref)
+    src_c = np.asarray(sim_src, np.int64)
+    dst_c = np.asarray(sim_dst, np.int64)
     loop_c = np.arange(n_cell, dtype=np.int64)
     loop_g = np.arange(int(n_gene), dtype=np.int64)
     edges = {
@@ -1143,7 +1163,14 @@ def _assemble_edges(x_t, x_r, src, dst, per_cell, n_ref, n_gene, rng):
         "similar_to": ("cell", "cell", src_c, dst_c),
         "self_loop_gene": ("gene", "gene", loop_g, loop_g),
     }
-    return edges, int(c.size), int(src_c.size)
+    counts = {
+        "express": int(c.size),
+        "expressed_by": int(g.size),
+        "similar_to": int(src_c.size),
+        "self_loop_cell": int(loop_c.size),
+        "self_loop_gene": int(loop_g.size),
+    }
+    return edges, counts
 
 
 # ---------------------------------------------------------------- labels

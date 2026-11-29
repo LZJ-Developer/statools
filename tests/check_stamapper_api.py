@@ -29,16 +29,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests import SKIP
 
 # The card's parameter window; the emitted schema must carry exactly this.
-RANGES = {"n_genes": (2, 20000), "radius": (1, 1000), "per_cell": (1, 1000),
+RANGES = {"n_genes": (2, 20000), "per_cell": (1, 1000),
           "n_epochs": (10, 5000), "hidden": (16, 2048),
           "max_reference": (2, 100000)}
 TYPES = {"spatial_key": "str", "reference": "Any", "reference_key": "str",
          "labels_key": "str | None", "n_genes": "int | None",
-         "radius": "int | None", "per_cell": "int", "n_epochs": "int",
+         "per_cell": "int | None", "n_epochs": "int",
          "hidden": "int", "max_reference": "int | None", "seed": "int"}
 DEFAULTS = {"spatial_key": "spatial", "reference": None,
             "reference_key": "celltype", "labels_key": None, "n_genes": None,
-            "radius": None, "per_cell": 20, "n_epochs": 100, "hidden": 256,
+            "per_cell": None, "n_epochs": 100, "hidden": 256,
             "max_reference": None, "seed": 1234}
 
 
@@ -113,9 +113,10 @@ def check_schema(V):
                     p["default"] == want, p.get("default"))
         if name == "n_genes":
             evidence = " ".join(p.get("basis", {}).get("evidence", []))
-            V.claim("  n_genes: None means the L2 driver's all-genes protocol",
+            V.claim("  n_genes: None means the shared-panel protocol",
                     p["default"] is None
-                    and "run_l2_stamapper.py" in evidence, p.get("basis"))
+                    and "shared" in (p.get("description") or "") + evidence,
+                    p.get("basis"))
     V.claim("the schema does not add a domain count: this tool classifies",
             "n_domains" not in [p["name"] for p in emitted])
     V.claim("the reference is a first-class, optional input",
@@ -191,16 +192,16 @@ def check_end_to_end(V):
             and prov["params"]["per_cell"] == 10
             and prov["params"]["n_reference"] == 0
             and prov["params"]["n_target"] == 600
-            and 1 <= prov["params"]["radius"] <= 1000
             and prov["params"]["selected_genes"] <= 300, prov.get("params"))
     V.claim("provenance records the adapter and the upstream commit",
             bool(prov.get("device")) and len(prov.get("upstream_commit", "")) >= 7,
             (prov.get("device"), prov.get("upstream_commit")))
     graph = prov.get("graph", {})
-    V.claim("graph stats: express and spatial edges > 0, median degree in [2, 30]",
+    V.claim("graph stats: every relation has edges and similar_to is kNN",
             graph.get("express_edges", 0) > 0
             and graph.get("similar_to_edges", 0) > 0
-            and 2 <= graph.get("median_degree", 0) <= 30, graph)
+            and graph.get("similar_to_section_edges", 0) > 0
+            and "expression 5-NN" in graph.get("similar_to_rule", ""), graph)
     V.claim("runtime_s is measured", prov.get("runtime_s", 0) > 0,
             prov.get("runtime_s"))
     score = res.summary["score"]
@@ -216,12 +217,13 @@ def check_end_to_end(V):
             all("model-inferred" in v
                 for v in res.summary["evidence"].values()),
             res.summary["evidence"])
-    V.claim("summary carries the measured L2 pair and the tutorial's number",
-            res.summary["l2"]["measured"]["accuracy"] == 0.7277
-            and res.summary["l2"]["measured"]["macro_f1"] == 0.6056
-            and res.summary["l2"]["tutorial"]["accuracy"] == 0.869
-            and "labels the model saw"
-            in res.summary["l2"]["caveat"], res.summary["l2"])
+    V.claim("summary carries the measured upstream pair and the caveat",
+            res.summary["l2"]["xfer"]["upstream"]["measured"]["accuracy"]
+            == 0.86495
+            and res.summary["l2"]["xfer"]["upstream"]["paper"]["accuracy"]
+            == 0.869
+            and "labels the model saw" in res.summary["l2"]["caveat"],
+            res.summary["l2"])
 
     record = prov["record"]
     V.claim("the run record says completed and carries no verdict",
@@ -234,9 +236,9 @@ def check_end_to_end(V):
             and isinstance(record["params"]["n_epochs"]["evidence"]
                            ["last_loss"], float)
             and record["params"]["n_genes"]["rule"]
-            .startswith("the L2 driver keeps every gene")
-            and record["params"]["radius"]["value"]
-            == prov["params"]["radius"], record["params"])
+            .startswith("the shared panel")
+            and record["params"]["similar_to"]["evidence"]["edges"]
+            == prov["graph"]["similar_to_edges"], record["params"])
     V.claim("record inputs/outputs are digests with shape and dtype",
             record["inputs"]["x"]["shape"] == [600, 300]
             and len(record["inputs"]["x"]["sha256"]) == 64
@@ -308,25 +310,14 @@ def check_refusals(V):
         V.claim("a one-gene matrix raises too_few_hvgs", False, "no error")
 
     try:
-        stamapper(data, radius=1, n_epochs=10)
+        stamapper(data, per_cell=0, n_epochs=10)
     except ToolError as exc:
-        V.claim("a too-small radius raises empty_graph",
-                exc.code == "empty_graph", exc.code)
-        retry = exc.retry_with.get("radius")
-        V.claim("empty_graph's retry_with carries a measured radius",
-                isinstance(retry, int) and 1 < retry <= 1000, exc.retry_with)
-        if isinstance(retry, int):
-            try:
-                again = stamapper(data, radius=retry, n_epochs=10)
-            except ToolError as second:
-                V.claim("re-running with retry_with['radius'] does not raise "
-                        "empty_graph", second.code != "empty_graph", second.code)
-            else:
-                V.claim("re-running with retry_with['radius'] does not raise "
-                        "empty_graph", again.predicted.shape == (600,))
+        V.claim("a zero edge budget raises invalid_experiment",
+                exc.code == "invalid_experiment", exc.code)
+        V.claim("invalid_experiment's retry_with is the upstream graph",
+                exc.retry_with == {"per_cell": None}, exc.retry_with)
     else:
-        V.claim("a too-small radius raises empty_graph", False, "no error")
-        V.claim("empty_graph's retry_with carries a measured radius", False)
+        V.claim("a zero edge budget raises invalid_experiment", False, "no error")
 
     # The reference refusals are cheap: they fail before any device work.
     reference = reference_fixture()
