@@ -14,9 +14,9 @@ documents (pre-release), not the contract.
 
 ## Codebase memory: query the graph before grep/read loops
 
-This repository is indexed in the codebase-memory MCP as project
-**`disk1-dabiao-project-statools`** (the path-derived name; confirm with
-`list_projects` if the checkout moves). For any structural question — where a
+This repository is indexed in the codebase-memory MCP under a
+path-derived project name (confirm it with `list_projects`; the name follows
+the checkout, not the package). For any structural question — where a
 symbol lives, what calls it, how an entry point reaches a kernel, what the
 module graph looks like — **query the graph first**. Do not walk the tree with
 repeated `Grep`/`Read` when the graph already has the answer.

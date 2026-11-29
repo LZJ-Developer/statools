@@ -30,8 +30,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/zhanglabtools"
-Source = "https://github.com/zhanglabtools"
+Homepage = "https://github.com/LZJ-Developer/statools"
+Source = "https://github.com/LZJ-Developer/statools"
+Issues = "https://github.com/LZJ-Developer/statools/issues"
+Documentation = "https://github.com/LZJ-Developer/statools/tree/main/docs"
+Changelog = "https://github.com/LZJ-Developer/statools/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # Loading the real Keras VGG16 weights (stascan_net.keras_conv_weights) needs

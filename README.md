@@ -3,9 +3,9 @@
 把课题组 14 条空间组学算法做成一套能直接调用的 Python 包：numpy 主机侧 + WGSL 设备计算，
 不需要 torch、CUDA runtime 或 nvcc。
 
-**状态**：14 条算法各有一个公开入口，全部可调用；9 条复现了作者教程上的数字，3 条跑通但没有
-作者数值可对，2 条还缺流程的一环。每条线的证据、缺口和下一步在
-[移植进度](PORTING.md)；每个数的复算口径在 [验收记录](docs/acceptance.md)。
+**状态**：14 条算法各有一个公开入口，全部可调用；10 条复现了作者教程上的数字，4 条跑通但
+没有作者数值可对。每条线的证据、缺口和下一步在
+[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md)；每个数的复算口径在 [验收记录](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md)。
 
 ## 安装
 
@@ -14,7 +14,7 @@ pip install .          # 基础依赖只有 numpy 和 wgpu
 pip install '.[prep]'  # 需要 seurat_v3 的 HVG 时加 scanpy + scikit-misc
 ```
 
-其余可选依赖按用途分组，见[依赖说明](PORTING.md#依赖)。
+其余可选依赖按用途分组，见[依赖说明](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md#依赖)。
 
 ## 怎么调用
 
@@ -32,7 +32,7 @@ statools.stacame({"human": h, "mouse": m}, homolog_map=map)
 
 # 参考映射
 statools.stalocator(sc_adata, st_adata)                   # scRNA → 空间参考映射
-statools.stamapper(adata, reference=scrna)                # 参考 → 切片迁移；缺 minibatch 采样
+statools.stamapper(adata, reference=scrna, batch_size=8192)  # 参考 → 切片迁移，上游 minibatch 协议
 
 # 多模态与重建
 statools.seareg(peaks_adata)                              # spot × peak 图；给 motifs 时导出 kout 与域对比
@@ -69,11 +69,11 @@ python -m tests.quick           # 无设备、无额外依赖
 
 | 文件 | 内容 |
 | --- | --- |
-| [PORTING.md](PORTING.md) | 移植进度：每条线的状态、设计决定、依赖、验证、待办 |
-| [docs/acceptance.md](docs/acceptance.md) | 验收记录：每个数的来源、复算命令、对照口径 |
-| [docs/api.md](docs/api.md) | 入口与返回结构的契约 |
-| [docs/examples.md](docs/examples.md) | 端到端示例 |
-| [docs/usage-errors.md](docs/usage-errors.md) | 拒绝码与修复建议 |
+| [PORTING.md](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md) | 移植进度：每条线的状态、设计决定、依赖、验证、待办 |
+| [docs/acceptance.md](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md) | 验收记录：每个数的来源、复算命令、对照口径 |
+| [docs/api.md](https://github.com/LZJ-Developer/statools/blob/main/docs/api.md) | 入口与返回结构的契约 |
+| [docs/examples.md](https://github.com/LZJ-Developer/statools/blob/main/docs/examples.md) | 端到端示例 |
+| [docs/usage-errors.md](https://github.com/LZJ-Developer/statools/blob/main/docs/usage-errors.md) | 拒绝码与修复建议 |
 
 ## 打包与许可
 
@@ -81,4 +81,4 @@ python -m tests.quick           # 无设备、无额外依赖
 uv build --no-sources       # 或 python -m build
 ```
 
-许可见 [LICENSE](LICENSE)。
+许可见 [LICENSE](https://github.com/LZJ-Developer/statools/blob/main/LICENSE)。

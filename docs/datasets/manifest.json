@@ -184,7 +184,7 @@
   {"path": "3d/S11_cellbin_demo.h5ad", "group": "3d", "bytes": 5054698, "shape": [25208, 1000]},
   {"path": "3d/S11_live_demo.h5ad", "group": "3d", "bytes": 5054978, "shape": [25208, 1000]},
   {"path": "3d/mouse_E95_demo.h5ad", "group": "3d", "bytes": 15602449, "shape": null},
-  {"path": "DLPFC_151673/h5ad/DLPFC_151673_annotated.h5ad", "group": "dlpfc-annotated", "bytes": 30982550, "link": "/disk1/dabiao/axiomics-projects/dlpfc-bench/annotated/DLPFC_151673_annotated.h5ad", "shape": [3639, 33538]},
+  {"path": "DLPFC_151673/h5ad/DLPFC_151673_annotated.h5ad", "group": "dlpfc-annotated", "bytes": 30982550, "shape": [3639, 33538]},
   {"path": "bench/breast_cancer.h5ad", "group": "bench", "bytes": 297067574, "link": "../../../project/stat-benchmark-data/raw/Data/breast_cancer/breast_cancer.h5ad", "shape": [160286, 306]},
   {"path": "bench/breast_cancer_no_celltype.h5ad", "group": "bench", "bytes": 296905344, "link": "../../../project/stat-benchmark-data/raw/Data/breast_cancer/breast_cancer_no_celltype.h5ad", "shape": [160286, 306]},
   {"path": "bench/breast_cancer_reference.h5ad", "group": "bench", "bytes": 11346575, "link": "../../../project/stat-benchmark-data/raw/Data/breast_cancer/breast_cancer_reference.h5ad", "shape": [26031, 307]},

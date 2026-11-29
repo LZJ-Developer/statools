@@ -73,8 +73,9 @@ def counts(seed=5, n=240, genes=180):
 
 
 def main():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = os.environ.get(
-        "STAX_SRC", "/disk1/dabiao/project/spatia/algorithms/packages/stax/STAX")
+        "STAX_SRC", os.path.join(here, "upstream", "stax", "STAX"))
     up = load_upstream(os.path.join(src, "STA", "preprocess", "data.py"))
 
     import anndata as ad
