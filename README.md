@@ -50,6 +50,15 @@ statools.stavag(adata, var_names=names)                   # DVG/TVG + 基因模�
 对照都是固定的，改默认值会让两边的数不可比。要引擎替你读一个数就传 `None`。
 参数与默认值以 `python -m statools schema <tool>` 为准；schema 由签名生成，不另存一份。
 
+不知道用哪个入口时，按问题的词去找，而不是背工具名：
+
+```python
+statools.search("which domains does this section have")   # 排序后的候选，带类别与一句话用途
+statools.list_tools(category="mapping")                    # 一类入口的全表
+```
+
+命令行等价：`python -m statools find "genes that mark the domains"`。
+
 命令行入口：
 
 ```bash

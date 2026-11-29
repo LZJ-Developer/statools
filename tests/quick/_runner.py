@@ -20,6 +20,7 @@ import time
 import traceback
 
 MODULES = (
+    "test_catalog",
     "test_errors_schema",
     "test_mnn",
     "test_stamo_host",

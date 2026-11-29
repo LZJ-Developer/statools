@@ -24,6 +24,7 @@ except PackageNotFoundError:  # a checkout that was never installed
     except (OSError, KeyError):
         __version__ = "0+unknown"
 
+from statools._catalog import CATEGORIES, list_tools, search  # noqa: E402
 from statools._schema import Param, describe  # noqa: E402
 from statools.errors import CODES, ToolError  # noqa: E402
 from statools.prep import filter_genes  # noqa: E402
@@ -43,7 +44,8 @@ from statools.stavag import StavagResult, stavag  # noqa: E402
 from statools.stavelo import StaveloResult, stavelo  # noqa: E402
 from statools.stax import StaxResult, stax  # noqa: E402
 
-__all__ = ["CODES", "Param", "SearegResult", "filter_genes", "StacameResult",
+__all__ = ["CATEGORIES", "CODES", "Param", "SearegResult", "filter_genes",
+           "list_tools", "search", "StacameResult",
            "StadiffuserResult", "StageResult", "StalignerResult",
            "StamapperResult", "StamarkerResult", "StamoResult",
            "StascanResult", "StavagResult", "StaveloResult", "StaxResult",

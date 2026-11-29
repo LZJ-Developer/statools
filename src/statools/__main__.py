@@ -3,6 +3,8 @@
     python -m statools doctor          # can this machine run the tools at all?
     python -m statools schema          # every registered tool, as JSON
     python -m statools schema stagate  # one tool
+    python -m statools find velocity   # rank entry points by a query
+    python -m statools find --category=mapping
     python -m statools skill           # render the agent skill into the package
     python -m statools skill --check   # exit 1 if the shipped skill is stale
     python -m statools skill --path    # print the plugin root a host loads
@@ -81,6 +83,21 @@ def main(argv: list[str]) -> int:
         report, code = doctor()
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return code
+    if cmd == "find":
+        from statools._catalog import CATEGORIES, list_tools, search
+
+        rest = [a for a in argv[1:] if not a.startswith("--category=")]
+        cat = next((a.split("=", 1)[1] for a in argv[1:]
+                    if a.startswith("--category=")), None)
+        query = " ".join(rest)
+        hits = list_tools(cat) if not query else search(query, k=None)
+        if cat is not None:
+            hits = [h for h in hits if h["category"] == cat]
+        print(json.dumps({"query": " ".join(rest) or None,
+                          "category": cat,
+                          "categories": sorted(CATEGORIES),
+                          "hits": hits}, ensure_ascii=False, indent=2))
+        return 0
     if cmd == "schema":
         which = argv[1] if len(argv) > 1 else None
         print(json.dumps(schema(which), ensure_ascii=False, indent=2))
@@ -125,7 +142,7 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "run":
         return run_cli(argv[1:])
-    print(f"unknown command {cmd!r}; try: doctor | schema | skill | run",
+    print(f"unknown command {cmd!r}; try: doctor | schema | find | skill | run",
           file=sys.stderr)
     return 2
 

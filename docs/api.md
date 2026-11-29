@@ -27,6 +27,19 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 Result(embe
 不 import anndata：只往传入的对象里写，不从零构造。所以 anndata 不是依赖，
 装了它的人得到熟悉的对象，没装的人拿到 `Result`。
 
+## 找入口：search 与 list_tools
+
+14 个入口的签名不要求先背下来。`statools.search(query, k=5)` 按关键词对每张工具卡打分，
+卡片由注册表（签名、摘要、docstring）与 skill 的问题路由拼成，因此命中不会指向一个 skill
+里没有的工具；`statools.list_tools(category=None)` 列出全表或某一类
+（`domains` / `integration` / `mapping` / `reconstruction` / `dynamics`）。
+
+- 排序是确定性的单词命中加权（id 8、路由问题 4、摘要 4、类别 3、docstring 1），不用嵌入
+  模型：14 张卡不需要，且确定性排名可以被单元测试钉住。
+- 没有命中时返回 `[]`，不回退到"最像的一个"；调用方改用 `list_tools()`。
+- 类别是算法本身的事实，只写在 `_catalog.CATEGORIES` 一处；漏登记或多登记会让
+  `tests/quick/test_catalog.py` 失败。
+
 ## 失败即接口
 
 ```python

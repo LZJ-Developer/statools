@@ -182,7 +182,11 @@ the install step -- the tools run on the GPU path and have no CPU fallback.
 ## The four steps
 
 1. **Pick the method** from the table below. Done when you have one row and its
-   "not for" clause does not describe your question.
+   "not for" clause does not describe your question. If no row reads like your
+   question, rank the cards by your own words instead of guessing a name:
+   `statools.search("the domains and the genes that mark them")` in Python, or
+   `python -m statools find <words>` from a shell; `statools.list_tools(category=...)`
+   lists one family (domains, integration, mapping, reconstruction, dynamics).
 2. **Read its contract**: `python -m statools schema <id>`. Done when every
    parameter you pass came from that output, not from memory or a tutorial
    written against an older API -- and, for a default the tool's page lists
