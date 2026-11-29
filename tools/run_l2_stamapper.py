@@ -16,10 +16,11 @@ Two deviations, both visible in the number:
 
 * the reference is replaced by the section's own annotation, so what is
   measured is not cross-platform transfer;
-* there is no held-out split. The head's weights are per class, not per row
-  (``set_labels`` asserts ``(C,)``), so spots cannot be masked out of the loss;
-  the score is a transductive fit on labels the model saw, and the driver says
-  so where it prints.
+* there is no held-out split: every spot's label enters the loss. The head can
+  narrow the loss to a row set (``set_rows``), but a held-out split is a
+  different experiment than the transductive fit the tutorial runs; the score
+  is therefore a fit on labels the model saw, and the driver says so where it
+  prints.
 
     python tools/run_l2_stamapper.py [steps]
 """
@@ -86,9 +87,9 @@ def main(argv):
     print(f"graph: express {n_expr}, similar_to {n_sim}, "
           f"self loops {n_cell}/{n_gene}")
 
-    # The head's `weights` are per class, not per row (set_labels asserts
-    # (C,)), so there is no way to mask held-out spots out of the loss. The
-    # graph is transductive anyway; this reports the fit, and says so.
+    # No row mask: every spot is labelled and the graph is transductive, so
+    # the loss covers every row. `set_rows` could narrow it, but a held-out
+    # split is a different experiment; this reports the fit, and says so.
     counts = np.bincount(y, minlength=len(classes)).astype(np.float64)
     cw = 1.0 / np.sqrt(np.maximum(counts, 1.0))
     weights = (cw / cw.sum()).astype(np.float32)

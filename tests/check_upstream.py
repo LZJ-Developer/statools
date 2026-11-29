@@ -12,10 +12,18 @@ Exit 0 when every tree is the recorded copy, 77 when there is no ``upstream/``
 in this checkout (a wheel has none), 1 otherwise. The digest, the exclusion
 rules and the "added file" test are the same ones the manifest was recorded
 with, so this proves the trees, not merely that some files exist.
+
+A hash alone does not prove the release contains a file: a vendored tree's own
+``.gitignore`` can keep part of it out of the index, so the working tree matches
+the manifest while a clean clone never receives it. Every recorded path must
+therefore also be tracked, read from ``git ls-files``. A checkout without a git
+index -- an sdist, or no git installed -- cannot answer that question; it says
+so and the hash check alone decides.
 """
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -40,6 +48,32 @@ def keep(path: Path, base: Path, skip_dir: re.Pattern, suffixes: tuple) -> bool:
     return not path.name.endswith(suffixes)
 
 
+def git_tracked(root: Path):
+    """The repository-relative paths git tracks under ``root``, or ``None``.
+
+    ``None`` means git could not answer -- no ``.git`` (an sdist) or no git
+    binary -- so the caller reports that the tracking check was skipped instead
+    of reading a missing index as "nothing is tracked".
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True, check=False,
+        )
+    except FileNotFoundError:
+        return None
+    if out.returncode != 0:
+        return None
+    return {p for p in out.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
+
+
+def untracked_error(tool_id: str, rel: str, tracked) -> str | None:
+    """The failure line when recorded path ``rel`` is absent from the index."""
+    if tracked is not None and rel not in tracked:
+        return f"{tool_id}: untracked {rel}"
+    return None
+
+
 def main() -> int:
     if not MANIFEST.is_file():
         print("SKIP: no upstream/ in this checkout")
@@ -48,6 +82,10 @@ def main() -> int:
     excluded = manifest["excluded"]
     skip_dir = re.compile(excluded["dirs"], re.S)
     suffixes = tuple(excluded["suffixes"])
+    tracked = git_tracked(ROOT)
+    if tracked is None:
+        print("NOTE: no git index here (sdist, or git absent); "
+              "recorded paths were not checked for tracking")
 
     bad, checked = [], 0
     for tool in manifest["tools"]:
@@ -58,8 +96,12 @@ def main() -> int:
             checked += 1
             if not path.is_file():
                 bad.append(f"{tool['id']}: missing {name}")
-            elif (got := sha256(path)) != want:
+                continue
+            if (got := sha256(path)) != want:
                 bad.append(f"{tool['id']}: changed {name} ({got[:12]})")
+            rel = path.relative_to(ROOT).as_posix()
+            if line := untracked_error(tool["id"], rel, tracked):
+                bad.append(line)
         if base.is_dir():
             for path in base.rglob("*"):
                 if path.is_file() and keep(path, base, skip_dir, suffixes):

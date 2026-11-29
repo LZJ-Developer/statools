@@ -191,13 +191,34 @@ class Rows:
     def __init__(self):
         self.worst = 0.0
 
+    @staticmethod
+    def _finite(*vals):
+        return all(np.isfinite(np.asarray(v)).all() for v in vals)
+
+    def record(self, d, floor, bar, *vals):
+        """Fold one ratio into ``worst`` and report whether the row held.
+
+        Any non-finite operand -- the measured error, the floor it is measured
+        against, the bar, or the arrays they came from -- is a failure by
+        itself.  ``max`` silently keeps the finite side of a NaN (every
+        comparison with NaN is false), so a NaN row would print FAIL, leave
+        ``worst`` finite and let the whole check exit 0.  Infinity is recorded
+        instead, so the run's verdict turns to FAIL through the same
+        comparison every other row uses.
+        """
+        if not self._finite(d, floor, bar, *vals):
+            self.worst = np.inf
+            return False
+        self.worst = max(self.worst, d / bar)
+        return d < bar
+
     def add(self, label, got, want, floor_ref):
         d = relerr(got, want)
         floor = relerr(floor_ref, want)
         bar = bar_for(floor)
-        self.worst = max(self.worst, d / bar)
+        ok = self.record(d, floor, bar, got, want, floor_ref)
         print(f"  {label:<26} {d:9.2e}  floor {floor:8.1e}  bar {bar:8.1e}  "
-              f"{'ok' if d < bar else 'FAIL'}", flush=True)
+              f"{'ok' if ok else 'FAIL'}", flush=True)
         return d
 
 
@@ -365,9 +386,9 @@ def witness(rows, par, dat, grads, seed=9):
         d = abs(an - fd2) / scale
         floor = abs(fd - fd2) / scale
         bar = max(32.0 * floor, 1e-6)
-        rows.worst = max(rows.worst, d / bar)
+        ok = rows.record(d, floor, bar, an, fd, fd2)
         print(f"  {key}[{idx}]  {d:9.2e}  floor {floor:8.1e}  bar {bar:8.1e}  "
-              f"{'ok' if d < bar else 'FAIL'}   (dL/dp {an:+.8e} fd {fd2:+.8e})")
+              f"{'ok' if ok else 'FAIL'}   (dL/dp {an:+.8e} fd {fd2:+.8e})")
 
 
 # ------------------------------------------------- the rest of CGGCNet
@@ -737,9 +758,9 @@ def witness_model(rows, par, dat, grads, seed=17):
         d = abs(an - fd2) / scale
         floor = abs(fd - fd2) / scale
         bar = max(32.0 * floor, 1e-6)
-        rows.worst = max(rows.worst, d / bar)
+        ok = rows.record(d, floor, bar, an, fd, fd2)
         print(f"  {key}[{idx}]  {d:9.2e}  floor {floor:8.1e}  bar {bar:8.1e}  "
-              f"{'ok' if d < bar else 'FAIL'}   (dL/dp {an:+.8e} fd {fd2:+.8e})")
+              f"{'ok' if ok else 'FAIL'}   (dL/dp {an:+.8e} fd {fd2:+.8e})")
 
 
 def main():

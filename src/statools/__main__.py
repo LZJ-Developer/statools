@@ -206,13 +206,63 @@ def _summary_of(value):
     return value
 
 
+def _is_adata_like(value) -> bool:
+    """Whether ``value`` is an object a tool wrote into and handed back."""
+    return all(hasattr(value, attr)
+               for attr in ("uns", "obs", "obsm", "write_h5ad"))
+
+
+def _write_adata(result, name, out) -> int:
+    """Persist an in-place result: the object, its record, its summary.
+
+    The in-place form returns the AnnData it wrote into, so there are no
+    dataclass fields to collect. The object itself is the result
+    (``results.h5ad``); its ``uns['statools']['record']`` is the manifest; and
+    a tool that leaves its summary in ``uns`` (under its name or
+    ``<name>_summary``) also gets ``summary.json``. A tool that left no record
+    produced a result nobody can check, so the run names the missing file on
+    stderr and in the printed JSON, and still exits 0: the computation
+    finished, and "ran without evidence" is not "failed".
+    """
+    import json
+
+    result.write_h5ad(out / "results.h5ad")
+    written = ["results.h5ad"]
+    missing = []
+    record = result.uns.get("statools", {}).get("record")
+    if record is None:
+        missing.append("run.manifest.json")
+        print(f"{name} left no uns['statools']['record']; "
+              "run.manifest.json was not written", file=sys.stderr)
+    else:
+        (out / "run.manifest.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, default=str))
+        written.append("run.manifest.json")
+    wanted = {name.lower(), f"{name.lower()}_summary"}
+    summary = next((v for k, v in result.uns.items()
+                    if str(k).lower() in wanted), None)
+    if summary is None:
+        missing.append("summary.json")
+    else:
+        (out / "summary.json").write_text(
+            json.dumps(_summary_of(summary), ensure_ascii=False, indent=2,
+                       default=str))
+        written.append("summary.json")
+    print(json.dumps({"tool": name, "out": str(out), "files": written,
+                      "missing": missing}, ensure_ascii=False))
+    return 0
+
+
 def run_cli(argv):
     """``python -m statools run <tool> --in <file> --out <dir> [--params JSON]``
 
     Runs one entry point and writes what a reader needs to check the number:
     ``run.manifest.json`` (the record the tool built), ``summary.json`` (the
     human summary, arrays reduced to shape), and ``arrays.npz`` (every ndarray
-    the result carries, under its field name). Exit 0 only when the tool ran.
+    the result carries, under its field name). A tool handed an AnnData writes
+    into it and returns it, so that form persists ``results.h5ad`` instead of
+    ``arrays.npz``. Exit 0 only when the result reached the disk; a tool that
+    left no record still exits 0 and names the missing manifest on stderr.
     """
     import dataclasses
     import json
@@ -242,12 +292,14 @@ def run_cli(argv):
         print("run needs --in <file> and --out <dir>", file=sys.stderr)
         return 2
     params = json.loads(flag("--params", "{}"))
-    data, inputs = _load_input(path_in)
+    data, _inputs = _load_input(path_in)
 
     result = getattr(statools, name)(data, **params)
 
     out = Path(path_out)
     out.mkdir(parents=True, exist_ok=True)
+    if _is_adata_like(result):
+        return _write_adata(result, name, out)
     arrays = {}
     if dataclasses.is_dataclass(result) and not isinstance(result, type):
         for f in dataclasses.fields(result):
@@ -264,11 +316,17 @@ def run_cli(argv):
         record = provenance["record"]
     (out / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+    missing = []
     if record is not None:
         (out / "run.manifest.json").write_text(
             json.dumps(record, ensure_ascii=False, indent=2, default=str))
+    else:
+        missing.append("run.manifest.json")
+        print(f"{name} left no provenance record; "
+              "run.manifest.json was not written", file=sys.stderr)
     print(json.dumps({"tool": name, "out": str(out),
-                      "arrays": sorted(arrays)}, ensure_ascii=False))
+                      "arrays": sorted(arrays), "missing": missing},
+                     ensure_ascii=False))
     return 0
 
 

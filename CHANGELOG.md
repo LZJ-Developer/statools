@@ -7,21 +7,35 @@
 
 ### Added
 
-- `tools/ablate_stamapper_norm.py`：复算被取代的 1e4 归一化配置（见下条）。
+- `tools/ablate_stamapper_norm.py`：复算旧哨兵协议下被取代的 1e4 归一化配置（见下条）。
 - `docs/provenance.md`：上游来源、commit、patch 与许可。
 
 ### Changed
 
-- STAMapper 的特征归一化改为上游 `normalize_default(target_sum=None)`（各 block 中位数后
-  log1p，再逐基因 z-score）。原先缩放 1e4：整图 500 步从 0.4362 到 0.7740，500 epochs 从
-  0.8316 到 0.8746（accuracy，seed 1234；`tools/ablate_stamapper_norm.py` 可复算前者）。
-- STAMapper 训练走 `train_minibatch` 的协议：每步抽 `batch_size` 个参考细胞，loss 的两个
-  归一化取批内值（设备端行掩码），返回最优 epoch 的 logits；`patience` 按 epoch 计，且
-  不早于 epoch 500 才允许停。
+- STAMapper 训练协议按评审 F1/F2 修正：有参考时切片行由设备端行掩码排除（去掉哨兵类，
+  C = 参考类数）；minibatch 改为上游的 epoch 遍历（每个 epoch 一次训练行排列、
+  `drop_last=False`、尾批较短），2,000 步 × 8192 在 30,370 行上是 4 步/epoch = 500 epochs。
+  2026-11-29 重测（seed 1234）：整图 500 步 **0.8642 / 0.6153**；minibatch 500 步
+  （125 epochs）0.8589 / 0.5374；2,000 步 × h_dim 512 **0.8765 / 0.6096**，seed 1/2/3 为
+  0.8756/0.6518、0.8757/0.5757、0.8742/0.6034；上游实测 0.86495 / 0.59467。transductive
+  驱动的 0.7277 / 0.6056 没有重测。
+- STAMapper 特征归一化保持上游 `normalize_default(target_sum=None)`（各 block 中位数后
+  log1p，再逐基因 z-score）。1e4 的消融（整图 0.4362、2,000 步 0.8316）是在旧哨兵协议下
+  测的，未在新协议下重测，不再当作当前差距。
+- 文档按评审 F4 更正（`docs/acceptance.md`、`PORTING.md`）：STAMO 的教程级运行执行的是
+  上游 torch 包，是上游基线，不是端口在教程规模上的证据；端口教程级 L2 列为未跑。
 - README 对外链接改为绝对 URL；包元数据指向本仓库的 Homepage/Source/Issues/Documentation/Changelog。
 
 ### Fixed
 
+- 评审代码修复（F1–F8，F4 是上条的文档更正）：F1 哨兵类、F2 minibatch 逐 epoch 遍历、
+  F3 `check_stamapper` 对 NaN 静默通过（非有限即失败，新增 `test_check_stamapper_nan`）、
+  F5 `statools run` 对 AnnData 结果不写盘（写 `results.h5ad` / `run.manifest.json` /
+  `summary.json`；缺 `record` 的工具在 stderr 与输出 JSON 的 `missing` 中点名，退出码仍为 0）、
+  F6 `digest()` 对 object/str 数组按指针哈希（改为按元素内容编码，此前写入的字符串数组
+  摘要会变、数值摘要不变）、F7 `upstream/` 三份 stadiffuser 脚本被 `.gitignore` 挡住
+  （`check_upstream` 增加 `git ls-files` 跟踪检查）、F8 STAX 平滑测试断言未定义的平票顺序
+  （改为严格多数/不同距离，新增 2-2 平票用例）。
 - SEAREG：`r_dna` 只缩放每次 `D` 应用的 peak 半，motif 半与 motif 表梯度不再被缩放；
   导出 `kout = k1 + k2` 与逐域 motif 对比。
 - 受跟踪文件里不再出现本机绝对路径（`docs/acceptance.md`、`docs/datasets/manifest.json`、

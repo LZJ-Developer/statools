@@ -4,9 +4,9 @@ The model is held against its float64 reference by ``tests/check_stamapper.py``
 and ``tools/torch_diff_stamapper.py``. What this file checks is the host
 arithmetic that decides what the model ever sees: the input and reference
 contracts, the gene join, the ``seurat`` normalise-then-slice order, the radius
-graph and its measured retry, the five relations, the label encoding (including
-the zero-weight sentinel that stands in for upstream's train-row-only loss), the
-score, and the record's rules. The tier never constructs a ``Device``; the
+graph and its measured retry, the five relations, the label encoding (and the
+row mask that stands in for upstream's train-row-only loss), the score, and the
+record's rules. The tier never constructs a ``Device``; the
 kernels are imported inside ``_train``, never at module level.
 """
 import numpy as np
@@ -18,6 +18,7 @@ from statools.stamapper import (
     _align_genes,
     _assemble_edges,
     _class_weights,
+    _epoch_batches,
     _feature_matrix,
     _knn_pattern,
     _label_setup,
@@ -391,32 +392,32 @@ def test_a_per_cell_cap_bounds_the_express_relation():
 
 
 # ---------------------------------------------------------------- labels
-def test_label_setup_uses_the_reference_vocabulary_and_a_zero_weight_sentinel():
-    y_all, weights, classes, sentinel, mask = _label_setup(
+def test_label_setup_uses_the_reference_vocabulary_and_masks_the_section():
+    y_all, weights, classes, mask = _label_setup(
         np.array(["A", "C"]), np.array(["B", "A", "A"]), True, 2)
     assert classes.tolist() == ["A", "B"]
-    assert sentinel == 2
-    assert y_all.tolist() == [1, 0, 0, 2, 2]
-    assert weights.shape == (3,) and weights[2] == 0.0
-    assert abs(float(weights[:2].sum()) - 1.0) < 1e-6
+    # the two section rows carry the dummy index 0, excluded by the mask
+    assert y_all.tolist() == [1, 0, 0, 0, 0]
+    assert weights.shape == (2,)
+    assert abs(float(weights.sum()) - 1.0) < 1e-6
     assert mask.tolist() == [True, False]          # C is not in the vocabulary
 
 
 def test_label_setup_without_a_reference_trains_on_the_section_labels():
-    y_all, weights, classes, sentinel, mask = _label_setup(
+    y_all, weights, classes, mask = _label_setup(
         np.array(["B", "A", "A"]), None, False, 3)
-    assert classes.tolist() == ["A", "B"] and sentinel is None
+    assert classes.tolist() == ["A", "B"]
     assert y_all.tolist() == [1, 0, 0]
     assert abs(float(weights.sum()) - 1.0) < 1e-6
     assert mask.tolist() == [True, True, True]
 
 
-def test_label_setup_gives_a_blank_section_label_the_sentinel():
-    y_all, weights, classes, sentinel, mask = _label_setup(
+def test_label_setup_masks_a_blank_section_label_with_the_dummy_index():
+    y_all, weights, classes, mask = _label_setup(
         np.array(["A", "", "B"]), None, False, 3)
-    assert classes.tolist() == ["A", "B"] and sentinel == 2
-    assert y_all.tolist() == [0, 2, 1]
-    assert weights[2] == 0.0 and weights.shape == (3,)
+    assert classes.tolist() == ["A", "B"]
+    assert y_all.tolist() == [0, 0, 1]             # the blank row -> dummy 0
+    assert weights.shape == (2,)
     assert mask.tolist() == [True, False, True]
 
 
@@ -440,6 +441,32 @@ def test_class_weights_are_inverse_sqrt_and_normalised():
     w = _class_weights(np.array([0, 0, 0, 1]), 2)
     assert abs(float(w.sum()) - 1.0) < 1e-6
     assert abs(float(w[0] / w[1]) - np.sqrt(1.0 / 3.0)) < 1e-6
+
+
+# ---------------------------------------------------------------- schedule
+def test_an_epoch_walks_every_training_row_once_with_a_shorter_tail():
+    """Upstream's ``DataLoader(shuffle=True, drop_last=False)``, not a resample.
+
+    The port used to draw ``rng.choice(rows, batch, replace=False)`` per step:
+    cells repeated across steps and some were never drawn. What is pinned here
+    is the traversal -- 10 rows in batches of 4 is 3 steps, the third holds the
+    2 leftovers, and the next epoch is a fresh permutation of the same 10.
+    """
+    it = _epoch_batches(np.arange(10), 4, 1234)
+    epoch = [next(it) for _ in range(3)]
+    assert [b.size for b in epoch] == [4, 4, 2]
+    assert sorted(np.concatenate(epoch).tolist()) == list(range(10))
+    again = [next(it) for _ in range(3)]
+    assert sorted(np.concatenate(again).tolist()) == list(range(10))
+    assert not np.array_equal(np.concatenate(again), np.concatenate(epoch))
+    # a batch larger than the row set is one step per epoch, all rows in it
+    it = _epoch_batches(np.arange(10), 64, 1234)
+    for _ in range(2):
+        one = next(it)
+        assert one.size == 10 and sorted(one.tolist()) == list(range(10))
+    # whole-graph: every step is the whole training set
+    it = _epoch_batches(np.arange(7), None, 1234)
+    assert all(np.array_equal(next(it), np.arange(7)) for _ in range(3))
 
 
 # ---------------------------------------------------------------- score
@@ -486,8 +513,8 @@ def _params(**over):
         "labels_key": None, "n_genes": None, "per_cell": None,
         "n_epochs": 100, "batch_size": None, "patience": None,
         "first_loss": 2.8431, "last_loss": 1.2465,
-        "train_info": {"steps": 100, "train_rows": 0,
-                       "steps_per_epoch": None, "best_step": None,
+        "train_info": {"steps": 100, "loss_rows": 120,
+                       "steps_per_epoch": 1, "best_step": None,
                        "best_epoch": None, "best_accuracy": None,
                        "stopped_early": False},
         "hidden": 256, "max_reference": None, "seed": 1234,

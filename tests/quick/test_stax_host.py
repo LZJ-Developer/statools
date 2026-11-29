@@ -285,11 +285,24 @@ def test_short_or_malformed_inputs_get_their_own_codes():
 
 
 # ---------------------------------------------------------------- smoothing
+# A vote can tie in two ways. When the tied labels' nearest occurrences sit at
+# *different* distances the nearer neighbour wins -- upstream's
+# max(neigh, key=neigh.count) over a distance-ordered neighbour list -- and the
+# result is well defined. When they also sit at *equal* distances the neighbour
+# order itself is the k-NN tie-breaking (numpy argpartition here, sklearn
+# upstream), so a spot's label is environment-dependent; never assert an exact
+# output on that case. The exact tests below therefore use strict majorities,
+# or ties whose distances differ.
 def test_smoothing_relabels_an_isolated_spot():
-    coords = np.arange(9.0)[:, None]
-    labels = np.array([0, 0, 0, 0, 1, 0, 0, 0, 0])
+    # The lone 1 at index 3 has the two nearest 0s as its whole neighbour set,
+    # so its vote is a strict 2-0 and cannot tie. The spacing is also chosen so
+    # no spot's k-th and (k+1)-th distances are equal, making every neighbour
+    # set unique -- on an evenly spaced line the spots beside the lone label
+    # would each split 1-1 against a same-distance 0, the undefined case above.
+    coords = np.array([[0.0], [1.0], [2.0], [3.4], [4.9], [5.9], [6.9]])
+    labels = np.array([0, 0, 0, 1, 0, 0, 0])
     out, changed = _smooth(labels, coords, 2)
-    assert out.tolist() == [0] * 9
+    assert out.tolist() == [0] * 7
     assert changed == 1
 
 
@@ -308,6 +321,17 @@ def test_a_count_tie_goes_to_the_nearer_neighbour():
     coords = np.array([[0.0], [1.0], [2.5], [4.0]])
     labels = np.array([0, 1, 0, 0])
     out, _changed = _smooth(labels, coords, 2)
+    assert out[0] == 1
+
+
+def test_a_two_two_count_tie_also_goes_to_the_nearer_neighbour():
+    # Spot 0's four neighbours are 1, 0, 1, 0 at distances 1, 2.1, 3.3, 4.6.
+    # The vote ties 2-2; the nearest label (1) is the first in neighbour order
+    # to reach the maximum count, so it wins. Every distance is distinct, so
+    # this is the well-defined counterpart of the equal-distance case above.
+    coords = np.array([[0.0], [1.0], [2.1], [3.3], [4.6]])
+    labels = np.array([0, 1, 0, 1, 0])
+    out, _changed = _smooth(labels, coords, 4)
     assert out[0] == 1
 
 

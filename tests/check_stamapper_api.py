@@ -130,10 +130,14 @@ def check_schema(V):
             and spec["summary"] == (stamapper.__doc__ or "").strip()
             .split("\n")[0])
     doc = inspect.getdoc(stamapper) or ""
+    # Prose is checked on reflowed text: a sentence wraps at the docstring's
+    # margin, and an assertion on its exact offsets would break on a rewording
+    # that kept the claim.
+    prose = " ".join(doc.split())
     V.claim("docstring carries Use when / Not for / Writes / an example",
             all(s in doc for s in ("Use when", "Not for", "Writes", ">>>")))
     V.claim("docstring says the measured score is a fit on labels seen",
-            "a fit on labels the model saw" in doc)
+            "a fit on labels the model saw" in prose)
     registered = schema("stamapper")
     V.claim("the function is registered under its own name",
             registered["id"] == "stamapper"
@@ -389,10 +393,10 @@ def check_reference(V):
     V.claim("predictions are over the reference's classes only",
             set(res.predicted.tolist()) <= {"refA", "refB"},
             res.predicted.tolist()[:10])
-    V.claim("the summary records the reference and its sentinel",
+    V.claim("the summary records the reference and its loss rows",
             res.summary["reference"]["present"] is True
             and res.summary["reference"]["cells"] == 120
-            and res.summary["training"]["sentinel_class"] == 2,
+            and res.summary["training"]["loss_rows"] == 120,
             res.summary["reference"])
     V.claim("the transfer is scored on the section's labels",
             res.summary["score"] is not None
@@ -424,7 +428,7 @@ def check_minibatch(V):
     info = res.summary["training"]
     V.claim("a 64-cell batch over 120 reference cells is 2 steps per epoch",
             info["batch_size"] == 64 and info["steps_per_epoch"] == 2
-            and info["train_rows"] == 120 and info["steps"] <= 30, info)
+            and info["loss_rows"] == 120 and info["steps"] <= 30, info)
     V.claim("the run keeps the best step's logits: the section score is that "
             "step's accuracy",
             info["best_step"] is not None
@@ -451,16 +455,17 @@ def check_minibatch(V):
             and np.allclose(res.probabilities.sum(axis=1), 1.0, atol=1e-5),
             res.probabilities.sum(axis=1)[:5])
     # patience=1 stops one epoch after the best -- but only once epoch 500
-    # has passed, so the budget has to reach into the second half of that
-    # floor's window: 121 rows at 61 per step is 2 steps per epoch
+    # has passed, and only on an epoch boundary: 120 reference rows at 61 per
+    # step is 2 steps per epoch, so a stop lands on an even step
     quick = stamapper(target, reference=reference, n_epochs=1006, per_cell=10,
                       batch_size=61, patience=1)
     q = quick.summary["training"]
-    V.claim("patience=1 stops one epoch past the best, and never before "
-            "epoch 500",
-            q["stopped_early"] is True and 1000 < q["steps"] < 1006
-            and -(-q["steps"] // 2) > 500
-            and q["best_epoch"] < -(-q["steps"] // 2), q)
+    stop_epoch = -(-q["steps"] // q["steps_per_epoch"])
+    V.claim("patience=1 stops one epoch past the best, on an epoch boundary "
+            "and never before epoch 500",
+            q["stopped_early"] is True
+            and q["steps"] % q["steps_per_epoch"] == 0
+            and stop_epoch > 500 and q["best_epoch"] < stop_epoch, q)
 
 
 def check_in_place(V):

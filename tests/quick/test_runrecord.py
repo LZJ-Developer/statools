@@ -14,6 +14,52 @@ def test_digest_separates_dtype_and_shape():
     assert rec.digest(a)["shape"] == [2, 3]
 
 
+def test_digest_of_object_labels_follows_content_not_pointers():
+    # Two equal label arrays built independently hold different Python string
+    # objects. Hashing tobytes() wrote the pointers, so the same labels hashed
+    # differently and the digest was not stable across processes.
+    def build():
+        return np.array([f"domain_{i}" for i in range(4)], dtype=object)
+
+    a, b = build(), build()
+    assert a[0] is not b[0]                     # the reproduction
+    assert np.array_equal(a, b)
+    assert rec.digest(a)["sha256"] == rec.digest(b)["sha256"]
+
+    changed = a.copy()
+    changed[2] = "domain_9"
+    assert rec.digest(changed)["sha256"] != rec.digest(a)["sha256"]
+
+
+def test_digest_of_a_string_array_is_content_encoded_too():
+    # A '<U' array does not hold pointers, but it goes through the same
+    # element encoder so string and object labels follow one rule.
+    a = np.array(["a", "b"], dtype=str)
+    assert rec.digest(a)["sha256"] == rec.digest(a.copy())["sha256"]
+    assert rec.digest(a)["sha256"] != rec.digest(
+        np.array(["a", "c"], dtype=str))["sha256"]
+    # The same text in an object array is still a different dtype.
+    assert rec.digest(a)["sha256"] != rec.digest(
+        np.array(["a", "b"], dtype=object))["sha256"]
+
+
+def test_digest_of_object_elements_keeps_the_kind():
+    # 'a' and 1 are different inputs, both living in an object array.
+    assert (rec.digest(np.array(["1"], dtype=object))["sha256"]
+            != rec.digest(np.array([1], dtype=object))["sha256"])
+    assert (rec.digest(np.array([None], dtype=object))["sha256"]
+            != rec.digest(np.array([""], dtype=object))["sha256"])
+
+
+def test_digest_refuses_an_object_it_cannot_encode():
+    try:
+        rec.digest(np.array([{"label": "a"}], dtype=object))
+    except TypeError as exc:
+        assert "dict" in str(exc)
+    else:
+        raise AssertionError("digest hashed an arbitrary object")
+
+
 def test_param_keeps_the_rule_and_only_real_evidence():
     p = rec.param(7, "2 x median NN spacing", {"nn_p50": 3.4})
     assert p == {"value": 7, "rule": "2 x median NN spacing",

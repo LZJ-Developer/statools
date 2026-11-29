@@ -28,21 +28,24 @@
 - `data.uns['STAMAPPER_summary']`: the array form's summary.
   The array form returns the same arrays in a `StamapperResult`.
 
-The measured number is a fit on labels the model saw, not a held-out
-estimate. On tutorial T1's section (18,586 spots x 161 genes, 100
-whole-graph steps, seed 1234) the driver reports **accuracy 0.7277 /
-macro F1 0.6056** against the section's own `celltype` column -- the
-labels the model was trained on. The
-tutorial's 0.869 / 0.596 transfers a 30,370-cell scRNA reference and is not
-reproduced here: it is a different pipeline (CGCNet, expression-space
-networks, 1000 epochs, dropout, h_dim=512), and the reference path this
-entry accepts is the port's graph extended to reference cells, not that
-pipeline.
+With a reference this is the tutorial's transfer task, and the port runs
+it: on T1's pair (30,370-cell scRNA reference, 18,586 MERFISH spots, 154
+shared genes, 12 reference classes) the 2,000-step minibatch-8192 run at
+h_dim 512 scores **accuracy 0.8742-0.8765 / macro F1 0.5757-0.6518** over
+seeds 1234/1/2/3, against the paper's 0.869 / 0.596 and the tracer's
+measured 0.86495 / 0.59467. Without a reference, the transductive driver
+(18,586 spots x 161 genes, 100 whole-graph steps, seed 1234) scores
+**0.7277 / 0.6056** against the section's own `celltype` column -- a fit
+on labels the model saw, not a held-out estimate. The remaining
+differences from the authors' pipeline are structural (no dropout, no
+`num>1` ensemble, best step chosen by section accuracy rather than AMI);
+these are the port's own runs, not upstream's.
 
 The label vocabulary is the reference's (or, with no reference, the
-section's own labels). With a reference the section rows carry a sentinel
-class of weight 0 in the loss, because the head has no row mask; the
-sentinel is dropped before the argmax, so it can never be predicted.
+section's own labels). The loss is over the training rows only -- the
+reference's cells with a reference, else the section's labelled spots -- by
+a device row mask; the classifier is `len(classes)`-way, so a class the
+vocabulary lacks can never be predicted.
 
 ```python
 >>> import numpy as np
@@ -71,8 +74,8 @@ sentinel is dropped before the argmax, so it can never be predicted.
 | `labels_key` | str | None | None |  | obs column (or dict key) with one label per section spot. Required when there is no reference (the fit trains on it); with a reference it is used only to score the transfer. None reads 'celltype' when present, else 'labels'/'truth' in the dict form. |
 | `n_genes` | int | None | None | 2 .. 20000 | Gene panel size. None keeps every gene shared by the reference and the section (the tutorial's pair shares 154, and its own branch for a panel under 2,000 genes is the whole shared panel); a value selects that many by seurat variance on the concatenated matrix. Clamped to the shared panel. |
 | `per_cell` | int | None | None | 1 .. 1000 | Expressed genes kept as 'express' edges per cell, sampled without replacement from that cell's positive entries. None keeps every non-zero entry, which is upstream's ov_adj (the count matrix itself: 1,451,057 edges on the tutorial pair); an int bounds the graph instead and is a deviation. |
-| `n_epochs` | int | `100` | 10 .. 5000 | Whole-graph training steps. This is the model's whole budget. The tutorial's pipeline.training takes 1000 at minibatch 8192; the L2 drivers run whole-graph at 100 (transductive) and 500 (the cross-platform driver, the budget upstream's own measurement used). |
-| `batch_size` | int | None | None | 1 .. 100000 | Reference cells per optimizer step. None is the whole-graph step this port started with; an int is upstream's minibatch protocol (pipeline.training's batch_size=8192), where each step's loss and both normalisers are taken over a random batch of the labelled training cells. Propagation stays whole-graph, which is what upstream's fanout-50 sampler computes on this graph: its average degree is far below 50. |
+| `n_epochs` | int | `100` | 10 .. 5000 | Optimizer steps. This is the model's whole budget: one step is the whole training set at batch_size=None, else one minibatch. The tutorial's pipeline.training takes 1000 epochs at minibatch 8192; the L2 drivers run whole-graph at 100 (transductive) and 500 (the cross-platform driver, the budget upstream's own measurement used). |
+| `batch_size` | int | None | None | 1 .. 100000 | Training rows per optimizer step. None is one whole-graph step per epoch; an int is upstream's minibatch protocol (pipeline.training's batch_size=8192): one permutation of the training rows per epoch, consumed batch by batch with a shorter tail batch (DataLoader(shuffle=True, drop_last=False)), and both loss normalisers taken over each batch. Propagation stays whole-graph, which is what upstream's fanout-50 sampler computes on this graph: its average degree is far below 50. |
 | `patience` | int | None | None | 1 .. 5000 | With a scored transfer: stop after this many epochs without a new best held-out accuracy (one epoch is ``steps_per_epoch`` optimizer steps). None runs every step. No stop happens before epoch 500, which is upstream's own floor (``cur_stable_epoch > 100`` and ``_cur_epoch > 500``), so a run shorter than 500 epochs never stops early. The result always carries the logits of the best epoch, which is what _decide_checkpoint_backup keeps. |
 | `hidden` | int | `256` | 16 .. 2048 | Cell/gene hidden width. The L2 driver's 256; PARAMETERS.py's h_dim is 512, so a caller reproducing the authors' configuration passes 512. |
 | `max_reference` | int | None | None | 2 .. 100000 | Cap on reference cells, sampled stratified by class so every class survives. None keeps the whole reference (the tutorial's protocol); the product card subsamples to 1000 for runtime. |

@@ -13,15 +13,17 @@ running the authors' own pipeline at 500 epochs (0.86495 / 0.59467). They are
 printed as provenance for the comparison, never as this port's result.
 
 The tutorial trains at minibatch 8192 for 1000 epochs
-(``pipeline.training``). ``--batch-size 8192`` runs that schedule -- each
-step's loss over a random 8,192 of the reference's cells, both normalisers
-taken over the batch, the best epoch's logits kept -- and ``--patience=N``
-adds upstream's early stop: N epochs without a new best, and only after
-epoch 500 (``train_minibatch``). An epoch here is 4 steps. Without the flag the driver runs whole-graph at the
+(``pipeline.training``). ``--batch-size 8192`` runs that schedule -- one
+permutation of the reference's cells per epoch, consumed 8,192 at a time with
+a shorter tail batch (``drop_last=False``), both normalisers taken over the
+batch, the best epoch's logits kept -- and ``--patience=N`` adds upstream's
+early stop: N epochs without a new best, and only after epoch 500
+(``train_minibatch``). An epoch here is 4 steps (30,370 rows / 8,192). Without
+the flag the driver runs whole-graph at the
 500 steps of the tracer's upstream measurement, the port's original path. The
 remaining structural differences are listed in ``statools.stamapper``'s module
-docstring; the short list is h_dim 256 vs 512, no dropout, and per-gene
-z-scored features instead of the raw log-normalised block.
+docstring; the short list is h_dim 256 vs 512, no dropout, no ``num>1``
+ensemble, and a best-step readout by the section's accuracy rather than AMI.
 
     python tools/run_l2_stamapper_xfer.py [steps] [--batch-size=8192]
                                           [--patience=100] [--hidden=512]--hidden=512]
@@ -102,10 +104,10 @@ def main(argv):
           f"{score.get('macro_f1'):.4f} -- this port's own run at "
           f"{training['steps']} {mode} steps, seed {provenance['seed']}")
     if batch is None:
-        print("  no early stopping: upstream keeps the best epoch (its AMI), "
-              "and the port's accuracy oscillates with the step budget "
-              "(0.5201 / 0.4002 / 0.6349 / 0.4362 at 50 / 100 / 200 / 500 "
-              "steps), so this is the final step's readout")
+        print("  the best step's logits are returned (upstream keeps its best "
+              "epoch by AMI; the port selects by the section's accuracy); "
+              "with batch_size=None one step is one epoch, so a 500-step run "
+              "is 500 epochs")
     return 0
 
 

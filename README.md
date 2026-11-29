@@ -3,8 +3,9 @@
 把课题组 14 条空间组学算法做成一套能直接调用的 Python 包：numpy 主机侧 + WGSL 设备计算，
 不需要 torch、CUDA runtime 或 nvcc。
 
-**状态**：14 条算法各有一个公开入口，全部可调用；10 条复现了作者教程上的数字，4 条跑通但
-没有作者数值可对。每条线的证据、缺口和下一步在
+**状态**：14 条算法各有一个公开入口，全部可调用；10 条复现了作者教程上的数字，3 条跑通但
+没有作者数值可对，STAMO 只在一步与 host 环上与上游对拍、教程级 L2 尚未跑。每条线的证据、
+缺口和下一步在
 [移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md)；每个数的复算口径在 [验收记录](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md)。
 
 ## 安装
