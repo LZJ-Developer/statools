@@ -6,11 +6,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `statools` reimplements the lab's spatial-transcriptomics models as GPU kernels
 that run through **wgpu/Vulkan with no CUDA and no torch**. numpy is the host
-array type; every model computation is WGSL. Read `README.md` first — it is the
-authoritative document for design decisions, the dependency policy, and the
-provenance of each port. `docs/api.md`, `docs/acceptance.md` and
-`docs/packaging.md` are Chinese planning documents (pre-release), not the
-contract.
+array type; every model computation is WGSL. Read `PORTING.md` first — it is the
+authoritative document for each port's status, the measured comparisons, the
+design decisions and the dependency policy; `README.md` is the usage entrance.
+`docs/api.md`, `docs/acceptance.md` and `docs/packaging.md` are Chinese planning
+documents (pre-release), not the contract.
 
 ## Codebase memory: query the graph before grep/read loops
 
