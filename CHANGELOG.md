@@ -9,14 +9,22 @@
 
 - `tools/ablate_stamapper_norm.py`：复算旧哨兵协议下被取代的 1e4 归一化配置（见下条）。
 - `docs/provenance.md`：上游来源、commit、patch 与许可。
-- `_cards.py`：每个入口一张卡，回答签名回答不了的两件事——算错会长什么样
-  （`fails_as`）、这一次要花多少（`cost`）。卡片进入 `schema <tool>` 的 `card` 字段与
+- `_cards.py`：每个入口一张卡，回答签名回答不了的三件事——输入要什么（`requires`）、
+  算错会长什么样（`fails_as`）、这一次要花多少（`cost`）。卡片进入 `schema <tool>` 的 `card` 字段与
   渲染出的 `references/<tool>.md`，"不能用来做什么"直接读 docstring 里已有的
   `Not for` 一节，不再抄第二份；注册一个没有卡的入口会在 import 时报错。
+- 卡片增加 `requires`：输入必须携带什么（counts / coords / 层 / 先验 / 同源基因），
+  每行挂着拒绝它的错误码；没有码可挂的写 `None`，明说无人强制。`test_cards.py` 逐个比对
+  `errors.CODES`，所以它不是愿望清单。
+- 记录增加 `upstream_runs`：`{工具: 那次记录 JSON 的 sha256}`，指向产出这份输入的运行；
+  只存指针，链可以往回走而体积不随历史增长。
 - `uns['statools']['runs']`：按工具存运行记录。三个工具都写 `obs['domain']`，此前第二个
   工具会连第一个的 provenance 一起覆盖。
 - `STATOOLS_EVENT_LOG` 与 `tools/ttfsc.py`：包自己的调用日志，以及"到达第一次成功运行
   用了几轮"（TTFSC）的读数；`--write-task` 生成一次冷启动测量的工作目录。
+- `src/statools/recipes/` 补齐到 14 条：每条入口自带它的教程调用序列，渲染进 skill 的
+  "The tutorial's path"，并把与教程不一致的地方写在末尾（stamo 的教程级运行跑的是上游包、
+  stadiffuser 在 denoiser 之后停等）。
 - `seareg` / `stacame` / `stalocator` 补 `_record.build`：14 个入口全部写出
   `run.manifest.json`，就地运行与 CLI 一致。
 
@@ -35,6 +43,8 @@
 - 文档按评审 F4 更正（`docs/acceptance.md`、`PORTING.md`）：STAMO 的教程级运行执行的是
   上游 torch 包，是上游基线，不是端口在教程规模上的证据；端口教程级 L2 列为未跑。
 - README 对外链接改为绝对 URL；包元数据指向本仓库的 Homepage/Source/Issues/Documentation/Changelog。
+- `statools run --out` 不再静默覆盖已有运行：目录里已有 `run.manifest.json`、`results.h5ad`
+  或 `arrays.npz` 时写进 `<out>/<UTC 时间戳>/` 并在 stderr 说明；都不存在的目录照常复用。
 - 就地写回改走 `_state.publish`：本次不再产出的工具名键（SEAREG 的 `seareg_motif`、
   STAVAG 的 `STAVAG_modules`）会被删除，不再留着上一次运行的测量；共享键
   （`obs['domain']`）只覆盖、不删除。`uns['statools']` 顶层仍是最新一次运行的

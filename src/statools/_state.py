@@ -27,31 +27,53 @@ removing it would delete that tool's result. They are overwritten, not owned.
 """
 from __future__ import annotations
 
+from statools._runrecord import fingerprint
 
-def _mine(key, prefixes) -> bool:
-    """Whether ``key`` is named after one of ``prefixes``."""
-    # `x_` is the embedding prefix some tools use (X_stacame, X_stage): the key
-    # still names the tool, it just says "embedding" first.
+
+def _mine(key, tool: str) -> bool:
+    """Whether ``key`` is named after ``tool``.
+
+    ``x_`` is the embedding prefix some tools use (X_stacame, X_stage): the key
+    still names the tool, it just says "embedding" first.
+    """
     name = str(key).lower().removeprefix("x_")
-    return any(name == p or name.startswith(p + "_") for p in prefixes)
+    return name == tool or name.startswith(tool + "_")
 
 
-def publish(obj, tool, provenance, *, obsm=(), obs=(), uns=(),
-            extra_prefixes=()):
+def _digests(value) -> set[str]:
+    """Every content digest under ``value``, however the tool nested it.
+
+    Inputs are recorded as ``{"counts": digest}``, ``{"rna": {...}}`` or a
+    mix; the chain is built by walking for ``sha256`` fields rather than by
+    assuming one shape, so a tool may nest freely.
+    """
+    out: set[str] = set()
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, dict):
+            sha = v.get("sha256")
+            if isinstance(sha, str):
+                out.add(sha)
+            stack.extend(v.values())
+        elif isinstance(v, (list, tuple)):
+            stack.extend(v)
+    return out
+
+
+def publish(obj, tool, provenance, *, obsm=(), obs=(), uns=()):
     """Publish ``provenance`` on ``obj``, dropping keys this run no longer writes.
 
     ``obsm``/``obs``/``uns`` are the keys this run wrote; the stale sweep only
-    looks at those three mappings, and only at keys named after ``tool`` (or an
-    ``extra_prefixes`` entry, e.g. a key another module prefixes with ``X_``).
+    looks at those three mappings, and only at keys named after ``tool``.
     Returns ``obj`` so a caller can ``return publish(...)``.
     """
-    prefixes = (tool.lower(), *(p.lower() for p in extra_prefixes))
     keep = {"obsm": set(obsm), "obs": set(obs), "uns": set(uns)}
     for slot in ("obsm", "obs", "uns"):
         mapping = getattr(obj, slot, None)
         if mapping is None:
             continue
-        for key in [k for k in mapping if _mine(k, prefixes)]:
+        for key in [k for k in mapping if _mine(k, tool.lower())]:
             if key not in keep[slot]:
                 del mapping[key]
 
@@ -61,7 +83,23 @@ def publish(obj, tool, provenance, *, obsm=(), obs=(), uns=(),
     if isinstance(previous, dict) and isinstance(previous.get("runs"), dict):
         runs = dict(previous["runs"])
     if record is not None:
+        record = dict(record)
+        # A run is upstream of this one when it produced something this run
+        # read, and the record already says what it read: an input digest that
+        # an earlier run lists under its outputs. Sitting on the same object is
+        # not ancestry -- stagate and stamarker both write obs['domain'] without
+        # either reading the other's labels. Pointers only: one hash per
+        # upstream tool, whatever the history's length.
+        taken = _digests(record.get("inputs"))
+        chain = {t: fingerprint(r) for t, r in runs.items()
+                 if t != tool and taken & _digests(r.get("outputs"))}
+        if chain:
+            record["upstream_runs"] = chain
         runs[tool] = record
+        # This run's own copy: a multi-section run publishes once per object,
+        # and a shared dict would carry section 1's chain into section 2's
+        # manifest.
+        provenance["record"] = record
     published = dict(provenance)
     if runs:
         published["runs"] = runs

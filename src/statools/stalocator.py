@@ -746,8 +746,7 @@ def _write(ref_obj, sec_obj, map_a, map_b, mapped, provenance):
     ref_obj.obsm["STALocator"] = map_a.astype(np.float32)
     if sec_obj is not None:
         sec_obj.obsm["STALocator"] = map_b.astype(np.float32)
-    _state.publish(ref_obj, "stalocator", provenance, obsm=("STALocator",),
-                   obs=("x_map", "y_map", "mapped"))
+    _state.publish(ref_obj, "stalocator", provenance, obsm=("STALocator",))
     if sec_obj is not None:
         _state.publish(sec_obj, "stalocator", provenance,
                        obsm=("STALocator",))

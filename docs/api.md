@@ -43,10 +43,14 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 Result(embe
 
 ## 卡片：签名回答不了的两件事
 
-签名能说参数、范围和默认值，说不了"算错会长什么样"、"这一次要花多少"。
-这两项写在 `_cards.CARDS`，每个入口一张卡，进入 `schema <tool>` 的 `card` 字段与
+签名能说参数、范围和默认值，说不了"输入得带什么"、"算错会长什么样"、"这一次要花多少"。
+这三项写在 `_cards.CARDS`，每个入口一张卡，进入 `schema <tool>` 的 `card` 字段与
 渲染出的 `references/<tool>.md`（"Before you run this"）；`search` 的命中带 `cost`，
 因为两个都回答问题的方法之间，agent 取舍的是代价。
+
+`requires` 每行是"输入必须携带的东西 + 拒绝它的错误码"，例如 stamapper 的
+`a reference with a class column (missing_labels_key)`。错误码必须是 `errors.CODES` 里的真码
+（`test_cards.py` 逐个比对），所以这一栏不是愿望清单；没有码可挂的条目写 `None`，明说无人强制。
 
 "什么输入不该用这个入口"不另写一份：每个 docstring 挨着代码就有 `Not for` 一节，
 `not_for_of()` 读它，schema 与页面因此引用的是同一句话——第二份拷贝才是会漂移的那份。
@@ -54,6 +58,14 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 Result(embe
 - 注册一个没有卡的入口会在 import 时报错；卡片与工具对不上会让 skill 渲染报错。
 - `fails_as` 每一条都对应 `docs/usage-errors.md` 里一次真实的"看起来对的错数"。
 - `cost` 只写本机能测到的量：有配对墙钟就写墙钟，没有就写"未测"，不拿别处的数字充数。
+
+## 顺序知识在 recipe 里，不在命名空间里
+
+14 条入口是一个步骤上的互斥选择，不是流水线阶段，所以这里没有 `pp`/`tl`/`pl` 那种命名法：
+把 stagate、stax、stamarker 排成"先 A 后 B"是错的。先后顺序以每条入口自带的方式发布——
+`src/statools/recipes/<tool>.md` 是作者教程的调用序列，渲染时内联进该工具的
+`references/<tool>.md`（"The tutorial's path"）。现在 14 条齐备；移植与教程不一致的地方
+写在列表末尾，不用"已对齐"盖过去。
 
 ## 一次运行在对象上留下什么
 
@@ -69,6 +81,12 @@ adata.uns["statools"]["runs"]["stagate"] # 按工具存的历史记录
 - 三个工具都往 `obs['domain']` 写，所以顶层 `uns['statools']` 描述的是最近一次运行；
   一个对象上跑过几个工具，各自的记录在 `runs` 里，重跑同一工具时原位替换。
 - `run.manifest.json` 写的是顶层 `record`，不把历史塞进 manifest。
+- 记录里有 `upstream_runs`：`{工具: 那次记录 JSON 的 sha256}`，指向产出这份输入的运行。
+  只存指针，不复制上游记录——链可以一直往回走，体积不随历史增长。
+- `--out` 目录里已经有运行产物（`run.manifest.json`、`results.h5ad` 或 `arrays.npz`）时
+  **不覆盖**：这一次写进 `<out>/<UTC 时间戳>/` 并在 stderr 说明。没有这些文件的目录照常复用。
+- 因此把 `--out` 指到工作台为这次运行建的账本目录（`runs/<run-id>/`）下，这次运行的
+  记录就与工作台的账目放在一起：一个运行，两处可查，不需要任何一边认识另一边。
 
 ## 冷启动可以被量：`STATOOLS_EVENT_LOG` 与 `tools/ttfsc.py`
 

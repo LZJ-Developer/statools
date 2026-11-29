@@ -1,10 +1,12 @@
 """One card per entry point: what it answers, and what it will not tell you.
 
 The registry emits everything a signature can say -- types, ranges, defaults,
-and how a caller justifies leaving one. Two questions a caller asks *before*
+and how a caller justifies leaving one. Three things a caller asks *before*
 running cannot be derived from a signature, so they are written once here and
 attached to the schema, the catalogue and the rendered skill:
 
+* ``requires`` -- what the input must already carry, each row naming the error
+  code that refuses an input without it (or ``None`` when nothing enforces it).
 * ``fails_as`` -- what a wrong answer looks like. Every row in
   ``docs/usage-errors.md`` is a real run that produced a plausible number; this
   is the subset that belongs to one tool.
@@ -36,11 +38,16 @@ class Card:
     why: str
     fails_as: tuple[str, ...]
     cost: str
+    # (what the input must carry, the refusal code that says so or None when
+    # nothing enforces it). A caller can check these before spending a fit.
+    requires: tuple[tuple[str, str | None], ...] = ()
 
     def as_dict(self, not_for=()) -> dict:
         return {"question": self.question, "why": self.why,
                 "not_for": list(not_for),
-                "fails_as": list(self.fails_as), "cost": self.cost}
+                "fails_as": list(self.fails_as), "cost": self.cost,
+                "requires": [{"needs": text, "refused_as": code}
+                             for text, code in self.requires]}
 
 
 SECTIONS = ("Use when", "Not for", "Writes", "Example")
@@ -83,6 +90,10 @@ CARDS: dict[str, Card] = {
                   ("a partition that looks plausible under any graph -- a wrong "
                   "radius changes the domains while every geometry test passes")),
         cost="GPU, one section per call; wall-clock not measured",
+        requires=(
+            ("raw counts in X, with no negative or missing values", "invalid_data_type"),
+            ("spot coordinates in obsm['spatial'], or a dict with 'coords'", "missing_spatial"),
+        ),
     ),
     "seareg": Card(
         question=("Which domains does this spatial-ATAC (or CUT&Tag) section "
@@ -95,6 +106,10 @@ CARDS: dict[str, Card] = {
                   "data span 0.55-0.60, so the envelope is the result")),
         cost=("GPU; 3.9-4.1x faster per step than the torch transcription on "
               "the same card (T1-T5)"),
+        requires=(
+            ("a spot x peak matrix: binned fragments are not peaks", "invalid_data_type"),
+            ("coordinates for the spatial graph", "missing_spatial"),
+        ),
     ),
     "stacame": Card(
         question=("Which region of this slice corresponds to that region of a "
@@ -104,6 +119,10 @@ CARDS: dict[str, Card] = {
         fails_as=("an ARI that reflects the homolog map rather than the "
                   "alignment; the record separates requested from used pairs"),
         cost="GPU, the sections fitted jointly; wall-clock not measured",
+        requires=(
+            ("two sections plus a homolog map", "incompatible_experiment"),
+            ("enough homologs to build the joint block", "too_few_shared_genes"),
+        ),
     ),
     "stalocator": Card(
         question=("Where can I trust a label column from this reference slice "
@@ -115,6 +134,10 @@ CARDS: dict[str, Card] = {
                   ("a distance quoted without the landmark or group it was "
                   "measured to")),
         cost="GPU, two halves per run; wall-clock not measured",
+        requires=(
+            ("at least 100 spots in the section", "too_few_spots"),
+            ("a reference and a section on one coordinate frame", "coordinate_frame_mismatch"),
+        ),
     ),
     "stamapper": Card(
         question=("Which cell type is each spot of this section, according to "
@@ -128,6 +151,10 @@ CARDS: dict[str, Card] = {
                   "0.5757-0.6518 while accuracy spans 0.8742-0.8765")),
         cost=("GPU; 2,000 minibatch steps about 141 s at 18,586 spots, 500 "
               "whole-graph steps about 32 s (RTX 5090)"),
+        requires=(
+            ("a reference with a class column", "missing_labels_key"),
+            ("a reference and a section that share genes", "too_few_shared_genes"),
+        ),
     ),
     "stax": Card(
         question=("Which spatial domains does this section have -- and can I get "
@@ -138,6 +165,10 @@ CARDS: dict[str, Card] = {
         fails_as=("raw ARI quoted as the tutorial's: smoothing adds about 0.027 "
                   "(0.5143 -> 0.5407)"),
         cost="GPU, one model per series; wall-clock not measured",
+        requires=(
+            ("raw counts and coordinates for every section in the series", "missing_spatial"),
+            ("sections that share a gene vocabulary", "invalid_experiment"),
+        ),
     ),
     "stamarker": Card(
         question=("Which spatial domains does this section have -- and which "
@@ -151,6 +182,10 @@ CARDS: dict[str, Card] = {
                   ("a consensus presented as an improvement on its members -- it "
                   "is not assumed to be")),
         cost="GPU, one classifier per member; wall-clock not measured",
+        requires=(
+            ("raw counts and coordinates", "missing_spatial"),
+            ("n_domains passed explicitly: the members and the consensus cut at one k", None),
+        ),
     ),
     "staligner": Card(
         question=("Do two or more sections of the same tissue share the same "
@@ -161,6 +196,10 @@ CARDS: dict[str, Card] = {
         fails_as=("one latent quoted with two clusterers: 0.3241 under k-means, "
                   "0.6080 under mclust EEE"),
         cost="GPU, joint fit over the series; wall-clock not measured",
+        requires=(
+            ("two or more sections of the same tissue", "invalid_experiment"),
+            ("a gene vocabulary the sections share", "too_few_shared_genes"),
+        ),
     ),
     "stage": Card(
         question=("Given spot coordinates, can I recover an expression profile "
@@ -170,6 +209,10 @@ CARDS: dict[str, Card] = {
         fails_as=("a per-gene correlation with no ceiling: PCA(32) on the same "
                   "matrix gives 0.132"),
         cost="GPU; the tutorial trains 10,000 epochs; wall-clock not measured",
+        requires=(
+            ("counts at the coordinates it trains on", "invalid_data_type"),
+            ("coordinates under obsm, or a dict with 'coords'", "missing_spatial"),
+        ),
     ),
     "stadiffuser": Card(
         question=("How do I simulate a fresh slice of this tissue at the same "
@@ -181,6 +224,10 @@ CARDS: dict[str, Card] = {
                   "0.005) is still falling; the loss at the readout epoch says "
                   "so"),
         cost="GPU; 2,000 epochs in the tutorial; wall-clock not measured",
+        requires=(
+            ("raw counts", "invalid_data_type"),
+            ("coordinates", "missing_spatial"),
+        ),
     ),
     "stascan": Card(
         question=("What cell type is each spot of this H&E-stained section, "
@@ -190,6 +237,10 @@ CARDS: dict[str, Card] = {
         fails_as=("a readout taken at 50 epochs: 0.7193 against 0.8596 at 200",
                   "accuracy on the spots the patch model trained on"),
         cost="GPU; trains on about 231 crops; wall-clock not measured",
+        requires=(
+            ("an image directory and a prior labelling", "missing_prior"),
+            ("coordinates for the spots the image covers", "missing_spatial"),
+        ),
     ),
     "stavag": Card(
         question=("Which genes vary along a spatial axis of this section -- and "
@@ -201,6 +252,10 @@ CARDS: dict[str, Card] = {
         fails_as=("modules that shift when the DVG union shifts; quote the rule "
                   "that selected the genes"),
         cost="GPU; wall-clock not measured",
+        requires=(
+            ("raw counts", "invalid_data_type"),
+            ("coordinates for a spatial axis", "missing_spatial"),
+        ),
     ),
     "stavelo": Card(
         question=("In which direction do cells move across this section -- and "
@@ -214,6 +269,10 @@ CARDS: dict[str, Card] = {
                   ("spot filtering that changes the edge count: 19,954 edges, "
                   "or 23,495 with the unannotated spots kept")),
         cost="GPU; wall-clock not measured",
+        requires=(
+            ("spliced and unspliced layers", "missing_velocity_layers"),
+            ("raw counts", "invalid_data_type"),
+        ),
     ),
     "stamo": Card(
         question=("Which spatial domains does this section have from two "
@@ -227,6 +286,10 @@ CARDS: dict[str, Card] = {
                   "a joint latent quoted without each modality's own partition"),
         cost=("tutorial scale (9,370 spots) took 1,371 s on the upstream torch "
               "path; the port's own tutorial-scale run is not measured yet"),
+        requires=(
+            ("two modalities measured on the same spots", "invalid_data_type"),
+            ("a guidance graph, or coordinates to build one", "missing_spatial"),
+        ),
     ),
 }
 

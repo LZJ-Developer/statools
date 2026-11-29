@@ -11,8 +11,8 @@ is imported inside the helper that builds the collate, never here.
 
 This file is not in ``tests/quick/_runner.py`` yet: registering it imports
 ``statools.stamo`` (which registers the tool), and ``test_skill`` renders every
-registered tool -- so the runner line and the ``_skill.ROUTES`` row have to land
-together. Until then run this file standalone (see the module ``__main__``).
+registered tool -- so the runner line and its card (``statools._cards``) have
+to land together. Until then run this file standalone (see the module ``__main__``).
 """
 import numpy as np
 

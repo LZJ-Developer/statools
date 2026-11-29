@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 
 SCHEMA = "statools.run/1"
+MANIFEST_NAME = "run.manifest.json"     # the file a run leaves beside its output
 
 
 def digest(arr) -> dict:
@@ -49,7 +50,7 @@ def digest(arr) -> dict:
     if a.dtype.kind in "USO":
         h.update(_element_bytes(a))
     else:
-        h.update(a.tobytes())
+        h.update(a)                     # the buffer itself; tobytes() copies
     return {"sha256": h.hexdigest(),
             "shape": [int(v) for v in a.shape],
             "dtype": a.dtype.str}
@@ -139,6 +140,19 @@ def build(*, tool: str, params: dict, inputs: dict | None = None,
     if note:
         m["note"] = note
     return m
+
+
+def fingerprint(manifest: dict) -> str:
+    """sha256 over a record's canonical JSON: the handle a chain points at.
+
+    Sorted keys and compact separators, so two runs that produced the same
+    record hash the same regardless of insertion order. A chain stores this
+    and nothing else -- a pointer, not a copy, or every record would grow by
+    the length of the history behind it.
+    """
+    body = json.dumps(_plain(manifest), sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(body).hexdigest()
 
 
 def write(manifest: dict, path) -> Path:

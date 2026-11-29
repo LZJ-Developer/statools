@@ -53,6 +53,11 @@ must be named with `cluster_name`.
 
 ## Before you run this
 
+**The input must carry**
+
+- raw counts in X, with no negative or missing values (refused as `invalid_data_type`)
+- spot coordinates in obsm['spatial'], or a dict with 'coords' (refused as `missing_spatial`)
+
 **A wrong answer looks like**
 
 - a domain count inherited from another slice; slices differ (stax uses 5 for 151669-151672 and 7 elsewhere)

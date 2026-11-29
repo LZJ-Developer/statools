@@ -1120,5 +1120,4 @@ def _write(adata, consensus, member_labels, embeddings, saliency, gene_idx,
     adata.uns["STAMarker_summary"] = summary
     _state.publish(adata, "stamarker", provenance,
                    obsm=("STAMarker_member_labels", "STAMarker_members"),
-                   obs=("domain",),
                    uns=("STAMarker_markers", "STAMarker_summary"))

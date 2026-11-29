@@ -81,6 +81,11 @@ True
 
 ## Before you run this
 
+**The input must carry**
+
+- raw counts (refused as `invalid_data_type`)
+- coordinates for a spatial axis (refused as `missing_spatial`)
+
 **A wrong answer looks like**
 
 - m
@@ -196,6 +201,25 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `n_module_genes` -- no computable basis; name the evidence: tools/run_l2_stavag.py calls stavag(..., modules=True, n_module_genes=1000); the tutorial reports 134 distinct genes across both axes, so the cap does not bind; upstream gene_modules clusters every gene it is handed (STAVAG.py:437).
 - `n_modules` -- no computable basis; name the evidence: tools/run_l2_stavag.py: fcluster(modules.linkage, 6, criterion='maxclust') gives sizes [5, 11, 17, 23, 32, 46]; upstream's gene_modules returns the linkage only; the cut is the caller's.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stavag.py passes seed=0; upstream sets np.random.seed(0) for the shuffles and passes no random_state to the booster (kernels/stavag.py's module docstring).
+
+## The tutorial's path
+
+The call sequence of the authors' tutorial (`stavag/Case_I_STAVAG_on_2D_cSCC_data.md`), in the order it
+runs it. The source repository's `tools/run_l2_stavag.py` reproduces this path on tutorial Case I;
+its record is in that repository's `docs/acceptance.md`.
+
+1. `sc.pp.normalize_total(adata, target_sum=1e4)` -- *Data loading*
+   library-size normalise the counts.
+2. `sc.pp.log1p(adata)` -- *Data loading*
+   log transform.
+3. `coord_dict = STAVAG.DVG_detection(adata, coords, threshold=0.05)` -- *Detect DVGs along y axis*
+   fit one gain-importance booster per axis and keep genes above the shuffled baseline.
+4. `Z, corr, df = STAVAG.gene_modules(adata, DVG_along_y_axis)` -- *Gene modules detection*
+   correlate the y-axis DVGs and build their complete linkage.
+5. `clusters = fcluster(Z, 6, criterion='maxclust')` -- *Gene modules detection*
+   cut the dendrogram into six modules.
+
+The L2 driver caps the gene universe at 2,000 by variance before `DVG_detection` -- the port's stand-in for scanpy's HVG subsetting -- and pins the booster seed where upstream leaves it unset.
 
 ## Returns
 

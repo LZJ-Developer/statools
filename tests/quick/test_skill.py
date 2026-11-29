@@ -12,7 +12,6 @@ from statools._registry import TOOLS
 from statools._skill import (
     DEFAULT_ROOT,
     MANIFEST,
-    ROUTES,
     SKILL_DIR,
     bare,
     check_skill,
@@ -32,8 +31,6 @@ def test_the_router_lists_every_tool_and_no_others():
     skill = render_skill()[f"{SKILL_DIR}/SKILL.md"]
     for tid in TOOLS:
         assert f"`{tid}`" in skill, tid
-    for tid in ROUTES:
-        assert tid in TOOLS, f"{tid} has a router row but no entry point"
 
 
 def test_the_committed_skill_is_what_the_registry_renders():

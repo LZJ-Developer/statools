@@ -27,11 +27,10 @@ renders the personal layout from the same dict rather than copying it.
     python -m statools skill --check   # exit 1 if the shipped copy is stale
     python -m statools skill --install # render to ~/.claude/skills/statools
 
-The router rows are the one hand-written part: "which question does this tool
-answer", "what is it not for" and "what is the call likely to cost" are
-judgement, not something a signature can be read for. They live in
-``statools._cards``, one card per tool, so the router and the reference page
-cannot describe the same entry point differently.
+The router row is the one hand-written part: "which question does this tool
+answer" is judgement, not something a signature can be read for. It lives in
+the tool's card (``statools._cards``), which the router and the reference page
+both read -- there is no second table.
 """
 from __future__ import annotations
 
@@ -39,7 +38,7 @@ import json
 import re
 from pathlib import Path
 
-from statools._cards import CARDS
+from statools._cards import SECTIONS
 from statools._registry import TOOLS
 
 # The tutorial recipes ship inside the package: a user who installs the wheel
@@ -56,13 +55,6 @@ DEFAULT_ROOT = Path(__file__).resolve().parent / "plugin"
 # one. The two differ by this one segment, which is why `bare()` exists.
 SKILL_DIR = "skills/statools"
 MANIFEST = ".claude-plugin/plugin.json"
-
-# One router row per registered tool, derived from the card that also carries
-# "not for", "fails as" and cost: an entry point without a card fails at
-# registration, so the skill cannot render one it has nothing to say about.
-ROUTES: dict[str, tuple[str, str]] = {
-    tid: (card.question, card.why) for tid, card in CARDS.items()
-}
 
 HEADER = """\
 ---
@@ -211,8 +203,6 @@ REFERENCE_FOOTER = """
 `python -m statools schema {id}` is the authoritative copy at call time.
 """
 
-
-SECTIONS = ("Use when", "Not for", "Writes", "Example")
 
 
 def _prose(text: str) -> str:
@@ -371,28 +361,29 @@ def _card_block(spec: dict) -> str:
     section, rendered from the same docstring this block sits beside.
     """
     card = spec["card"]
-    return ("\n## Before you run this\n\n**A wrong answer looks like**\n\n"
+    needs = "\n".join(
+        f"- {r['needs']}" + (f" (refused as `{r['refused_as']}`)"
+                             if r["refused_as"] else "")
+        for r in card["requires"])
+    return ("\n## Before you run this\n\n**The input must carry**\n\n"
+            + needs
+            + "\n\n**A wrong answer looks like**\n\n"
             + "\n".join(f"- {line}" for line in card["fails_as"])
             + f"\n\n**Cost.** {card['cost']}\n")
 
 
 def render_skill() -> dict[str, str]:
-    """Every file of the plugin, keyed by its path under the plugin root."""
-    missing = sorted(set(TOOLS) - set(ROUTES))
-    if missing:
-        raise ValueError(
-            f"no router row for {', '.join(missing)}: add one to "
-            f"statools._skill.ROUTES, or the entry point is invisible")
-    stale = sorted(set(ROUTES) - set(TOOLS))
-    if stale:
-        raise ValueError(
-            f"router rows for unregistered tools: {', '.join(stale)}")
+    """Every file of the plugin, keyed by its path under the plugin root.
 
+    The router row comes from the tool's card, which registration guarantees
+    exists -- there is no second table to fall out of step with the registry.
+    """
     rows = "\n".join(
-        f"| {ROUTES[tid][0]} | `{tid}` | {ROUTES[tid][1]} |"
+        f"| {TOOLS[tid]['card']['question']} | `{tid}` "
+        f"| {TOOLS[tid]['card']['why']} |"
         for tid in sorted(TOOLS))
     pages = "\n".join(
-        f"- [{tid}](references/{tid}.md) -- {ROUTES[tid][1]}"
+        f"- [{tid}](references/{tid}.md) -- {TOOLS[tid]['card']['why']}"
         for tid in sorted(TOOLS))
     files = {MANIFEST: _manifest(),
              f"{SKILL_DIR}/SKILL.md": HEADER + rows + "\n" + PITFALLS

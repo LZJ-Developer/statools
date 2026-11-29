@@ -154,11 +154,13 @@ A tool is "wrapped" only when all of these pieces exist (see `docs/api.md`):
 4. a docstring with summary, `Use when`, `Not for`, `Writes`;
 5. a contract test `tests/check_<tool>_api.py`;
 6. a card in `statools._cards.CARDS`: the question it answers, why it is the
-   one, `fails_as` (what a wrong answer looks like) and `cost`. The card's
-   question and why *are* the skill's router row -- `_skill.ROUTES` is derived
-   from the cards -- and "not for" is read from the docstring's `Not for`
-   section by `not_for_of`, never copied into the card. Registering without a
-   card raises at import;
+   one, `requires` (what the input must carry, each row naming the refusal
+   code that enforces it or None), `fails_as` (what a wrong answer looks like)
+   and `cost`. The card's
+   question and why *are* the skill's router row (the renderer reads
+   `TOOLS[id]["card"]`, so there is no second table), and "not for" is read
+   from the docstring's `Not for` section by `not_for_of`, never copied into
+   the card. Registering without a card raises at import;
 7. an in-place write through `_state.publish(obj, tool, provenance, obsm=...,
    obs=..., uns=...)`, never `obj.uns["statools"] = provenance`. Publish deletes
    the tool-named keys this run did not write (a key written only for some

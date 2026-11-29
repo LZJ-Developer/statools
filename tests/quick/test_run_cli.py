@@ -80,3 +80,34 @@ def test_a_missing_record_is_named_not_turned_into_a_failure():
         assert not (out / "run.manifest.json").exists()
         assert json.loads(printed)["missing"] == ["run.manifest.json"]
         assert "run.manifest.json was not written" in err.getvalue()
+
+
+def test_a_used_out_directory_is_never_overwritten():
+    """A second run into a directory that holds a manifest gets its own child.
+
+    The first run's manifest may be the only copy of a number somebody cites;
+    overwriting it silently is the failure this guards.
+    """
+    from statools.__main__ import _fresh_out
+
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "one"
+        first = _fresh_out(out)
+        assert first == out
+        (out / "run.manifest.json").write_text("{}", encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            second = _fresh_out(out)
+        assert second.parent == out and second != out
+        assert second.is_dir()
+        assert "already holds a run" in err.getvalue()
+
+
+def test_an_out_directory_without_a_manifest_is_reused():
+    from statools.__main__ import _fresh_out
+
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "one"
+        out.mkdir()
+        (out / "notes.txt").write_text("mine", encoding="utf-8")
+        assert _fresh_out(out) == out

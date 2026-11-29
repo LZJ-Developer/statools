@@ -77,11 +77,13 @@ python -m statools find "which genes mark the domains"   # 按问题找入口，
 python -m statools schema stamarker                      # 签名 + 卡片
 ```
 
-- **卡片**：每个入口写明 `fails_as`（错数长什么样）与 `cost`（多贵）。"不能用来做什么"
-  不在卡片里另写，直接读 docstring 的 `Not for` 一节，因此只有一份。
+- **卡片**：每个入口写明 `requires`（输入必须携带什么，以及哪个错误码会拒绝它）、
+  `fails_as`（错数长什么样）与 `cost`（多贵）。"不能用来做什么"不在卡片里另写，
+  直接读 docstring 的 `Not for` 一节，因此只有一份。
 - **记录**：每次运行写 `uns['statools']['record']`——参数（包括"是你给的还是引擎选的"）、
-  输入输出摘要、确定性类别，**不写判决**。`python -m statools run` 把它落成
-  `run.manifest.json`。
+  输入输出摘要、确定性类别，**不写判决**；`upstream_runs` 指回产出这份输入的那几次运行，
+  所以一条链可以走到底。`python -m statools run` 把它落成 `run.manifest.json`，
+  并且不覆盖已有运行的输出目录。
 - **重跑**：本次不再产出的键会被删除，不留上一次的测量；同一对象上跑过多个工具，
   各自的记录在 `uns['statools']['runs']` 里，重跑同一工具时原位替换。
 - **冷启动可量**：`export STATOOLS_EVENT_LOG=$PWD/session.jsonl` 后，每次

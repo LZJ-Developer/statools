@@ -1082,4 +1082,4 @@ def _write(adata, z, labels, summary, provenance):
     adata.obsm["STAligner"] = np.asarray(z, np.float32)
     adata.uns["STAligner_summary"] = summary
     _state.publish(adata, "staligner", provenance, obsm=("STAligner",),
-                   obs=("domain",), uns=("STAligner_summary",))
+                   uns=("STAligner_summary",))

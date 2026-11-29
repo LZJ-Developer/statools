@@ -663,5 +663,4 @@ def _write(adata, z, denoised, labels, gene_idx, n_vars, provenance):
     adata.obsm["STAGATE"] = z
     adata.layers["STAGATE_ReX"] = layer
     adata.obs["domain"] = labels
-    _state.publish(adata, "stagate", provenance,
-                   obsm=("STAGATE",), obs=("domain",))
+    _state.publish(adata, "stagate", provenance, obsm=("STAGATE",))

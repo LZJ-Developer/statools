@@ -260,10 +260,17 @@ def seareg(
         np.maximum(peak_motif_degree, 1e-8) /
         np.maximum(x["peak_degree"], 1e-8)))) * DNA_WEIGHT
 
+    # The COO order is an artefact of the container (AnnData, scipy and a dict
+    # can list the same edges in different orders), so the digest is taken over
+    # the sorted pairs: the same matrix must hash the same however it arrived.
+    # ``_train`` builds its CSR from the same order, so it is sorted once here
+    # and handed over rather than twice.
+    edge_order = np.lexsort((x["cols"], x["rows"]))
     z, motif_embedding, training = _train(
         x, adj, spatial, dna, motif_deg, rs, rd,
         n_epochs=int(n_epochs), dim=int(dim), seed=int(seed), lr=float(lr),
         decay=float(decay), shards=int(shards), pn_r=int(pn_r),
+        order=edge_order,
     )
 
     labels, clustering = _clustering.cluster(
@@ -347,10 +354,6 @@ def seareg(
         "graph": graph_stats,
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
-    # The COO order is an artefact of the container (AnnData, scipy and a dict
-    # can list the same edges in different orders), so the digest is taken over
-    # the sorted pairs: the same matrix must hash the same however it arrived.
-    edge_order = np.lexsort((x["cols"], x["rows"]))
     edges = np.stack([x["rows"][edge_order], x["cols"][edge_order]], axis=1)
     provenance["record"] = _record.build(
         tool="seareg",
@@ -875,7 +878,7 @@ def _motif_contrast(z, kout, labels, n_motif):
 
 
 def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
-           lr, decay, shards, pn_r):
+           lr, decay, shards, pn_r, order=None):
     """The single-slice loop from ``tools/run_l2_seareg.py``, for any section."""
     from statools.kernels.core import Device
     from statools.kernels.seareg import LightGCN, _batch_bytes
@@ -883,8 +886,10 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
     n_spot, n_peak = x["n_spot"], x["n_peak"]
     n_motif = 0 if dna is None else int(motif_deg.size)
 
-    # A CSR view of the binary matrix, which is all the sampler reads.
-    order = np.lexsort((x["cols"], x["rows"]))
+    # A CSR view of the binary matrix, which is all the sampler reads. The
+    # caller already sorted the edges for the record's digest; reuse that.
+    if order is None:
+        order = np.lexsort((x["cols"], x["rows"]))
     rows, cols = x["rows"][order], x["cols"][order]
     counts = np.bincount(rows, minlength=n_spot)
     indptr = np.r_[0, np.cumsum(counts)].astype(np.int64)

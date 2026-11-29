@@ -69,6 +69,11 @@ classifier head is a fresh He-normal draw, not a Keras initialisation.
 
 ## Before you run this
 
+**The input must carry**
+
+- an image directory and a prior labelling (refused as `missing_prior`)
+- coordinates for the spots the image covers (refused as `missing_spatial`)
+
 **A wrong answer looks like**
 
 - a readout taken at 50 epochs: 0.7193 against 0.8596 at 200
@@ -107,6 +112,25 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stascan.py constructs RandomState(1234) for the head; StascanNet(seed=1234) draws the dropout masks from the same seed.
 - `split_seed` -- no computable basis; name the evidence: tools/run_l2_stascan.py: rng = RandomState(0) for the per-class split and perm_rng = RandomState(0) for the epoch order; upstream's np.random.shuffle is unseeded (preparation.py:403).
 - `image_scale` -- no computable basis; name the evidence: the product card documents image_scale as the factor that puts full-resolution Space Ranger coordinates on a hires image; tools/run_l2_stascan.py reads the full-resolution positions file, so its own scale is 1.0.
+
+## The tutorial's path
+
+The call sequence of the authors' tutorial (`stascan/demo1.md`), in the order it
+runs it. The source repository's `tools/run_l2_stascan.py` reproduces this path
+on a tutorial slide; its record is in that repository's `docs/acceptance.md`.
+
+1. `step1 = preparation.Generator(result_dir, position, image, crop_size=40)` -- *Preparation*
+   collect the raw, prior and imputed spot patches.
+2. `prior_spot = step1.PriorSpot_generator(prelabel_path, strategies='joint')` -- *Preparation*
+   crop a 2 x `crop_size` patch at each spot whose two prelabellings agree, and keep its class.
+3. `step2.Dataset_divider(prior_spot, shuffle_scale=0.2)` -- *Preparation*
+   move 20% of each prior class to the test set.
+4. `step3.base_model(traindata_path, testdata_path, result_dir, n_class, lr=1e-3, epochs=50)` -- *Training*
+   fine-tune the VGG16 conv stack with SGD and cross-entropy.
+5. `step4.prediction(prior_spot, result_dir + "/ImputedSpot", ...)` -- *Prediction*
+   label the imputed and raw spots from the trained model.
+
+The port trains for 200 epochs without upstream's random affine/flip augmentation, and stops at held-out validation rather than the imputed- and raw-spot predictions.
 
 ## Returns
 

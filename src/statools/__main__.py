@@ -20,8 +20,9 @@ from __future__ import annotations
 import json
 import sys
 
-from statools import __version__
+from statools import __version__, _runrecord
 from statools._registry import TOOLS, schema
+from statools._runrecord import MANIFEST_NAME
 
 
 def _importable(name: str) -> bool:
@@ -87,13 +88,13 @@ def main(argv: list[str]) -> int:
     """
     from statools import _events
 
-    code = _dispatch(argv)
-    _events.log(argv[0] if argv else "schema", argv[1:], code)
+    cmd = argv[0] if argv else "schema"
+    code = _dispatch(cmd, argv[1:])
+    _events.log(cmd, argv[1:], code)
     return code
 
 
-def _dispatch(argv: list[str]) -> int:
-    cmd = argv[0] if argv else "schema"
+def _dispatch(cmd: str, rest: list[str]) -> int:
     if cmd == "doctor":
         report, code = doctor()
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -101,20 +102,20 @@ def _dispatch(argv: list[str]) -> int:
     if cmd == "find":
         from statools._catalog import CATEGORIES, list_tools, search
 
-        rest = [a for a in argv[1:] if not a.startswith("--category=")]
-        cat = next((a.split("=", 1)[1] for a in argv[1:]
+        terms = [a for a in rest if not a.startswith("--category=")]
+        cat = next((a.split("=", 1)[1] for a in rest
                     if a.startswith("--category=")), None)
-        query = " ".join(rest)
+        query = " ".join(terms)
         hits = list_tools(cat) if not query else search(query, k=None)
         if cat is not None:
             hits = [h for h in hits if h["category"] == cat]
-        print(json.dumps({"query": " ".join(rest) or None,
+        print(json.dumps({"query": " ".join(terms) or None,
                           "category": cat,
                           "categories": sorted(CATEGORIES),
                           "hits": hits}, ensure_ascii=False, indent=2))
         return 0
     if cmd == "schema":
-        which = argv[1] if len(argv) > 1 else None
+        which = rest[0] if rest else None
         print(json.dumps(schema(which), ensure_ascii=False, indent=2))
         return 0
     if cmd == "skill":
@@ -122,7 +123,6 @@ def _dispatch(argv: list[str]) -> int:
 
         from statools._skill import DEFAULT_ROOT, bare, check_skill, write_skill
 
-        rest = argv[1:]
         root = DEFAULT_ROOT
         if "--out" in rest:
             root = Path(rest[rest.index("--out") + 1])
@@ -156,7 +156,7 @@ def _dispatch(argv: list[str]) -> int:
         print(f"wrote {len(written)} file(s) under {root}")
         return 0
     if cmd == "run":
-        return run_cli(argv[1:])
+        return run_cli(rest)
     print(f"unknown command {cmd!r}; try: doctor | schema | find | skill | run",
           file=sys.stderr)
     return 2
@@ -246,13 +246,12 @@ def _write_adata(result, name, out) -> int:
     missing = []
     record = result.uns.get("statools", {}).get("record")
     if record is None:
-        missing.append("run.manifest.json")
+        missing.append(MANIFEST_NAME)
         print(f"{name} left no uns['statools']['record']; "
-              "run.manifest.json was not written", file=sys.stderr)
+              f"{MANIFEST_NAME} was not written", file=sys.stderr)
     else:
-        (out / "run.manifest.json").write_text(
-            json.dumps(record, ensure_ascii=False, indent=2, default=str))
-        written.append("run.manifest.json")
+        _runrecord.write(record, out / MANIFEST_NAME)
+        written.append(MANIFEST_NAME)
     wanted = {name.lower(), f"{name.lower()}_summary"}
     summary = next((v for k, v in result.uns.items()
                     if str(k).lower() in wanted), None)
@@ -268,6 +267,37 @@ def _write_adata(result, name, out) -> int:
     return 0
 
 
+# What ``run`` writes. Presence of any of them says "a run lives here"; a tool
+# that leaves no record still leaves one of the other two, and overwriting
+# either is the same silent loss.
+_RUN_FILES = (MANIFEST_NAME, "results.h5ad", "arrays.npz")
+
+
+def _fresh_out(out):
+    """The directory this run writes into: ``out``, or a child if it is taken.
+
+    A directory that already holds a run's files is another run's evidence.
+    Overwriting them would destroy the only copy of a number somebody may be
+    citing, and silently -- so the second run goes into a timestamped child and
+    says so on stderr. A directory with other files in it is still this run's
+    to use.
+    """
+    from datetime import UTC, datetime
+
+    out.mkdir(parents=True, exist_ok=True)
+    if not any((out / name).is_file() for name in _RUN_FILES):
+        return out
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target, n = out / stamp, 1
+    while target.exists():
+        n += 1
+        target = out / f"{stamp}-{n}"
+    target.mkdir(parents=True)
+    print(f"{out} already holds a run; writing this one to {target}",
+          file=sys.stderr)
+    return target
+
+
 def run_cli(argv):
     """``python -m statools run <tool> --in <file> --out <dir> [--params JSON]``
 
@@ -278,6 +308,8 @@ def run_cli(argv):
     into it and returns it, so that form persists ``results.h5ad`` instead of
     ``arrays.npz``. Exit 0 only when the result reached the disk; a tool that
     left no record still exits 0 and names the missing manifest on stderr.
+    An ``--out`` that already holds a manifest is not overwritten: this run
+    writes into a timestamped child of it and says so on stderr.
     """
     import dataclasses
     import json
@@ -311,8 +343,7 @@ def run_cli(argv):
 
     result = getattr(statools, name)(data, **params)
 
-    out = Path(path_out)
-    out.mkdir(parents=True, exist_ok=True)
+    out = _fresh_out(Path(path_out))
     if _is_adata_like(result):
         return _write_adata(result, name, out)
     arrays = {}
@@ -333,12 +364,11 @@ def run_cli(argv):
         json.dumps(summary, ensure_ascii=False, indent=2, default=str))
     missing = []
     if record is not None:
-        (out / "run.manifest.json").write_text(
-            json.dumps(record, ensure_ascii=False, indent=2, default=str))
+        _runrecord.write(record, out / MANIFEST_NAME)
     else:
-        missing.append("run.manifest.json")
+        missing.append(MANIFEST_NAME)
         print(f"{name} left no provenance record; "
-              "run.manifest.json was not written", file=sys.stderr)
+              f"{MANIFEST_NAME} was not written", file=sys.stderr)
     print(json.dumps({"tool": name, "out": str(out),
                       "arrays": sorted(arrays), "missing": missing},
                      ensure_ascii=False))

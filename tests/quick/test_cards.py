@@ -9,6 +9,7 @@ cannot disagree about the same tool.
 from statools import _catalog, _skill
 from statools._cards import CARDS, not_for_of
 from statools._registry import TOOLS, schema
+from statools.errors import CODES
 
 
 def test_every_registered_tool_has_a_card_and_no_card_is_orphaned():
@@ -62,3 +63,26 @@ def test_an_unregistered_card_fails_loudly():
         assert "statools._cards.CARDS" in str(exc)
     else:
         raise AssertionError("a missing card must not pass silently")
+
+
+def test_every_card_names_what_the_input_must_carry():
+    for tid, card in CARDS.items():
+        assert card.requires, tid
+        for text, code in card.requires:
+            assert text.strip(), tid
+            # A code here is a promise: the tool refuses with that code, and
+            # `errors.CODES` is where the codes live. A needs row with no code
+            # says plainly that nothing enforces it.
+            if code is not None:
+                assert code in CODES, (tid, code)
+
+
+def test_the_schema_carries_the_requirement_and_its_refusal():
+    requires = schema("stamapper")["card"]["requires"]
+    assert any(r["refused_as"] == "missing_labels_key" for r in requires)
+
+
+def test_the_rendered_page_says_what_the_input_must_carry():
+    page = _skill.render_skill()[f"{_skill.SKILL_DIR}/references/stavelo.md"]
+    assert "The input must carry" in page
+    assert "refused as `missing_velocity_layers`" in page

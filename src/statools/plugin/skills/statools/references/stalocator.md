@@ -52,6 +52,11 @@ True
 
 ## Before you run this
 
+**The input must carry**
+
+- at least 100 spots in the section (refused as `too_few_spots`)
+- a reference and a section on one coordinate frame (refused as `coordinate_frame_mismatch`)
+
 **A wrong answer looks like**
 
 - mapped coordinates landing off tissue; the mapped mask and the distance table are where this shows

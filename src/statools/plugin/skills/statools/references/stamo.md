@@ -77,6 +77,11 @@ the FGW anchor mapping.
 
 ## Before you run this
 
+**The input must carry**
+
+- two modalities measured on the same spots (refused as `invalid_data_type`)
+- a guidance graph, or coordinates to build one (refused as `missing_spatial`)
+
 **A wrong answer looks like**
 
 - a lambda weight borrowed from another phase reads as a collapsed discriminator
@@ -123,6 +128,25 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `skip_unimodal_clustering` -- no computable basis; name the evidence: tools/run_l2_stamo.py: skip_unimodal_clustering=False.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stamo.py: seed=666.
 - `cluster` -- no computable basis; name the evidence: tools/run_l2_stamo.py: clustering='mclust'; the adapter maps it to mclust EEE; the engine is part of the result: the same latent under another engine is a different partition.
+
+## The tutorial's path
+
+The call sequence of the authors' tutorial (`stamo/Tutorials/Tutorial1_RNA_H3K27ac.ipynb`), in the order it runs it. `tools/run_l2_stamo.py` reproduces it on the tutorial's P22 pair; what that run produced, and what it is not, are in `docs/acceptance.md`.
+
+1. `sc.pp.highly_variable_genes(strna, n_top_genes=5000)` -- *RNA modality*
+   keep 5,000 RNA genes as the anchor modality.
+2. `Epigenome_preprocess([strcut], n_peak=100000)` -- *CUT&Tag modality*
+   100,000 peaks through the LSI block (`utils.py:1165`).
+3. `Cal_Spatial_Net(adata, rad_cutoff=1.3)` -- *Spatial graph*
+   one radius graph per modality, in P22 array units.
+4. `genomics.rna_anchored_guidance_graph(rna, cuttag)` -- *Genomic guidance*
+   gene-to-feature edges from the GTF via bedtools (`genomics.py:473`).
+5. `models.train(adatas, graph, init_kws={'latent_dim': 50}, fit_kws={'max_epochs': 300, 'align_burnin': 50, 'data_batch_size': 128})` -- *Training*
+   pretrain, pair the anchors with FGW, then fine-tune.
+6. `sc.tl.leiden(joint_latent, resolution=1.3)` -- *Domains*
+   partition the joint latent the notebook's way.
+
+The run behind those numbers executes the upstream package through the workbench runner rather than this port (the port's tutorial-scale run has not been run), scores domains with the workbench's tied-GMM engine at 7 instead of the notebook's leiden, and the port itself runs one fit stage, not pretrain-then-fine-tune.
 
 ## Returns
 

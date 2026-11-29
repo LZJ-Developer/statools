@@ -1,8 +1,8 @@
 """Finding an entry point by question, not by name.
 
 The registry holds what each tool *is* (signature, parameters, docstring);
-``_skill.ROUTES`` holds which question each one answers. Search joins the two,
-so an agent that does not yet know the lab's method names still reaches one:
+Each tool's card holds which question it answers. Search joins the two, so an
+agent that does not yet know the lab's method names still reaches one:
 ``search("velocity")`` ranks ``stavelo`` first because its route and summary
 say "velocity", not because a synonym table somewhere said so.
 
@@ -21,7 +21,6 @@ from __future__ import annotations
 import re
 
 from statools._registry import TOOLS
-from statools._skill import ROUTES
 
 # Which family a tool belongs to: a fact about the method, not derivable from
 # its signature, so it is written once, here. A tool missing from every family
@@ -60,10 +59,10 @@ def category_of(tool_id: str) -> str:
 
 def _card(tool_id: str) -> dict:
     spec = TOOLS[tool_id]
-    question, why = ROUTES[tool_id]
     return {"id": tool_id, "summary": spec["summary"],
-            "category": category_of(tool_id), "question": question,
-            "why": why, "doc": spec["doc"]}
+            "category": category_of(tool_id),
+            **{k: spec["card"][k] for k in ("question", "why", "cost")},
+            "doc": spec["doc"]}
 
 
 def list_tools(category: str | None = None) -> list[dict]:
@@ -112,9 +111,9 @@ def search(query: str, k: int | None = 5) -> list[dict]:
         return []
     scored = []
     for tool_id in sorted(TOOLS):
-        score = _score(terms, phrase, _card(tool_id))
+        card = _card(tool_id)
+        score = _score(terms, phrase, card)
         if score > 0:
-            card = _card(tool_id)
             # ``cost`` rides along because it is what an agent weighs between
             # two hits that both answer the question; the rest of the card is
             # one `schema <tool>` away, where the caller has already chosen.
@@ -122,7 +121,7 @@ def search(query: str, k: int | None = 5) -> list[dict]:
                 "id": tool_id, "summary": card["summary"],
                 "category": card["category"],
                 "question": card["question"],
-                "cost": TOOLS[tool_id]["card"]["cost"], "score": score}))
+                "cost": card["cost"], "score": score}))
     scored.sort(key=lambda row: (row[0], row[1]))
     hits = [row[2] for row in scored]
     return hits if k is None else hits[:int(k)]

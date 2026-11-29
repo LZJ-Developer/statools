@@ -1616,5 +1616,4 @@ def _write(adata, predicted, classes, probabilities, summary, provenance):
     adata.uns["STAMAPPER_classes"] = [str(c) for c in classes]
     adata.uns["STAMAPPER_summary"] = summary
     _state.publish(adata, "stamapper", provenance, obsm=("STAMAPPER",),
-                   obs=("celltype_pred",),
                    uns=("STAMAPPER_classes", "STAMAPPER_summary"))

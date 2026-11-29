@@ -46,6 +46,11 @@ be named with `cluster_name`.
 
 ## Before you run this
 
+**The input must carry**
+
+- two sections plus a homolog map (refused as `incompatible_experiment`)
+- enough homologs to build the joint block (refused as `too_few_shared_genes`)
+
 **A wrong answer looks like**
 
 - a
