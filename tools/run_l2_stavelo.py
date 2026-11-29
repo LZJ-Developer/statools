@@ -27,6 +27,7 @@ from scipy import sparse
 
 from statools.kernels.stavelo import Veloc
 from statools.stagate import _graph
+from statools.stavelo import _prepare
 
 CASE =(data("tutorial/stavelo/DLPFC_151676_velo_in_tissue.h5ad"))
 ANNOT = data("tutorial/stagate/Data/DLPFC_annotations/151676_truth.txt")
@@ -48,23 +49,20 @@ def _annotated():
     return names
 
 
-def pick_genes(s, u, n_genes):
-    """scvelo's min_shared_counts=2, then n_top_genes on spliced after log."""
-    shared = np.minimum(np.asarray(s.sum(0)).ravel(),
-                        np.asarray(u.sum(0)).ravel())
-    keep = np.flatnonzero(shared >= 2)
-    s, u = s[:, keep], u[:, keep]
-    # per-cell median scaling, then log1p on both layers (scvelo's order)
-    for m in (s, u):
-        per = np.asarray(m.sum(1)).ravel()
-        m.data *= np.repeat(1e4 / np.maximum(per, 1e-9), np.diff(m.indptr))
-    s.data = np.log1p(s.data)
-    u.data = np.log1p(u.data)
-    mean = np.asarray(s.mean(0)).ravel()
-    var = np.asarray(s.multiply(s).mean(0)).ravel() - mean ** 2
-    disp = np.where(var > 0, var / np.maximum(mean, 1e-9), 0)
-    top = np.argsort(-disp)[:n_genes]
-    return s[:, top], u[:, top], keep.size
+def prepare_layers(s, u, n_genes):
+    """scvelo 0.2.5's filter_and_normalize, through the entry point's own code.
+
+    ``s``/``u`` are sparse counts at the input's width. The tool densifies them
+    (``_read_input``), so the driver does the same and calls ``_prepare``: the
+    shared-count filter, the per-layer median scaling and the Seurat dispersion
+    selection are literally the product's, and the driver cannot drift from
+    them. Returns the dense selected layers and the number of genes that passed
+    ``min_shared_counts=2``.
+    """
+    s_dense = np.asarray(s.toarray(), np.float32)
+    u_dense = np.asarray(u.toarray(), np.float32)
+    s_sel, u_sel, _idx, passing = _prepare(s_dense, u_dense, n_genes, 2)
+    return s_sel, u_sel, passing
 
 
 def main(argv):
@@ -87,12 +85,12 @@ def main(argv):
     adata = adata[keep].copy()
     coords = np.asarray(adata.obsm["spatial"], np.float64)
     n0 = adata.n_obs
-    s = sparse.csr_matrix(adata.layers["spliced"], dtype=np.float64)
-    u = sparse.csr_matrix(adata.layers["unspliced"], dtype=np.float64)
-    s, u, n_after_filter = pick_genes(s, u, n_genes)
-    n = s.shape[0]
+    s = sparse.csr_matrix(adata.layers["spliced"])
+    u = sparse.csr_matrix(adata.layers["unspliced"])
+    s_dense, u_dense, n_after_filter = prepare_layers(s, u, n_genes)
+    n = s_dense.shape[0]
     print(f"{n0} spots -> {n} after filter ({n_after_filter} genes pass "
-          f"min_shared_counts=2) -> {s.shape[1]} genes")
+          f"min_shared_counts=2) -> {s_dense.shape[1]} genes")
 
     # spatial graph at the tutorial's cutoff, with self-loops as upstream adds.
     # `Cal_Spatial_Net` drops `Distance > 0` rows from what it prints, so the
@@ -107,19 +105,16 @@ def main(argv):
     # appends the identity -- `Data`'s G + I, for message passing -- and feeding
     # those loops into W inverts the target: a self-loop's distance is 0, so its
     # weight is 1/max(0, 1e-9) = 1e9, row normalisation leaves W ~ I, and
-    # `W @ s - s` is then cancellation noise (measured |ds| 1.9e-10 against
-    # |s| 4.3, every row). Upstream's `utils._obs_deriv` builds W from the
-    # Cell1/Cell2 rows only, and its edge list is the same graph without the
-    # loops: 20,040 edges on 3,455 cells = 5.80/cell, exactly this list minus
-    # the 3,455 loops.
+    # `W @ s - s` is then cancellation noise. Upstream's `utils._obs_deriv`
+    # builds W from the Cell1/Cell2 rows only, and its edge list is the same
+    # graph without the loops: 20,040 edges on 3,455 cells = 5.80/cell, exactly
+    # this list minus the 3,455 loops.
     nl = src != dst
     dist = np.linalg.norm(coords[dst] - coords[src], axis=1)
     w = sparse.csr_matrix((1.0 / np.maximum(dist[nl], 1e-9), (src[nl], dst[nl])),
                           shape=(n, n))
     rs = np.asarray(w.sum(1)).ravel()
     w = sparse.diags(np.where(rs > 0, 1.0 / np.maximum(rs, 1e-12), 0.0)) @ w
-    s_dense = np.asarray(s.todense(), np.float32)
-    u_dense = np.asarray(u.todense(), np.float32)
     ds = np.asarray(w @ s_dense - s_dense, np.float32)
     du = np.asarray(w @ u_dense - u_dense, np.float32)
     # A target that is cancellation noise trains nothing and scores nothing,
@@ -146,7 +141,7 @@ def main(argv):
 
     t0 = time.perf_counter()
     model = Veloc(x, src, dst, {"s": s_dense, "u": u_dense, "ds": ds, "du": du},
-                  dims=(s.shape[1], 512, 30, 512), seed=1234)
+                  dims=(s_dense.shape[1], 512, 30, 512), seed=1234)
     hist = []
     for epoch in range(epochs):
         hist.append(model.step())
@@ -154,8 +149,8 @@ def main(argv):
             print(f"  epoch {epoch + 1:5d}  loss {hist[-1]:.4f}")
     seconds = time.perf_counter() - t0
     model.forward()
-    v = np.asarray(model.dev.read("ds", (n, s.shape[1])))
-    F = s.shape[1]
+    F = s_dense.shape[1]
+    v = np.asarray(model.dev.read("ds", (n, F)))
 
     def cos_rows(a, b):
         # torch.nn.functional.cosine_similarity, which is what the kernel's

@@ -3,10 +3,15 @@
 The authors' pipeline is one model and one prepended block
 (``STAVelo/Train_STAVelo.py``, ``STAVelo/STAVelo.py``):
 
-1. ``scvelo.pp.filter_and_normalize(min_shared_counts, n_top_genes)`` — keep the
-   genes that appear in both layers, normalise each spot to 1e4, ``log1p``
-   *both* layers, then keep the top genes by spliced dispersion. The L2 driver
-   transcribed that block (``pick_genes``) because scvelo is a torch-era
+1. ``scvelo.pp.filter_and_normalize(min_shared_counts, n_top_genes)`` — keep a
+   gene when its spliced+unspliced total over the spots where **both** layers
+   are positive reaches ``min_shared_counts``; scale each layer by that layer's
+   median pre-filter library size; then keep the ``n_top_genes`` with the
+   highest Seurat dispersion on the unlogged scaled spliced matrix (20
+   equal-width bins, z-scored within each). Nothing in this block is
+   ``log1p``-transformed: scvelo 0.2.5 logs ``adata.X`` only, and the tutorial's
+   ``X`` is its spliced matrix, so the model trains on the unlogged layers. The
+   L2 driver calls the same ``_prepare`` because scvelo is a torch-era
    dependency this package does not take;
 2. ``Cal_Spatial_Net(rad_cutoff)`` — a radius graph on the spot coordinates —
    plus ``utils.Transfer_pytorch_Data``'s ``G + I`` for message passing, and its
@@ -27,19 +32,29 @@ Measured facts (``docs/acceptance.md``, ``tools/run_l2_stavelo.py``)
 -------------------------------------------------------------------
 On the tutorial's DLPFC 151676 slice the structural bar is met exactly: 3,430
 spots, 19,954 directed edges at ``rad_cutoff=150`` and 1,000 genes -- the
-tutorial's own 3430 / 19954 / 1000 -- in 1,000 epochs in 6.9 s. With them
-aligned the run reports a mean cosine of 0.875 on ``ds`` and 0.926 on ``du``
-against the observed moments, and a velocity-field smoothness of 0.402. Two
+tutorial's own 3430 / 19954 / 1000 -- in 1,000 epochs in 9.4 s of epoch loop
+(36.7 s on a repeat with concurrent GPU work; the fit is unchanged). With them
+aligned the run reports a mean cosine of 0.660 on ``ds`` and 0.942 on ``du``
+against the observed moments, and a velocity-field smoothness of 0.618. Two
 causes of the earlier 3,455 / 23,495 mismatch were ours and both are the
 caller's to repeat: the file's 3,455 spots include 25 with no layer (the
 tutorial's loom-and-annotation intersection drops them), and the 19,954 excludes
 the self-loops ``Cal_Spatial_Net`` removes before printing.
 
-This entry at its defaults, on that same spot set, reproduces them: 3,430 spots,
-19,954 loop-free edges of 23,384, median degree 6.0 (5.82 per spot), 1,000 genes
-from 12,273 that pass ``min_shared_counts=2``, and cos 0.875 / 0.929 / 0.400 --
-the driver's three numbers within 0.003 -- in 15.7 s end to end (19.6 s on a
-cold first run), where the driver's 6.9 s is the epoch loop alone.
+This entry, through the same ``_prepare`` and on that same spot set, keeps
+3,430 spots, 19,954 loop-free edges of 23,384, median degree 6.0 (5.82 per
+spot) and 1,000 genes from 6,441 that pass ``min_shared_counts=2``. Its fit is
+0.648668 / 0.932363 / 0.606201 on already-dense layers in 13.3 s (15.8 s
+including the caller's densification), where the driver's 9.4 s is the epoch
+loop alone. The small gap from the driver's 0.660 / 0.942 / 0.618 is the
+observed moments' weight matrix: this entry holds it dense float32, the driver
+sparse float64, and the two targets differ by 1e-7 relative -- the preprocessing,
+the graph and the 1,000 genes are identical.
+
+Note that the shared-count rule is not the earlier ``min(spliced.sum,
+unspliced.sum)``: on this slice the two keep 6,441 and 12,273 genes. scvelo sums
+``spliced+unspliced`` only on spots where **both** layers are positive, which is
+what ``_shared_counts`` computes.
 
 What the tutorial does not print, and this entry does not claim
 --------------------------------------------------------------
@@ -58,7 +73,7 @@ the L2 row is one seed's numbers.
 The spot set is the caller's. The tutorial's run starts from its loom
 intersected with the annotated Visium spots (3,430 of the file's 3,455); this
 entry trains on every row it is given, in the input's order, so passing the
-file's raw 3,455 rows reproduces neither the 19,954-edge graph nor the 0.875.
+file's raw 3,455 rows reproduces neither the 19,954-edge graph nor the fit.
 
 Deviations from the authors' configuration, all recorded
 -------------------------------------------------------
@@ -71,20 +86,19 @@ Deviations from the authors' configuration, all recorded
   spots whose layers are all zero;
 * ``moments`` (``Ms``/``Mu``, the smoothed moments scvelo's velocity graph
   walks) is not computed: the model trains on ``utils._obs_deriv`` of the
-  normalised layers, which is what upstream's own trainer feeds it;
+  scaled layers, which is what upstream's own trainer feeds it;
 * the observed moments' weight matrix is dense (``n x n`` float32, 47 MB at the
-  tutorial's 3,430 spots) where the driver used a sparse one: same arithmetic,
-  and the price is quadratic memory, so a slice far above 10,000 spots does not
-  fit;
+  tutorial's 3,430 spots) where the driver used a sparse float64 one: same
+  arithmetic to float32 precision (the targets differ by 1e-7 relative), and
+  the price is quadratic memory, so a slice far above 10,000 spots does not
+  fit; the trained fit differs from the driver's by about 0.01 for that reason;
 * the two layers are densified at the input's full gene width before the
-  shared-count filter, where the driver filtered sparse matrices: peak memory is
-  ``n_spots x n_genes_in`` float32 per layer -- 962 MB each on the tutorial
-  file's 70,116 genes, of which the model keeps 1,000 -- and the velocity layer
-  is written at that width again;
-* ``prep.normalise`` divides by the row total and scales by 1e4 in float32 where
-  the driver multiplied by the reciprocal in float64; the difference is
-  float32's last bit (4.8e-7 on a Poisson(2) matrix) and it reaches the fit
-  through training;
+  shared-count filter: peak memory is ``n_spots x n_genes_in`` float32 per layer
+  -- 962 MB each on the tutorial file's 70,116 genes, of which the model keeps
+  1,000 -- and the velocity layer is written at that width again;
+* the per-layer scale is computed in float64 (the pre-filter row sums and their
+  median) and applied to float32 layers, where scvelo's float32 layers would
+  carry the last bit of the division; the selected gene set is the same;
 * ``loss_type='mse'`` and ``model='KNN'`` are not ported: the port implements
   the cosine objective and the radius graph, which are the tutorial's and the
   only ones with a measured run. A KNN graph would be an unmeasured protocol.
@@ -124,10 +138,6 @@ WEIGHT_DECAY = 1e-4
 GRAD_CLIP = 5.0
 TERM_W = (1.0, 1.0)
 
-# scvelo's ``filter_and_normalize`` target sum, the same 1e4 the rest of the
-# package normalises to.
-TARGET_SUM = 1e4
-
 # The two layers upstream's trainer refuses to run without
 # (Train_STAVelo.py:83-84) and the card names (config/tools/stavelo.json).
 SPLICED = "spliced"
@@ -151,9 +161,9 @@ class StaveloResult:
     first ``k`` columns, ``beta`` in the next, ``gamma`` in the last, which is
     upstream's ``obsm['rate']`` layout. ``latent`` is the encoder's ``(n, 30)``
     bottleneck (``obsm['rep_2']``). ``spliced``/``unspliced`` are the
-    log-normalised matrices the model trained on, so ``beta*u - gamma*s`` can be
-    recomputed from the result; ``gene_index`` maps their columns to the input's
-    own gene positions.
+    per-layer scaled (unlogged) matrices the model trained on, so
+    ``beta*u - gamma*s`` can be recomputed from the result; ``gene_index`` maps
+    their columns to the input's own gene positions.
     """
 
     velocity: np.ndarray
@@ -190,7 +200,7 @@ def _epochs_rule(n_epochs) -> str:
     """Here the default is the row's budget, not a tracer: the row is at 1000."""
     dflt = inspect.signature(stavelo).parameters["n_epochs"].default
     return ("the authors' default and the L2 row's budget (1000 epochs); the "
-            "row's 0.875/0.926 is at this value"
+            "row's 0.660/0.942 is at this value"
             if n_epochs == dflt else "caller")
 
 
@@ -279,11 +289,14 @@ def stavelo(
             ("tools/run_l2_stavelo.py prepares 1,000 genes, which is the "
              "tutorial's own gene count")]})] = 1000,
     min_shared_counts: Annotated[int, Param(
-        description="A gene survives when the smaller of its spliced and "
-                    "unspliced totals reaches this. 2 is the Visium and "
-                    "slide-seq tutorials' value; the Stereo-seq tutorials pass "
-                    "1. It is a per-platform prior, not a measurement of this "
-                    "slice, so name the tutorial you followed.",
+        description="A gene survives when its spliced+unspliced total over "
+                    "the spots where both layers are positive reaches this "
+                    "(scvelo's filter_genes sums the two layers on the "
+                    "intersection of their >0 masks, not each total alone). 2 "
+                    "is the Visium and slide-seq tutorials' value; the "
+                    "Stereo-seq tutorials pass 1. It is a per-platform prior, "
+                    "not a measurement of this slice, so name the tutorial you "
+                    "followed.",
         ge=1, le=100,
         basis={"kind": "claim", "evidence": [
             ("stavelo/T1_Human_DLPFC_Visium_151676.md:86 passes "
@@ -374,11 +387,14 @@ def stavelo(
         On the tutorial's DLPFC 151676 slice the structural bar is met exactly
         (``tools/run_l2_stavelo.py``): 3,430 spots, 19,954 directed edges at
         ``rad_cutoff=150`` and 1,000 genes, which are the tutorial's own
-        3430 / 19954 / 1000, in 1,000 epochs in 6.9 s. The fit is a mean cosine
-        of 0.875 on ``ds`` and 0.926 on ``du`` against the observed moments, and
+        3430 / 19954 / 1000, in 1,000 epochs in 9.4 s of epoch loop (36.7 s
+        when the GPU was shared; the fit is unchanged). The fit is a mean cosine
+        of 0.660 on ``ds`` and 0.942 on ``du`` against the observed moments, and
         the field's smoothness (the velocity against its neighbourhood mean) is
-        0.402; this entry at the defaults below gives 0.875 / 0.929 / 0.400 on
-        the same spot set. The tutorial prints no accuracy -- it draws the
+        0.618; this entry at the defaults below gives 0.649 / 0.932 / 0.606 on
+        the same spot set, the gap being its dense float32 weight matrix against
+        the driver's sparse float64 one (the two targets differ by 1e-7
+        relative). The tutorial prints no accuracy -- it draws the
         velocity field and a ``velocity_graph`` -- so this entry does not claim
         one: the cosines are the quantity the loss optimises and the smoothness
         is a property it does not ask for, and neither is an independent
@@ -464,18 +480,20 @@ def stavelo(
             "integer_valued": bool(_integer_valued(spliced)
                                    and _integer_valued(unspliced)),
             "zero_layer_spots": zero_spots,
-            "note": "the shared-count filter and the per-cell normalisation "
+            "note": "the shared-count filter and the per-layer median scaling "
                     "run on the layers as given; a matrix that was already "
-                    "normalised is normalised again, and its "
+                    "normalised is scaled again, and its "
                     "integer_valued=false is the only trace of that",
         },
         "gene_filter": {
             "min_shared_counts": int(min_shared_counts),
             "genes_passing": int(genes_passing),
             "genes_selected": k,
-            "rule": "min(spliced.sum, unspliced.sum) >= min_shared_counts, then "
-                    "the top n_hvg by spliced dispersion (var/mean) after "
-                    "per-spot normalisation to 1e4 and log1p on both layers",
+            "rule": "sum of spliced+unspliced over spots where both layers are "
+                    "positive >= min_shared_counts, then the top n_hvg by "
+                    "Seurat dispersion on the unlogged spliced matrix scaled "
+                    "to its median pre-filter library size (log(var/mean), "
+                    "20 equal-width bins over log1p(mean), z-score per bin)",
         },
         "training": {
             "epochs": int(n_epochs),
@@ -554,8 +572,8 @@ def stavelo(
             "note": "the encoder's weights are drawn from RandomState(seed) and "
                     "every step is full-batch with no dropout, so a same-seed "
                     "repeat on this device path is bit-exact; the L2 driver "
-                    "measured one seed at 1000 epochs (cos_ds 0.875, cos_du "
-                    "0.926, smoothness 0.402) and no run-to-run envelope has "
+                    "measured one seed at 1000 epochs (cos_ds 0.660, cos_du "
+                    "0.942, smoothness 0.618) and no run-to-run envelope has "
                     "been measured beyond that",
         },
         upstream_commit=UPSTREAM_COMMIT,
@@ -734,38 +752,143 @@ def _integer_valued(matrix) -> bool:
 
 
 # ---------------------------------------------------------------- prep
+def _shared_counts(s, u, chunk=512):
+    """Per gene, ``spliced+unspliced`` summed where **both** layers are positive.
+
+    scvelo's ``filter_genes(min_shared_counts=...)`` builds
+    ``multiply(s > 0, u > 0) * spliced + multiply(s > 0, u > 0) * unspliced``
+    and sums it per gene, so a gene that is positive in one layer only, or in
+    disjoint spots, contributes nothing. Rows are walked in chunks to keep the
+    temporary at ``chunk x n_genes`` instead of doubling a full-width matrix.
+    """
+    counts = np.zeros(s.shape[1], np.float64)
+    for start in range(0, s.shape[0], chunk):
+        stop = min(start + chunk, s.shape[0])
+        both = (s[start:stop] > 0) & (u[start:stop] > 0)
+        counts += np.where(both, s[start:stop] + u[start:stop],
+                           0.0).sum(axis=0, dtype=np.float64)
+    return counts
+
+
+def _scale_rows(x, pre_row_sum):
+    """Divide each spot by ``pre_row_sum / median(pre_row_sum)``.
+
+    scvelo's ``normalize_per_cell`` reads ``initial_size_<layer>``, which
+    ``filter_genes`` records **before** the shared-count filter, so the factor
+    is the pre-filter, full-width library size scaled to that layer's own
+    median -- not a fixed 1e4 and not the post-filter row sum. A zero count is
+    replaced by 1, so a spot with no counts stays all-zero instead of NaN.
+    """
+    after = float(np.median(pre_row_sum))
+    if after == 0:
+        after = 1.0
+    counts = pre_row_sum / after
+    counts[counts == 0] = 1.0
+    return np.ascontiguousarray(np.asarray(x, np.float32) / counts[:, None],
+                                np.float32)
+
+
+def _equal_width_bins(values, n_bins):
+    """``pandas.cut(values, bins=n_bins)`` as bin indices, ``-1`` outside.
+
+    pandas' integer ``bins`` are ``linspace(min, max, n_bins + 1)`` with the
+    first edge lowered by 0.1% of the range when ``right=True`` (so the minimum
+    value lands in bin 0), and a value outside ``(lowest, max]`` is NaN. A
+    degenerate all-equal range is widened by 0.1% on each side instead.
+    """
+    lo, hi = float(values.min()), float(values.max())
+    if lo == hi:
+        lo = lo - 0.001 * abs(lo) if lo != 0 else lo - 0.001
+        hi = hi + 0.001 * abs(hi) if hi != 0 else hi + 0.001
+        edges = np.linspace(lo, hi, n_bins + 1)
+    else:
+        edges = np.linspace(lo, hi, n_bins + 1)
+        edges[0] -= (hi - lo) * 0.001
+    ids = np.searchsorted(edges, values, side="left")
+    valid = (ids > 0) & (ids < edges.size)
+    return np.where(valid, ids - 1, -1)
+
+
+def _seurat_dispersion(x, k):
+    """``(selected, cutoff)``: scvelo's Seurat dispersion on unlogged ``x``.
+
+    ``filter_genes_dispersion(flavor='seurat')``: Bessel variance of the scaled,
+    unlogged matrix; ``log(var/mean)``; 20 equal-width bins over
+    ``log1p(mean)``; a mean/sample-std z-score within each bin (a bin holding a
+    single gene is standardised to 0, as is a gene whose dispersion is 0); and
+    the ``k`` largest z-scores, ties at the cutoff included. ``selected`` is a
+    boolean mask in the input's gene order -- scvelo's ``subset=True`` keeps
+    var order, it does not reorder by rank.
+    """
+    x = np.asarray(x, np.float32)
+    n = int(x.shape[0])
+    mean = x.sum(axis=0, dtype=np.float64) / n
+    mean_sq = np.square(x, dtype=np.float64).sum(axis=0) / n
+    var = (mean_sq - mean * mean) * (n / (n - 1))       # Bessel, as scvelo
+    mean = np.where(mean == 0, 1e-12, mean)
+    dispersion = var / mean
+    dispersion = np.where(dispersion == 0, np.nan, dispersion)
+    dispersion = np.log(dispersion)
+    log_mean = np.log1p(mean)
+
+    bins = _equal_width_bins(log_mean, 20)
+    mu_bin = np.full(20, np.nan)
+    sd_bin = np.full(20, np.nan)
+    for j in range(20):
+        values = dispersion[bins == j]
+        values = values[~np.isnan(values)]
+        if values.size:
+            mu_bin[j] = values.mean()
+            if values.size > 1:
+                sd_bin[j] = values.std(ddof=1)              # sample std
+    one_gene = np.isnan(sd_bin)
+    sd_bin[one_gene] = mu_bin[one_gene]
+    mu_bin[one_gene] = 0.0
+
+    valid = bins >= 0
+    lookup = np.where(valid, bins, 0)                      # -1 -> any bin
+    z = (dispersion - mu_bin[lookup]) / sd_bin[lookup]
+    z = np.nan_to_num(z, nan=0.0)                          # pandas' fillna(0)
+    z[~valid] = 0.0
+    cut = float(np.sort(z)[-int(k)])
+    return z >= cut, cut
+
+
 def _prepare(spliced, unspliced, n_hvg, min_shared_counts):
-    """``(s, u, gene_index, genes_passing)``: scvelo's own filter and order.
+    """``(s, u, gene_index, genes_passing)``: scvelo 0.2.5's preprocessing.
 
-    The order is ``filter_and_normalize``'s and each step changes the matrix:
-    the shared-count filter runs on **raw** counts, both layers are normalised
-    per spot to 1e4 and ``log1p``'d, and only then is the top ``n_hvg`` taken by
-    spliced dispersion (``var/mean``). Ranking before normalising, or
-    normalising the subset, is a different gene set on the same slice.
+    The order is ``filter_and_normalize``'s, and each step changes the matrix:
 
-    The shared steps delegate to ``statools.prep``; the selection does not,
-    because ``prep.select_hvg`` ranks variance and this ranking is scvelo's
-    dispersion -- the L2 row's 1,000 genes are this rule's.
+    1. ``filter_genes(min_shared_counts)`` runs on **raw** counts and keeps a
+       gene whose ``spliced+unspliced`` total over the spots where both layers
+       are positive reaches the threshold (:func:`_shared_counts`);
+    2. ``normalize_per_cell`` divides each layer by its own pre-filter,
+       full-width library size scaled to that layer's median
+       (:func:`_scale_rows`) -- no ``log1p``;
+    3. ``filter_genes_dispersion(flavor='seurat')`` takes the ``n_hvg`` largest
+       Seurat z-scores on the unlogged scaled spliced matrix
+       (:func:`_seurat_dispersion`), keeping input order.
+
+    The two layers come back **unlogged**: scvelo 0.2.5's ``log1p`` touches
+    ``adata.X`` only, and the tutorial's ``X`` is its spliced matrix, so the
+    model sees scaled counts, not log counts. Doing the filter after
+    normalisation, or ranking the logged matrix, is a different gene set on the
+    same slice.
     """
     s = np.asarray(spliced, np.float32)
     u = np.asarray(unspliced, np.float32)
-    shared = np.minimum(s.sum(axis=0), u.sum(axis=0))
-    keep = np.flatnonzero(shared >= int(min_shared_counts))
+    keep = np.flatnonzero(
+        _shared_counts(s, u) >= int(min_shared_counts))
     if keep.size < 2:
         raise ToolError(
             "too_few_hvgs",
-            f"{keep.size} gene(s) have min(spliced.sum, unspliced.sum) >= "
-            f"{int(min_shared_counts)}; nothing is left to train on",
+            f"{keep.size} gene(s) reach a spliced+unspliced total of "
+            f"{int(min_shared_counts)} over the spots where both layers are "
+            f"positive; nothing is left to train on",
             fix="lower min_shared_counts (the Stereo-seq tutorials use 1), or "
                 "pass genes that appear in both layers",
             retry_with={"min_shared_counts": 1} if min_shared_counts > 1 else None,
         )
-    s_n = _prep.normalise(s[:, keep], TARGET_SUM)
-    u_n = _prep.normalise(u[:, keep], TARGET_SUM)
-    mean = s_n.mean(axis=0)
-    var = (s_n * s_n).mean(axis=0) - mean ** 2
-    dispersion = np.where(var > 0,
-                          var / np.maximum(mean, 1e-9), 0.0)
     k = min(int(n_hvg), int(keep.size))
     if k < 2:
         raise ToolError(
@@ -773,12 +896,13 @@ def _prepare(spliced, unspliced, n_hvg, min_shared_counts):
             fix="raise n_hvg; the encoder needs at least two input columns",
             retry_with={"n_hvg": 2},
         )
-    # The driver keeps the ranking's own order (`argsort(-disp)`), and the
-    # initial weights are drawn gene by gene, so the order is part of the run
-    # the row measured. `gene_index` carries the mapping back to the input.
-    top = np.argsort(-dispersion)[:k]
-    return (np.ascontiguousarray(s_n[:, top]), np.ascontiguousarray(u_n[:, top]),
-            keep[top].astype(np.intp), int(keep.size))
+    s_n = _scale_rows(s[:, keep], s.sum(axis=1, dtype=np.float64))
+    u_n = _scale_rows(u[:, keep], u.sum(axis=1, dtype=np.float64))
+    selected, _cut = _seurat_dispersion(s_n, k)
+    # `subset=True` keeps var order, so the columns are ascending gene indices.
+    return (np.ascontiguousarray(s_n[:, selected]),
+            np.ascontiguousarray(u_n[:, selected]),
+            keep[selected].astype(np.intp), int(keep.size))
 
 
 # ---------------------------------------------------------------- graph

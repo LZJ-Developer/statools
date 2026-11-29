@@ -231,7 +231,9 @@ def check_end_to_end(V):
             in res.summary["fit"]["note"], res.summary["fit"])
     V.claim("the gene filter is reported with the rule that produced it",
             res.summary["gene_filter"]["genes_selected"] == k
-            and "min(spliced.sum, unspliced.sum)" in res.summary["gene_filter"]["rule"],
+            and "spots where both layers are positive"
+            in res.summary["gene_filter"]["rule"]
+            and "unlogged" in res.summary["gene_filter"]["rule"],
             res.summary["gene_filter"])
 
     # The record publishes "a same-seed repeat is bit-exact", so the claim is
