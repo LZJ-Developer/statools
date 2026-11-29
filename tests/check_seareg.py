@@ -19,9 +19,10 @@ file is about arithmetic.
   not to the propagated embeddings;
 * one optimizer step -- the tables after Adam, against a float64 Adam.
 
-What is not covered: the spatial and DNA terms of ``propagate``, the
-multislice motifs, and the streamed loss backends. They are separate passes,
-and the check says so rather than implying coverage.
+The section after these covers the spatial and DNA terms of ``propagate``,
+including ``kout = k1 + k2`` and the motif table's gradient, as a separate pass
+against the same float64 transcription. What is not covered: the multislice
+motifs and the streamed loss backends.
 
 The bar is 2e-5 relative: everything is float32 on the device and float64 in
 the reference, and the loss is a sum over a few hundred triplets.
@@ -186,33 +187,37 @@ def check():
 
 # --------------------------------------------------------------------------
 # The tutorials enable both optional terms of ``propagate``: a scaled spatial
-# graph on the spot half and a scaled peak/motif graph on the peak half. This
-# section transcribes that path (``model.py:propagate`` with ``dna`` and
-# ``spatial``) and the whole step around it -- ego L2, motif L2, global
-# gradient clip, Adam, motif row cap -- and checks the device against it.
+# graph on the spot half and the peak/motif graph on the peak half, where
+# ``r_dna`` weights the peak output of each ``D`` application and the motif
+# half runs unweighted (``model.py:32-54``). This section transcribes that path
+# and the whole step around it -- ego L2, motif L2, global gradient clip, Adam,
+# motif row cap -- and checks the device against it, including ``kout``.
 # --------------------------------------------------------------------------
-def _forward(E0, K0, A, Sg, Dg, ns, npx):
-    """``out_u, out_p`` for the two-layer sum with the two side terms."""
+def _forward(E0, K0, A, Sg, Dg, rd, ns, npx):
+    """``out_u, out_p, kout`` for the two-layer sum with the two side terms."""
     u0, p0 = E0[:ns], E0[ns:]
     x1 = A @ E0
     u1, p1 = x1[:ns].copy(), x1[ns:].copy()
     u1 = u1 + Sg @ u0
-    k1 = None
+    k1 = kout = None
     if Dg is not None:
         t = Dg @ np.vstack([p0, K0])
-        p1 = p1 + t[:npx]
+        p1 = p1 + rd * t[:npx]
         k1 = t[npx:]
     x2 = A @ np.vstack([u1, p1])
     u2, p2 = x2[:ns].copy(), x2[ns:].copy()
     u2 = u2 + Sg @ u1
     if Dg is not None:
-        p2 = p2 + (Dg @ np.vstack([p1, k1]))[:npx]
-    return u1 + u2, p1 + p2
+        t = Dg @ np.vstack([p1, k1])
+        p2 = p2 + rd * t[:npx]
+        kout = k1 + t[npx:]
+    return u1 + u2, p1 + p2, kout
 
 
-def _objective(E0, K0, A, Sg, Dg, usr, pos, neg, w, cu, cp, ck, ns, npx, G, R):
+def _objective(E0, K0, A, Sg, Dg, rd, usr, pos, neg, w, cu, cp, ck, ns, npx,
+               G, R):
     """BPR + ego L2 + motif L2 as one float64 scalar (the finite-difference target)."""
-    u, p = _forward(E0, K0, A, Sg, Dg, ns, npx)
+    u, p, _kout = _forward(E0, K0, A, Sg, Dg, rd, ns, npx)
     ug, q = u[usr], p[pos]
     n4 = p[neg].reshape(G, R, -1)
     s = (ug * q).sum(1, keepdims=True) - (ug[:, None, :] * n4).sum(2)
@@ -223,9 +228,9 @@ def _objective(E0, K0, A, Sg, Dg, usr, pos, neg, w, cu, cp, ck, ns, npx, G, R):
     return bpr + reg + reg_k
 
 
-def _grads(E0, K0, A, Sg, Dg, usr, pos, neg, w, cu, cp, ck, ns, npx, G, R):
+def _grads(E0, K0, A, Sg, Dg, rd, usr, pos, neg, w, cu, cp, ck, ns, npx, G, R):
     """The analytic gradient of ``_objective``; every graph is symmetric."""
-    u, p = _forward(E0, K0, A, Sg, Dg, ns, npx)
+    u, p, _kout = _forward(E0, K0, A, Sg, Dg, rd, ns, npx)
     ug, q = u[usr], p[pos]
     n4 = p[neg].reshape(G, R, -1)
     s = (ug * q).sum(1, keepdims=True) - (ug[:, None, :] * n4).sum(2)
@@ -235,19 +240,23 @@ def _grads(E0, K0, A, Sg, Dg, usr, pos, neg, w, cu, cp, ck, ns, npx, G, R):
     np.add.at(dout, ns + pos, ds.sum(1)[:, None] * ug)
     for r in range(R):
         np.add.at(dout, ns + neg.reshape(G, R)[:, r], -(ds[:, r][:, None] * ug))
-    # dX = dout + A dout + [S dout_u ; D [dout_p ; 0]]
+    # dX = dout + A dout + [S dout_u ; rd * D [dout_p ; 0]]
     dX = dout + A @ dout
     dX[:ns] += Sg @ dout[:ns]
     dk1 = None
     if Dg is not None:
         t = Dg @ np.vstack([dout[ns:], np.zeros_like(K0)])
-        dX[ns:] += t[:npx]
-        dk1 = t[npx:]
+        dX[ns:] += rd * t[:npx]
+        # k1 is unscaled, but the gradient reaching it carries r_dna because
+        # p2 = p2 + r_dna * t2 and t2 reads k1
+        dk1 = rd * t[npx:]
     dE = A @ dX
     dE[:ns] += Sg @ dX[:ns]
     dK = np.zeros_like(K0)
     if Dg is not None:
-        t = Dg @ np.vstack([dX[ns:], dk1])
+        # r_dna scales the peak *input* rows of the second application; the
+        # motif half of the result is K0's gradient, unweighted
+        t = Dg @ np.vstack([rd * dX[ns:], dk1])
         dE[ns:] += t[:npx]
         dK = t[npx:]
     dE[:ns] += cu[:, None] * E0[:ns]
@@ -295,12 +304,12 @@ def check_full():
     rs = 0.37
     Sg = sp.coo_matrix((rs * sa, (sd_, ss)), (ns, ns)).tocsr()
 
-    # peak/motif block graph, scaled by rd
+    # peak/motif block graph, unscaled; r_dna weights the peak output only
     pr = np.repeat(np.arange(npx), 2)
     pc = rng.integers(0, nk, pr.size)
     ps, pd_, pa = _block(pr, pc, npx, npx, npx + nk)
     rd = 0.21
-    Dg = sp.coo_matrix((rd * pa, (pd_, ps)), (npx + nk, npx + nk)).tocsr()
+    Dg = sp.coo_matrix((pa, (pd_, ps)), (npx + nk, npx + nk)).tocsr()
 
     # the sampler's group-major triplets, weights and coefficients
     usr = np.sort(rng.integers(0, ns, G))
@@ -324,26 +333,28 @@ def check_full():
     model = LightGCN(dev, ns, npx, dim=D, seed=5, n_kmer=nk)
     model.set_graph(src, dst, att.astype(np.float32))
     model.set_spatial(ss, sd_, (rs * sa).astype(np.float32))
-    model.set_dna(ps, pd_, (rd * pa).astype(np.float32))
+    model.set_dna(ps, pd_, pa.astype(np.float32), rd)
     model.set_bpr(usr.astype(np.uint32), pos.astype(np.uint32),
                   neg.astype(np.uint32), w)
     model.set_ego(cu.astype(np.float32), cp.astype(np.float32))
     model.set_kmer_reg(ck.astype(np.float32))
     E0 = model.emb.astype(np.float64)
     K0 = model.kmer.astype(np.float64)
-    args = (A, Sg, Dg, usr, pos, neg, w, cu, cp, ck, ns, npx, G, R)
+    args = (A, Sg, Dg, rd, usr, pos, neg, w, cu, cp, ck, ns, npx, G, R)
 
     def rel(a, b):
         return float(np.abs(a - b).max() / max(np.abs(b).max(), 1e-30))
 
     # 1. the forward, against the transcription
     model.propagate()
-    u_ref, p_ref = _forward(E0, K0, *args[:3], ns, npx)
+    u_ref, p_ref, kout_ref = _forward(E0, K0, *args[:4], ns, npx)
     u_out = dev.read("sr_uout", (ns, D)).astype(np.float64)
     p_out = dev.read("sr_pout", (npx, D)).astype(np.float64)
+    kout_out = model.motif_embedding().astype(np.float64)
     print(f"propagate(spatial+dna) u rel {rel(u_out, u_ref):.2e} "
-          f"p rel {rel(p_out, p_ref):.2e}")
+          f"p rel {rel(p_out, p_ref):.2e} kout rel {rel(kout_out, kout_ref):.2e}")
     assert rel(u_out, u_ref) < REL and rel(p_out, p_ref) < REL
+    assert rel(kout_out, kout_ref) < REL
 
     # 2. the analytic gradient against central differences on the objective
     dE_a, dK_a = _grads(E0, K0, *args)

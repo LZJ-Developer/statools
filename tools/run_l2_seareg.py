@@ -79,7 +79,7 @@ def run_single(case, epochs, *, gpu=0, shards=None, pn_r=None, seed=1234, dim=64
                             **({"kmer": model.kmer} if nk else {}))
     if g["dna"] is not None:
         src, dst, att = _coo(g["dna"])
-        model.set_dna(src, dst, att * np.float32(g["rd"]))
+        model.set_dna(src, dst, att, g["rd"])
         deg = g["motif_deg"].astype(np.float64)
         w = np.maximum(deg, 1.0) ** dna_alpha
         w = w / (w.mean() + 1e-12)
@@ -150,9 +150,15 @@ def run_single(case, epochs, *, gpu=0, shards=None, pn_r=None, seed=1234, dim=64
         model.use_graph(full)
         model.propagate()
         dev.sync()
+        extra = {}
+        if nk:
+            # kout = k1 + k2 (upstream's propagated motif table) and the motif
+            # table itself, the two arrays the regulatory readout consumes
+            extra = {"motif": model.motif_embedding(),
+                     "motif_ego": dev.read("sr_kmer", (nk, dim))}
         np.savez_compressed(export, spot=dev.read("sr_uout", (ns, dim)),
                             peak=dev.read("sr_pout", (npx, dim)),
-                            spots=g["spots"], labels=g["labels"])
+                            spots=g["spots"], labels=g["labels"], **extra)
     return result
 
 

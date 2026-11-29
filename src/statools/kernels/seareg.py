@@ -904,6 +904,11 @@ class LightGCN:
                 "sr_pk1": dev.buf((n_peak + self.n_kmer, dim)),
                 "sr_d1out": dev.buf((n_peak + self.n_kmer, dim)),
                 "sr_rn": dev.buf((self.n_kmer,)),
+                # upstream's k1 = (D [p0; k0])_motif and kout = k1 + k2: the
+                # two propagation outputs the peak block produces for the
+                # motif table. kout is what the motif-activity readout exports.
+                "sr_k1": dev.buf((self.n_kmer, dim)),
+                "sr_kout": dev.buf((self.n_kmer, dim)),
             })
         dev.register(bufs)
         self.t = 0
@@ -1022,13 +1027,28 @@ class LightGCN:
         """Back to the plain two-layer propagation."""
         self.gated = False
 
-    def set_dna(self, src, dst, att):
-        """The normalised peak/motif block adjacency, scaled by ``r_dna``."""
+    def set_dna(self, src, dst, att, rd=1.0):
+        """The normalised peak/motif block adjacency, and upstream's ``r_dna``.
+
+        ``att`` is ``D`` unscaled. ``propagate`` applies ``r_dna`` to the
+        *peak* half of ``D x`` only -- upstream's ``p1 = p1 + r_dna * p1d``
+        next to ``k1 = split(...)[1]`` -- so the motif half, and the motif
+        table's gradient, stay unweighted. Folding ``r_dna`` into the
+        adjacency (which this did) squares it on the second pass and scales
+        the motif gradient by it.
+        """
         if not self.n_kmer:
             raise ValueError("the DNA graph needs the motif table (n_kmer > 0)")
+        self.rd = float(rd)
         self.dna = _CSR(self.dev, src, dst, self.n_peak + self.n_kmer, "sr_d")
-        self.dev.register({"sr_d_att": self.dev.up(
-            np.asarray(att, np.float32)[self.dna.order])})
+        self.dev.register({
+            "sr_d_att": self.dev.up(
+                np.asarray(att, np.float32)[self.dna.order]),
+            # row weights the propagate/backward passes apply to the peak half
+            "sr_rdv": self.dev.up(np.full(
+                self.n_peak + self.n_kmer, self.rd, np.float32)),
+            "sr_rdp": self.dev.up(np.full(self.n_peak, self.rd, np.float32)),
+        })
 
     # ----------------------------------------------------------- primitives
     @contextmanager
@@ -1110,19 +1130,39 @@ class LightGCN:
             self._copy("sr_emb", "sr_pk0", npx * d, src_off=ns * d)
             self._copy("sr_kmer", "sr_pk0", nm * d, dst_off=npx * d)
             self._spmm("sr_d_att", self.dna, "sr_pk0", "sr_d1out", npx + nm)
-            self._add("sr_d1out", "sr_x1", npx * d, dst_off=ns * d)
+            # p1 += r_dna * (D [p0; k0])_peak, and the motif rows here are
+            # k1 = (D [p0; k0])_motif unscaled: upstream hands them to the
+            # second pass and to kout without r_dna.
+            self._rowscale("sr_rdp", "sr_d1out", "sr_pk1", npx * d)
+            self._add("sr_pk1", "sr_x1", npx * d, dst_off=ns * d)
+            self._copy("sr_d1out", "sr_k1", nm * d, src_off=npx * d)
         self._spmm(self.graph.att, self.graph.csr, "sr_x1", "sr_x2", self.n)
         if self.spatial is not None:
             self._spmm("sr_s_att", self.spatial, "sr_x1", "sr_sout", ns)
             self._add("sr_sout", "sr_x2", ns * d, dst_off=0)
         if self.dna is not None:
             self._copy("sr_x1", "sr_pk1", npx * d, src_off=ns * d)
-            self._copy("sr_d1out", "sr_pk1", nm * d, dst_off=npx * d, src_off=npx * d)
+            self._copy("sr_k1", "sr_pk1", nm * d, dst_off=npx * d)
             self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
-            self._add("sr_d1out", "sr_x2", npx * d, dst_off=ns * d)
+            self._rowscale("sr_rdp", "sr_d1out", "sr_pk1", npx * d)
+            self._add("sr_pk1", "sr_x2", npx * d, dst_off=ns * d)
+            # kout = k1 + (D [p1; k1])_motif, both unscaled (model.py:47-53)
+            self._copy("sr_k1", "sr_kout", nm * d)
+            self._add("sr_d1out", "sr_kout", nm * d, src_off=npx * d)
         self._add("sr_x1", "sr_x2", self.n * d)
         self._copy("sr_x2", "sr_uout", ns * d)
         self._copy("sr_x2", "sr_pout", npx * d, src_off=ns * d)
+
+    def motif_embedding(self):
+        """``kout = k1 + k2``: upstream's propagated motif table.
+
+        ``propagate`` computes it on every call; it is export-only (no loss
+        term reads it), so ``backward`` does not treat it as an output. Same
+        shape as the motif table: ``(n_motif, dim)``.
+        """
+        if not self.n_kmer:
+            raise ValueError("the motif embedding needs the motif table")
+        return self.dev.read("sr_kout", (self.n_kmer, self.dim)).copy()
 
     # ------------------------------------------------------------------ loss
     def set_bpr(self, usr, pos, neg, w=None, weight=None):
@@ -1353,7 +1393,10 @@ class LightGCN:
         With every graph symmetric each matmul is its own transpose, so the
         reverse chain is the same matmuls: ``dE = A dX + [S dX_u ; 0]`` with
         ``dX = G + A G + [S G_u ; D [G_p ; 0]]``, and the motif table collects
-        ``D [dX_p ; dk1]``.
+        ``D [dX_p ; dk1]``. ``r_dna`` weights the peak half of both ``D``
+        applications and neither motif half: the first application's motif
+        rows are ``dk1 = r_dna * (D^T [G_p ; 0])_motif``, the second's are the
+        table's own gradient.
         """
         d, ns, npx, nm = self.dim, self.n_spot, self.n_peak, self.n_kmer
         # G, the BPR gradient of the *propagated* embeddings, kept for the two
@@ -1373,13 +1416,17 @@ class LightGCN:
             self._zero("sr_pk1", (npx + nm) * d)
             self._copy("sr_g0", "sr_pk1", npx * d, src_off=ns * d)
             self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
+            # r_dna rides on both halves here: the peak rows enter dX_p, the
+            # motif rows are dk1, which upstream weights the same way
+            self._rowscale("sr_rdv", "sr_d1out", "sr_pk0", (npx + nm) * d)
+            self._copy("sr_pk0", "sr_k1", nm * d, src_off=npx * d)
         # dX = G + A G
         self._spmm(self.graph.att, self.graph.csr, "sr_demb", "sr_t", self.n)
         self._add("sr_t", "sr_demb", self.n * d)
         if self.spatial is not None:
             self._add("sr_sout", "sr_demb", ns * d, dst_off=0)
         if self.dna is not None:
-            self._add("sr_d1out", "sr_demb", npx * d, dst_off=ns * d)
+            self._add("sr_pk0", "sr_demb", npx * d, dst_off=ns * d)
         # dE = A dX
         self._spmm(self.graph.att, self.graph.csr, "sr_demb", "sr_grad", self.n,
                    add=accumulate)
@@ -1387,10 +1434,13 @@ class LightGCN:
             self._spmm("sr_s_att", self.spatial, "sr_demb", "sr_sout", ns)
             self._add("sr_sout", "sr_grad", ns * d, dst_off=0)
         if self.dna is not None:
-            # dk1 is still in the motif rows of sr_d1out; [dX_p ; dk1] is what
-            # the first-layer motif matmul read
-            self._copy("sr_d1out", "sr_pk1", nm * d, dst_off=npx * d, src_off=npx * d)
+            # [r_dna * dX_p ; dk1] is what the first-layer motif matmul read:
+            # r_dna scales the peak *input* rows only, so the motif half of
+            # D [..] is the table's own gradient, unweighted
             self._copy("sr_demb", "sr_pk1", npx * d, src_off=ns * d)
+            self._rowscale("sr_rdp", "sr_pk1", "sr_pk0", npx * d)
+            self._copy("sr_pk0", "sr_pk1", npx * d)
+            self._copy("sr_k1", "sr_pk1", nm * d, dst_off=npx * d)
             self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
             self._add("sr_d1out", "sr_grad", npx * d, dst_off=ns * d)
             # with several batches per step the motif table's gradient is a sum
@@ -1427,14 +1477,18 @@ class LightGCN:
             self._zero("sr_pk1", (npx + nm) * d)
             self._copy("sr_g0", "sr_pk1", npx * d, src_off=ns * d)
             self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
-            self._add("sr_d1out", "sr_demb", npx * d, dst_off=ns * d)
+            self._rowscale("sr_rdv", "sr_d1out", "sr_pk0", (npx + nm) * d)
+            self._copy("sr_pk0", "sr_k1", nm * d, src_off=npx * d)
+            self._add("sr_pk0", "sr_demb", npx * d, dst_off=ns * d)
         self._rowlin("sr_gomc", "sr_gw", "sr_gy", "sr_sout", "sr_demb", ns * d)
         self._spmm(self.graph.att, self.graph.csr, "sr_demb", "sr_grad", self.n,
                    add=accumulate)
         self._add("sr_gx", "sr_grad", ns * d)
         if self.dna is not None:
-            self._copy("sr_d1out", "sr_pk1", nm * d, dst_off=npx * d, src_off=npx * d)
             self._copy("sr_demb", "sr_pk1", npx * d, src_off=ns * d)
+            self._rowscale("sr_rdp", "sr_pk1", "sr_pk0", npx * d)
+            self._copy("sr_pk0", "sr_pk1", npx * d)
+            self._copy("sr_k1", "sr_pk1", nm * d, dst_off=npx * d)
             self._spmm("sr_d_att", self.dna, "sr_pk1", "sr_d1out", npx + nm)
             self._add("sr_d1out", "sr_grad", npx * d, dst_off=ns * d)
             if accumulate:

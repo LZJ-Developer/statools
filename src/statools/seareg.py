@@ -11,13 +11,17 @@ module is the host side the tutorials' drivers did by hand for one fixed case:
   coordinates, and (when motifs are supplied) the peak/motif block;
 * run the same schedule the tutorials use (one optimizer step per shard,
   negatives refreshed on a schedule, resharding every 100 epochs);
-* cluster the propagated spot embedding into domains.
+* cluster the propagated spot embedding into domains;
+* when motifs are supplied, propagate them through the peak/motif block the
+  way upstream does -- ``kout = k1 + k2`` -- and report each motif's cosine
+  contrast to every domain (``analysis.py``'s motif branch).
 
-What is *not* here, and why the docstring says so. The motif *hidden layer* the
-authors use for motif activity is not ported, so this tool trains the motif
-table when motifs are supplied (it is part of the model) but does not report a
-per-motif activity. Domains and embeddings are model-inferred; the peak counts
-this tool reads are measured; nothing is imputed.
+``r_dna`` weights the peak half of each ``D`` application only; the motif
+half of the propagation and the motif table's gradient are unweighted, as in
+``model.py``'s ``p1 = p1 + r_dna * p1d`` / ``k1 = split(...)[1]`` pair. Domains
+and embeddings are model-inferred; the peak counts this tool reads are
+measured; nothing is imputed, and the motif contrast is a model readout, not a
+measured binding.
 
 Two input forms, one result, same as every other public tool: an AnnData-like
 object is written in place and returned, a dict of arrays returns a Result.
@@ -72,6 +76,9 @@ class Result:
     labels: np.ndarray
     summary: dict
     provenance: dict
+    # only when the input carried motifs: the propagated motif table, its ego
+    # table, and the per-domain cosine contrast (upstream's analysis.py)
+    motif_activity: Any = None
 
 
 def _package_version() -> str:
@@ -167,10 +174,10 @@ def seareg(
         - The user wants the two-layer spot/peak embedding SEAREG propagates,
           which later questions about a region's open peaks can be read against.
         - The user supplies a peak x motif annotation and wants the motif term
-          included in training.
+          included in training, and each motif's contrast to the domains.
     Not for
-        - Motif *activity* per spot or region: the hidden layer that produces it
-          is not ported; this tool trains the motif table but reports no score.
+        - A measured binding or activity score: the propagated motif table and
+          its per-domain cosine contrast are model readouts, not a measurement.
         - Differential accessibility between two regions: that is a comparison
           on the measured counts, not a model fit; use the region comparison.
         - Imputed accessibility at unobserved peaks: no imputation is produced.
@@ -179,7 +186,12 @@ def seareg(
     Writes
         - ``data.obs['seareg_domain']``: 0-based domain id per spot.
         - ``data.obsm['SEAREG']``: the (n, dim) propagated spot embedding.
-        The array form returns the same two arrays in a :class:`Result`.
+        - ``data.uns['seareg_motif']`` (only when motifs are supplied): the
+          propagated motif table ``kout``, the trained motif table, and the
+          per-domain cosine contrast (``domain``/``mean_in``/``mean_out``/
+          ``delta``), each motif a row.
+        The array form returns the same in a :class:`Result` (the motif block
+        as ``Result.motif_activity``).
 
     The clustering engine is part of the result. ``cluster`` names it
     (``"mclust_eee"``, the tutorials' engine, is the default) and
@@ -247,7 +259,7 @@ def seareg(
         np.maximum(peak_motif_degree, 1e-8) /
         np.maximum(x["peak_degree"], 1e-8)))) * DNA_WEIGHT
 
-    z, training = _train(
+    z, motif_embedding, training = _train(
         x, adj, spatial, dna, motif_deg, rs, rd,
         n_epochs=int(n_epochs), dim=int(dim), seed=int(seed), lr=float(lr),
         decay=float(decay), shards=int(shards), pn_r=int(pn_r),
@@ -255,6 +267,9 @@ def seareg(
 
     labels, clustering = _clustering.cluster(
         _readout(z), n_domains, cluster, name=cluster_name)
+    motif_activity = (None if motif_embedding is None else
+                      _motif_contrast(z, motif_embedding["propagated"],
+                                      labels, motif["n_motif"]))
     # Asked for or chosen: this tool builds no run manifest, so the provenance
     # has to carry that distinction itself.
     n_domains_requested = n_domains
@@ -282,14 +297,23 @@ def seareg(
             "n": int(motif["n_motif"]),
             "edges": int(motif["rows"].size),
             "rd": rd,
-            "activity": "not computed: the motif hidden layer is not ported",
+            "activity": ("propagated kout = (D[p0;k0])_motif + "
+                         "(D[p1;k1])_motif, per-domain contrast against the "
+                         "spot embedding"),
+            # the ids ride with the table they name; they are labels, never
+            # arithmetic
+            "names": None if motif_names is None else [str(v) for v in
+                                                       motif_names],
         }),
         "training": training,
         "evidence": {
             "domains": "model-inferred (SEAREG latent, partitioned at n_domains)",
             "embedding": "model-inferred",
             "peaks": "measured counts; no imputation",
-            "motif_activity": "not available",
+            "motif_activity": ("model-inferred: the propagated motif table and "
+                               "its cosine contrast to each domain; neither is "
+                               "a measured binding"),
+
         },
         "device": training["device"],
     }
@@ -323,9 +347,15 @@ def seareg(
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
 
+    activity = (None if motif_activity is None else {
+        "embedding": motif_embedding["propagated"],
+        "ego": motif_embedding["ego"],
+        **{k: motif_activity[k] for k in ("domain", "mean_in", "mean_out",
+                                          "delta")},
+    })
     if target is None:
         return Result(embedding=z, labels=labels, summary=summary,
-                      provenance=provenance)
+                      provenance=provenance, motif_activity=activity)
     target.obsm["SEAREG"] = z
     target.obs["seareg_domain"] = labels
     target.uns["statools"] = provenance
@@ -334,6 +364,8 @@ def seareg(
     # from the labels; `uns['statools']` stays the provenance shape every tool
     # writes.
     target.uns["seareg"] = summary
+    if activity is not None:
+        target.uns["seareg_motif"] = activity
     return target
 
 
@@ -788,6 +820,36 @@ class _Sampler:
         return neg
 
 
+def _motif_contrast(z, kout, labels, n_motif):
+    """Per-domain motif cosine contrast, upstream ``analysis.py``'s motif branch.
+
+    The spot embedding and the propagated motif table are L2-normalised by
+    row; for each domain the in-domain and out-of-domain centroids of the spot
+    embedding are computed, the motif rows are projected onto each, and
+    ``delta = mean_in - mean_out``. It is the number the authors' downstream
+    regulatory analysis ranks motifs by (``seareg/analysis.py:
+    compute_domain_feature_scores``), not a binding measurement.
+    """
+    def l2(rows):
+        rows = np.asarray(rows, np.float64)
+        return rows / np.maximum(np.linalg.norm(rows, axis=1, keepdims=True),
+                                 1e-12)
+    spots, feats = l2(z), l2(kout)
+    domains = np.unique(labels)
+    mean_in = np.empty((domains.size, int(n_motif)))
+    mean_out = np.empty_like(mean_in)
+    for i, d in enumerate(domains):
+        inside = labels == d
+        mean_in[i] = feats @ spots[inside].mean(0)
+        mean_out[i] = feats @ spots[~inside].mean(0)
+    return {
+        "domain": domains.astype(np.int64),
+        "mean_in": mean_in.astype(np.float32),
+        "mean_out": mean_out.astype(np.float32),
+        "delta": (mean_in - mean_out).astype(np.float32),
+    }
+
+
 def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
            lr, decay, shards, pn_r):
     """The single-slice loop from ``tools/run_l2_seareg.py``, for any section."""
@@ -810,7 +872,7 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
     model = LightGCN(dev, n_spot, n_peak, dim=dim, seed=seed, n_kmer=n_motif,
                      batch_budget_mb=need_mb)
     if dna is not None:
-        model.set_dna(dna[0], dna[1], dna[2] * np.float32(rd))
+        model.set_dna(dna[0], dna[1], dna[2], rd)
         w = np.maximum(motif_deg, 1.0) ** DNA_ALPHA
         w = w / (w.mean() + 1e-12)
         model.set_kmer_reg((DNA_DECAY * w / n_motif).astype(np.float32))
@@ -855,6 +917,12 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
     model.propagate()
     dev.sync()
     z = dev.read("sr_uout", (n_spot, dim)).astype(np.float32)
+    # kout = k1 + k2 (upstream's propagated motif table) and the motif table
+    # itself; both are export-only outputs, None when the run has no motifs
+    motif_embedding = (None if not n_motif else {
+        "propagated": model.motif_embedding().astype(np.float32),
+        "ego": dev.read("sr_kmer", (n_motif, dim)).astype(np.float32),
+    })
 
     steady = history[1:] or history
     steps = sum(r["steps"] for r in steady)
@@ -872,7 +940,7 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
         "device": _device_name(dev),
         "determinism": "seeded tables + sampler; the device path has no atomics",
     }
-    return z, training
+    return z, motif_embedding, training
 
 
 class _CSRView:

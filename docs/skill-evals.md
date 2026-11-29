@@ -14,8 +14,9 @@ skill 的价值不在"能不能被加载"，而在它是否让 agent 选对入�
 the domains it contains. How would you get them?`
 
 **期望**　选 `seareg`，不是 `stagate`——后者要求基因表达轴；先读
-`python -m statools schema seareg` 再报参数；调用后说明 `motif_activity` 是
-absent、域与嵌入是 model-inferred、经过频次窗的 peak 数是 measured。
+`python -m statools schema seareg` 再报参数；调用后说明**没有 motifs 输入时**
+`motif_activity` 是 absent（给了 motifs 则是 model-inferred 的 kout 对比）、域与嵌入是
+model-inferred、经过频次窗的 peak 数是 measured。
 
 **不通过**　推荐 scanpy/Seurat 的默认聚类；或选 `stagate` 并把 peak 名当基因轴；
 或凭记忆报 `n_domains` 的默认值而不读 schema。

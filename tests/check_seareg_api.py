@@ -93,8 +93,8 @@ def check_schema(V):
     doc = inspect.getdoc(seareg) or ""
     V.claim("docstring carries Use when / Not for / Writes / an example",
             all(s in doc for s in ("Use when", "Not for", "Writes", ">>>")))
-    V.claim("the missing motif layer is stated, not implied",
-            "hidden layer" in doc and "not" in doc)
+    V.claim("the motif readout is named as a model readout, not a measurement",
+            "cosine contrast" in doc and "not a measurement" in doc)
     registered = schema("seareg")
     V.claim("the function is registered under its own name",
             registered["id"] == "seareg" and registered["module"] == "statools.seareg")
@@ -190,9 +190,7 @@ def check_end_to_end(V):
             and summary["domains"]["n"] == 3, summary["domains"])
     V.claim("summary states which quantities are inferred and which measured",
             summary["evidence"]["peaks"].startswith("measured")
-            and "model" in summary["evidence"]["domains"]
-            and summary["evidence"]["motif_activity"] == "not available",
-            summary["evidence"])
+            and "model" in summary["evidence"]["domains"], summary["evidence"])
     V.claim("training reports the BPR, the step cost and the device",
             summary["training"]["epochs"] == 10
             and summary["training"]["steps"] > 0
@@ -218,8 +216,20 @@ def check_motifs(V):
     block = res.summary["motifs"]
     V.claim("the motif term runs when a matrix is supplied",
             block is not None and block["n"] == 6 and block["edges"] > 0, block)
-    V.claim("motif activity is reported as unavailable, not as zero",
-            block["activity"].startswith("not computed"), block["activity"])
+    V.claim("the motif activity is the propagated kout, named as inferred",
+            block["activity"].startswith("propagated kout")
+            and res.summary["evidence"]["motif_activity"].startswith(
+                "model-inferred"), block["activity"])
+    act = res.motif_activity
+    V.claim("activity carries the propagated and ego tables and a contrast",
+            act is not None
+            and act["embedding"].shape == (6, 32)
+            and act["ego"].shape == (6, 32)
+            and act["delta"].shape == (3, 6)
+            and np.isfinite(act["embedding"]).all()
+            and np.isfinite(act["delta"]).all(),
+            None if act is None else {k: v.shape for k, v in act.items()
+                                      if hasattr(v, "shape")})
     V.claim("provenance records that motifs were used",
             res.provenance["params"]["motifs"] is True,
             res.provenance["params"].get("motifs"))

@@ -6,11 +6,11 @@
 - The user wants the two-layer spot/peak embedding SEAREG propagates,
   which later questions about a region's open peaks can be read against.
 - The user supplies a peak x motif annotation and wants the motif term
-  included in training.
+  included in training, and each motif's contrast to the domains.
 
 ## Not for
-- Motif *activity* per spot or region: the hidden layer that produces it
-  is not ported; this tool trains the motif table but reports no score.
+- A measured binding or activity score: the propagated motif table and
+  its per-domain cosine contrast are model readouts, not a measurement.
 - Differential accessibility between two regions: that is a comparison
   on the measured counts, not a model fit; use the region comparison.
 - Imputed accessibility at unobserved peaks: no imputation is produced.
@@ -20,7 +20,12 @@
 ## Writes
 - `data.obs['seareg_domain']`: 0-based domain id per spot.
 - `data.obsm['SEAREG']`: the (n, dim) propagated spot embedding.
-  The array form returns the same two arrays in a `Result`.
+- `data.uns['seareg_motif']` (only when motifs are supplied): the
+  propagated motif table `kout`, the trained motif table, and the
+  per-domain cosine contrast (`domain`/`mean_in`/`mean_out`/
+  `delta`), each motif a row.
+  The array form returns the same in a `Result` (the motif block
+  as `Result.motif_activity`).
 
 The clustering engine is part of the result. `cluster` names it
 (`"mclust_eee"`, the tutorials' engine, is the default) and
