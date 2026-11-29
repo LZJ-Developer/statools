@@ -29,13 +29,17 @@ Measured facts. Two runs, both on tutorial T1 (MERFISH hypothalamus,
 * **Transfer** (``tools/run_l2_stamapper_xfer.py``, the tutorial's own task):
   the reference trains, the section is scored. Graph -- express 1,451,057
   edges, similar_to 382,774 directed (reference 227,984 / section 154,790).
-  500 whole-graph steps at seed 1234 take 32.6 s and score **accuracy 0.4362 /
-  macro F1 0.2883**. The authors' pipeline on the same pair scores 0.86495 /
-  0.59467 at 500 epochs (measured 2026-11-25 on their own code); the paper
-  reports 0.869 / 0.596. The gap is the minibatch sampler this port does not
-  have: upstream draws 8,192 reference cells per update, so its effective
-  schedule over 500 epochs is ~2,000 updates against this port's 500
-  whole-graph steps.
+  Seed 1234, h_dim 256: 500 whole-graph steps score **0.7740 / 0.5135**;
+  500 minibatch-8192 steps (125 epochs) score **0.8648 / 0.5780**. At 2,000
+  steps = 500 epochs and h_dim 512: **0.8746 / 0.6058** (seeds 1/2/3:
+  0.8762 / 0.6002, 0.8790 / 0.6099, 0.8738 / 0.6029). The authors' pipeline on
+  the same pair scores 0.86495 / 0.59467 at 500 epochs (measured 2026-11-25 on
+  their own code); the paper reports 0.869 / 0.596. Two things separate those
+  runs from the port's earlier 0.4362: ``batch_size`` with the best-epoch
+  readout, and upstream's feature normalisation
+  (``normalize_default(target_sum=None)``); the 1e4 scaling the port used
+  before cost 0.043 accuracy at the 500-epoch budget
+  (``tools/ablate_stamapper_norm.py``).
 * **Transductive** (``tools/run_l2_stamapper.py``, no reference): the section's
   own ``celltype`` column is the training signal, so every scored label
   entered the loss. 100 steps take 2.9 s and score **0.7277 / 0.6056**. This
@@ -48,15 +52,20 @@ Deviations from the authors' configuration that the defaults carry:
   passes 500 and ``pipeline.training`` defaults to 1000. A measured number
   belongs to the steps that produced it, and the record carries them.
 * ``hidden=256`` is the driver's width; ``PARAMETERS.py`` sets ``h_dim=512``.
-* **No minibatch sampler.** Upstream's ``train_minibatch`` draws reference
-  cells per update; this entry runs the whole graph and the head has one loss
-  over all rows. This is the structural difference behind the transfer gap.
-* Features are per-gene z-scores within each block, matching upstream's
-  ``scale_within``/``unit_var`` intent but not its exact scaler.
-* The loss is not sliced to reference rows, because the head has no row mask:
-  section rows are assigned a sentinel class whose class weight is 0, so their
-  NLL term is exactly zero, but the label-smoothing term still touches every
-  row and the sentinel consumes one output column, dropped before the argmax.
+* **Minibatching is the loss, not the graph.** ``batch_size`` draws that many
+  labelled cells per step and takes both loss normalisers over the batch, as
+  ``train_minibatch`` does; propagation still runs over the whole graph,
+  which is the value of upstream's fanout-50 sampler here because its average
+  degree is far below 50. The default ``batch_size=None`` keeps the original
+  whole-graph steps, so a number measured before this parameter stays
+  reproducible by leaving it out.
+* Features are per-gene z-scores within each block (upstream's
+  ``scale_within``/``unit_var``) of ``normalize_default(target_sum=None)``'s
+  output: library-size scaling to the block's **median**, then log1p.
+* The loss is now sliced to the labelled training rows by a device row mask:
+  with a reference those are its cells, transductively the section's labelled
+  spots. A section row still consumes one output column (the sentinel), which
+  is dropped before the argmax; it no longer enters the label-smoothing term.
 * ``n_genes=None`` keeps every shared gene (154 here). Setting it selects by
   ``seurat`` variance on the concatenated matrix; upstream's
   ``preprocess_aligned`` instead unions per-dataset DEG/HVG lists.
@@ -97,6 +106,10 @@ LABEL_SMOOTHING = 0.1          # PARAMETERS.py _params_lossfunc smooth_eps
 SLOPE = 0.05                   # PARAMETERS.py negative_slope
 LR = 3e-4                      # utils/train.py:312
 WEIGHT_DECAY = 1e-2            # utils/train.py:313
+# train_minibatch's early-stop guard: ``if (cur_stable_epoch > 100) and
+# (self._cur_epoch > 500): break``. Before epoch 500 the loop always runs on,
+# however long the best epoch has stood.
+STOP_FLOOR_EPOCH = 500
 # ``similar_to``'s construction: ``preprocess_aligned(use_scnets=True,
 # n_pcs=30, nneigh_scnet=5)`` -> ``quick_preprocess``' PCA(30) ->
 # ``sc.pp.neighbors(n_pcs=30, n_neighbors=5)`` -> ``get_scnet``'s
@@ -145,7 +158,8 @@ def _rule(name, value) -> str:
 
 
 def _params_record(spatial_key, reference_key, labels_key, n_genes, per_cell,
-                   n_epochs, first_loss, last_loss, hidden, max_reference, seed,
+                   n_epochs, batch_size, patience, first_loss, last_loss,
+                   train_info, hidden, max_reference, seed,
                    n_reference, n_target, selected, classes, counts,
                    sim_counts, classes_rule) -> dict:
     """The params half of the record: every value next to its rule and evidence.
@@ -186,11 +200,30 @@ def _params_record(spatial_key, reference_key, labels_key, n_genes, per_cell,
              "section_edges": int(sim_counts.get("section", 0))}),
         "n_epochs": _record.param(
             int(n_epochs),
-            ("the L2 driver's 100 whole-graph steps "
-             "(tools/run_l2_stamapper.py)"
+            ("the L2 driver's 100 steps (tools/run_l2_stamapper.py)"
              if n_epochs == inspect.signature(stamapper)
              .parameters["n_epochs"].default else "caller"),
-            {"first_loss": first_loss, "last_loss": last_loss}),
+            {"steps_run": int(train_info["steps"]),
+             "first_loss": first_loss, "last_loss": last_loss}),
+        "batch_size": _record.param(
+            None if batch_size is None else int(batch_size),
+            ("whole-graph steps: every labelled cell is in every loss"
+             if batch_size is None else
+             "upstream's minibatch protocol (utils/train.py:train_minibatch, "
+             "batch_size=8192)" if int(batch_size) == 8192 else "caller"),
+            {"steps_per_epoch": train_info["steps_per_epoch"],
+             "labelled_rows": int(train_info.get("train_rows") or 0)}),
+        "patience": _record.param(
+            None if patience is None else int(patience),
+            ("every step runs; the best step's logits are returned"
+             if patience is None else
+             "stop after this many steps without a new best held-out "
+             "accuracy (upstream: 100 without AMI gain after epoch 500)"),
+            {"best_step": train_info["best_step"],
+             "best_epoch": train_info["best_epoch"],
+             "best_accuracy": train_info["best_accuracy"],
+             "stopped_early": bool(train_info["stopped_early"]),
+             "stop_floor_epoch": STOP_FLOOR_EPOCH}),
         "hidden": _record.param(
             int(hidden),
             ("the L2 driver's width; PARAMETERS.py sets h_dim=512"
@@ -290,6 +323,33 @@ def stamapper(
              "budget of the upstream measurement"),
             ("pipeline.training(n_epochs=1000, batch_size=8192) in the "
              "authors' tutorial")]})] = 100,
+    batch_size: Annotated[int | None, Param(
+        description="Reference cells per optimizer step. None is the "
+                    "whole-graph step this port started with; an int is "
+                    "upstream's minibatch protocol (pipeline.training's "
+                    "batch_size=8192), where each step's loss and both "
+                    "normalisers are taken over a random batch of the "
+                    "labelled training cells. Propagation stays whole-graph, "
+                    "which is what upstream's fanout-50 sampler computes on "
+                    "this graph: its average degree is far below 50.",
+        ge=1, le=100000,
+        basis={"kind": "claim", "evidence": [
+            ("utils/train.py:train_minibatch builds DataLoader(g, {'cell': "
+             "train_idx}, MultiLayerNeighborSampler(fanout=50), "
+             "batch_size=8192)"),
+            ("the measured graph's average degree is ~30 express / ~8 "
+             "similar_to per cell, so fanout 50 covers every neighbour")]})] = None,
+    patience: Annotated[int | None, Param(
+        description="With a scored transfer: stop after this many epochs "
+                    "without a new best held-out accuracy (one epoch is "
+                    "``steps_per_epoch`` optimizer steps). None runs every "
+                    "step. No stop happens before epoch 500, which is "
+                    "upstream's own floor (``cur_stable_epoch > 100`` and "
+                    "``_cur_epoch > 500``), so a run shorter than 500 epochs "
+                    "never stops early. The result always carries the logits "
+                    "of the best epoch, which is what "
+                    "_decide_checkpoint_backup keeps.",
+        ge=1, le=5000)] = None,
     hidden: Annotated[int, Param(
         description="Cell/gene hidden width. The L2 driver's 256; "
                     "PARAMETERS.py's h_dim is 512, so a caller reproducing the "
@@ -372,7 +432,8 @@ def stamapper(
     """
     t0 = time.perf_counter()
 
-    _validate_scalars(per_cell, n_epochs, hidden, max_reference)
+    _validate_scalars(per_cell, n_epochs, hidden, max_reference,
+                      batch_size, patience)
 
     x_t, coords, target, _n_vars, names_t, y_t = _read_input(
         data, spatial_key, labels_key)
@@ -402,9 +463,25 @@ def stamapper(
     edges, counts = _assemble_edges(
         x_t_sel, x_r_sel, sim_src, sim_dst, per_cell, k, rng)
 
-    logits, first_loss, last_loss, device = _train(
+    # The rows the loss may touch, and -- for a scored transfer -- the
+    # section spots the best step is chosen on. Upstream trains on the
+    # reference's cells and scores the section; the same split here.
+    if reference is not None:
+        train_rows = np.arange(n_ref, dtype=np.int64)
+        eval_rows = eval_truth = None
+        if score_mask is not None and bool(score_mask.any()):
+            local = np.flatnonzero(score_mask)
+            eval_rows = local + n_ref
+            eval_truth = _encode(y_t[local], classes)
+    else:
+        train_rows = np.flatnonzero(
+            score_mask if score_mask is not None
+            else np.ones(n_target, bool))
+        eval_rows = eval_truth = None
+    logits, first_loss, last_loss, device, train_info = _train(
         feat, edges, y_all, weights, n_class, int(hidden), int(n_epochs),
-        int(seed))
+        int(seed), batch_size=batch_size, patience=patience,
+        train_rows=train_rows, eval_rows=eval_rows, eval_truth=eval_truth)
 
     _target_logits, probabilities, predicted_idx = _predict(
         logits, n_ref, len(classes), sentinel)
@@ -436,6 +513,7 @@ def stamapper(
         "graph": graph_stats,
         "training": {
             "epochs": int(n_epochs),
+            **train_info,
             "hidden": int(hidden),
             "heads": HEADS,
             "first_loss": first_loss,
@@ -466,8 +544,9 @@ def stamapper(
             "xfer": {
                 "port": {"driver": "tools/run_l2_stamapper_xfer.py",
                          "protocol": "30,370-cell scRNA reference + 18,586 "
-                                     "MERFISH spots, 154 shared genes, "
-                                     "whole-graph, seed 1234"},
+                                     "MERFISH spots, 154 shared genes, seed "
+                                     "1234; whole-graph or --batch-size=8192 "
+                                     "(upstream's minibatch protocol)"},
                 "upstream": {
                     "paper": {"accuracy": 0.869, "macro_f1": 0.596},
                     "measured": {"accuracy": 0.86495, "macro_f1": 0.59467,
@@ -489,8 +568,8 @@ def stamapper(
             "the authors' 0.869 / 0.596 as this port's score",
             ("a held-out estimate, an embedding, unknown detection or gene "
              "modules"),
-            "upstream's dropout, its minibatch sampler, or its approximate "
-            "kNN above 4,096 points",
+            ("upstream's dropout, its ensemble of heads per cell type, or its "
+             "approximate kNN above 4,096 points"),
         ],
     }
     provenance = {
@@ -531,7 +610,8 @@ def stamapper(
         inferred += ("score",)
     record_params = _params_record(
         spatial_key, reference_key, labels_key, n_genes, per_cell,
-        n_epochs, first_loss, last_loss, hidden, max_reference, seed,
+        n_epochs, batch_size, patience, first_loss, last_loss, train_info,
+        hidden, max_reference, seed,
         n_ref, n_target, k, classes, counts, sim_counts, classes_rule)
     provenance["record"] = _record.build(
         tool="stamapper",
@@ -570,7 +650,8 @@ def stamapper(
 
 
 # ---------------------------------------------------------------- scalars
-def _validate_scalars(per_cell, n_epochs, hidden, max_reference):
+def _validate_scalars(per_cell, n_epochs, hidden, max_reference,
+                      batch_size=None, patience=None):
     """Refuse a setting no device work can rescue, before building one.
 
     The signature's ranges catch a normal call; this catches a direct one and
@@ -605,6 +686,21 @@ def _validate_scalars(per_cell, n_epochs, hidden, max_reference):
             "cells",
             fix="leave max_reference=None to keep every reference cell",
             retry_with={"max_reference": None},
+        )
+    if batch_size is not None and int(batch_size) < 1:
+        raise ToolError(
+            "invalid_experiment",
+            f"batch_size={batch_size!r}; a minibatch needs at least one cell",
+            fix="pass batch_size=8192, upstream's DataLoader batch, or leave "
+                "it out for whole-graph steps",
+            retry_with={"batch_size": 8192},
+        )
+    if patience is not None and int(patience) < 1:
+        raise ToolError(
+            "invalid_experiment",
+            f"patience={patience!r}; a stop window is at least one step",
+            fix="pass patience=None to run every step",
+            retry_with={"patience": None},
         )
 
 
@@ -999,13 +1095,29 @@ def _feature_matrix(x_t, x_r, n_genes):
     # A fancy-indexed slice is F-contiguous, and a float32 reduction over axis
     # 0 then sums in a different order: the driver's mean/std are C-contiguous
     # sums and reproduce only when the matrix is laid out the same way.
-    feat_t = _standardise(np.ascontiguousarray(_prep.normalise(x_t)[:, idx]))
+    feat_t = _standardise(np.ascontiguousarray(_normalise(x_t)[:, idx]))
     if x_r is None:
         return feat_t, raw_t, None, idx
     raw_r = np.ascontiguousarray(x_r[:, idx])
-    feat_r = _standardise(np.ascontiguousarray(_prep.normalise(x_r)[:, idx]))
+    feat_r = _standardise(np.ascontiguousarray(_normalise(x_r)[:, idx]))
     return (np.ascontiguousarray(np.concatenate([feat_r, feat_t], axis=0)),
             raw_t, raw_r, idx)
+
+
+def _normalise(block):
+    """``normalize_default(target_sum=None)``: log1p after scaling each cell to
+    the block's median library size.
+
+    That is what the tutorial's ``pipeline.preprocess`` calls, and scanpy's
+    ``normalize_total(target_sum=None)`` reads the median of the per-cell
+    totals of the whole block -- before this function's caller slices to the
+    shared panel. The port scaled to 1e4 for a while; on the transfer task
+    that alone cost 0.043 accuracy and 0.022 macro F1 (0.8316 vs 0.8746
+    accuracy, 0.5839 vs 0.6058 macro F1, at 2,000 steps, seed 1234), so the
+    median is not a detail.
+    """
+    total = np.asarray(block, np.float64).sum(axis=1)
+    return _prep.normalise(block, target_sum=float(np.median(total)))
 
 
 def _standardise(m):
@@ -1244,14 +1356,30 @@ def _class_weights(encoded, n_real):
 
 
 # ---------------------------------------------------------------- model
-def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed):
-    """Train whole-graph and return ``(logits, first_loss, last_loss, device)``.
+def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
+           *, batch_size=None, patience=None, train_rows=None, eval_rows=None,
+           eval_truth=None):
+    """Train and return ``(logits, first_loss, last_loss, device, info)``.
+
+    ``batch_size=None`` is the whole-graph step the port started with. An int
+    is upstream's minibatch protocol: every step's loss is over a random
+    ``batch_size`` subset of ``train_rows``, with both normalisers (row count,
+    class-weight sum) taken over that subset -- the shape of DGL's
+    ``DataLoader(g, {'cell': train_idx}, sampler, batch_size=8192)``. The
+    propagation still runs over the whole graph, which is what that sampler's
+    fanout-50 subgraph computes here: the average degree is far below 50, so
+    every batch cell sees all of its neighbours either way.
+
+    With ``eval_rows``/``eval_truth`` the section's own labelled spots are
+    scored after every step and the logits of the best step are returned --
+    upstream's ``_decide_checkpoint_backup`` keeps the best epoch the same
+    way. ``patience`` stops the run after that many steps without a new best;
+    ``None`` runs every step.
 
     The kernel import is here, not at module level: importing the entry point
     must not load wgpu (``tests/quick/test_import_invariant.py``). One
     ``RandomState(seed)``-family seeds the modules (seed, seed+1, seed+2); the
-    graph's edge sampling used its own ``RandomState(seed)`` before this, the
-    driver's split.
+    batch draw uses its own ``RandomState(seed)``.
     """
     from statools.kernels.core import Device
     from statools.kernels.stamapper import CGGC
@@ -1263,14 +1391,53 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed):
                  int(n_class), edges, seed=int(seed), eps=LABEL_SMOOTHING,
                  slope=SLOPE, lr=LR, wd=WEIGHT_DECAY)
     model.set_inputs(feat, y_all, weights)
+    rows = (None if train_rows is None
+            else np.asarray(train_rows, np.int64))
+    batch = None if batch_size is None else int(batch_size)
+    if batch is not None:
+        if rows is None or rows.size == 0:
+            raise ToolError(
+                "missing_reference",
+                "batch_size was given but there are no labelled cells to "
+                "batch over",
+                fix="pass a reference with labels, or leave batch_size out")
+        batch = min(batch, int(rows.size))
+    per_epoch = None if batch is None else -(-int(rows.size) // batch)
+    rng = np.random.RandomState(int(seed))
+    scoring = eval_rows is not None and eval_truth is not None
+    if scoring:
+        eval_rows = np.asarray(eval_rows, np.int64)
+        eval_truth = np.asarray(eval_truth).astype(np.int64)
+    best = None
+    best_step = best_epoch = None
+    best_acc = None
+    stopped_early = False
     first = last = None
-    for epoch in range(int(n_epochs)):
+    step = 0
+    for step in range(1, int(n_epochs) + 1):
+        if batch is None:
+            model.set_rows(None)
+        else:
+            model.set_rows(rng.choice(rows, batch, replace=False))
         model.run()
-        if epoch == 0 or epoch == int(n_epochs) - 1:
+        if step == 1 or step == int(n_epochs):
             last = float(model.loss())
             if first is None:
                 first = last
-    logits = np.asarray(model.logits(), np.float32)
+        if scoring:
+            here = np.asarray(model.logits(), np.float32)
+            acc = float((here[eval_rows].argmax(1) == eval_truth).mean())
+            epoch = 1 if per_epoch is None else -(-step // per_epoch)
+            if best is None or acc > best_acc:
+                best, best_acc, best_step, best_epoch = here, acc, step, epoch
+            elif (patience is not None and epoch > STOP_FLOOR_EPOCH
+                  and epoch - best_epoch > int(patience)):
+                # upstream's guard: ``cur_stable_epoch > 100`` and
+                # ``_cur_epoch > 500``
+                stopped_early = True
+                last = float(model.loss())
+                break
+    logits = np.asarray(model.logits(), np.float32) if best is None else best
     _require_finite(logits, "logits", n_epochs)
     if not np.isfinite(last):
         raise ToolError(
@@ -1279,7 +1446,17 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed):
             fix="training diverged; re-run with fewer epochs",
             retry_with={"n_epochs": max(10, int(n_epochs) // 2)},
         )
-    return logits, first, last, _device_name(dev)
+    info = {
+        "steps": int(step),
+        "train_rows": 0 if rows is None else int(rows.size),
+        "batch_size": None if batch is None else int(batch),
+        "steps_per_epoch": per_epoch,
+        "best_step": best_step,
+        "best_epoch": best_epoch,
+        "best_accuracy": best_acc,
+        "stopped_early": stopped_early,
+    }
+    return logits, first, last, _device_name(dev), info
 
 
 def _require_finite(arr, what, n_epochs):

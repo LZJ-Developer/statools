@@ -521,14 +521,19 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 """
 
 # LabelSmoothingCrossEntropy, mean reduction, weighted NLL.  One thread per row;
-# ROWL[row] = term1 + term2 and DLOGIT is the gradient row.
+# ROWL[row] = term1 + term2 and DLOGIT is the gradient row.  MSK[i] is 1 for the
+# rows in the current batch and 0 elsewhere, so a minibatch step zeroes the
+# rows DGL's neighbour sampler would not have put in the graph; f is the row
+# count and d the weight sum over the same rows (upstream's two normalisers,
+# taken over the batch).
 SM_LSCE = HDR + r"""
-@group(0) @binding(0) var<uniform> p: P;   // a=rows b=cols c=ff(eps) d=ff(W) e=stride
+@group(0) @binding(0) var<uniform> p: P;   // a=rows b=cols c=ff(eps) d=ff(W) e=stride f=ff(n)
 @group(0) @binding(1) var<storage, read> S: array<f32>;
 @group(0) @binding(2) var<storage, read> Y: array<u32>;
 @group(0) @binding(3) var<storage, read> W: array<f32>;
 @group(0) @binding(4) var<storage, read_write> DS: array<f32>;
 @group(0) @binding(5) var<storage, read_write> ROWL: array<f32>;
+@group(0) @binding(6) var<storage, read> MSK: array<f32>;
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   var i: u32 = g.x;
@@ -552,10 +557,11 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     let lse = m + log(s);
     let eps = ff(p.c);
-    let nf = f32(p.a);
+    let nf = ff(p.f);
     let cf = f32(p.b);
     let wy = W[yi];
     let wn = wy / ff(p.d);
+    let keep = MSK[i];
     // sum_c (-log p_c) = C*lse - sum_c logit_c
     var suml: f32 = 0.0;
     c = 0u;
@@ -566,15 +572,15 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     let t1 = eps / (cf * nf) * (cf * lse - suml);
     let t2 = (1.0 - eps) * wn * (lse - S[base + yi]);
-    ROWL[i] = t1 + t2;
+    ROWL[i] = keep * (t1 + t2);
     c = 0u;
     loop {
       if (c >= p.b) { break; }
       let q = exp(S[base + c] - lse);
       var hot: f32 = 0.0;
       if (c == yi) { hot = 1.0; }
-      DS[base + c] = eps / nf * (q - 1.0 / cf)
-                     + (1.0 - eps) * wn * (q - hot);
+      DS[base + c] = keep * (eps / nf * (q - 1.0 / cf)
+                             + (1.0 - eps) * wn * (q - hot));
       c = c + 1u;
     }
     i = i + p.e;
@@ -1266,9 +1272,18 @@ class GATHead:
             "DFG": dev.buf((ng, HC)), "DFC": dev.buf((nc, HC)),
             "DHG": dev.buf((ng, H)), "DHC": dev.buf((nc, H)),
             "YLAB": dev.buf(nc, np.uint32), "WT": dev.buf(C),
+            # 1 for the rows in the loss, 0 for the rest; all ones until a
+            # minibatch step narrows it (see set_rows)
+            "MSK": dev.up(np.ones(nc, np.float32)),
         })
         self.b = b
         self.wsum = 0.0
+        # per-row loss weights and the batch's two normalisers; set_labels and
+        # set_rows keep them in step with the device mask
+        self._y = np.zeros(nc, np.uint32)
+        self._w = np.zeros(C, np.float32)
+        self._rows = nc
+        self._wsum = 0.0
         self.lr, self.wd, self.t = float(lr), float(wd), 0
         self.xg, self.xc = "hg", "hc"
 
@@ -1284,9 +1299,38 @@ class GATHead:
         assert w.shape == (self.C,), w.shape
         q.write_buffer(b["YLAB"], 0, y.tobytes())
         q.write_buffer(b["WT"], 0, w.tobytes())
-        # the batch's own weight sum, the NLL term's normaliser
+        # the batch's own weight sum, the NLL term's normaliser; a full-batch
+        # step has every row in the mask
         self.wsum = float(w[y].sum())
         assert self.wsum > 0.0, "the class weights give every label zero mass"
+        self._y, self._w = y, w
+        self._rows, self._wsum = int(self.n_cell), self.wsum
+        q.write_buffer(b["MSK"], 0,
+                       np.ones(self.n_cell, np.float32).tobytes())
+
+    def set_rows(self, rows):
+        """Restrict the loss to ``rows`` (cell indices); ``None`` restores all.
+
+        DGL's neighbour sampler hands every step a batch of reference cells.
+        The rows outside it contribute nothing to the loss or its gradient,
+        and both normalisers -- the row count and the class-weight sum -- are
+        taken over the batch, which is what upstream's per-batch
+        cross-entropy does. ``set_labels`` must have run: the weight sum is
+        read from the labels and class weights.
+        """
+        if rows is None:
+            mask = np.ones(self.n_cell, np.float32)
+        else:
+            mask = np.zeros(self.n_cell, np.float32)
+            mask[np.asarray(rows, np.int64)] = 1.0
+        rows_n = int(mask.sum())
+        if rows_n == 0:
+            raise ValueError("set_rows was handed an empty batch")
+        wsum = float((self._w[self._y] * mask).sum())
+        if wsum <= 0.0:
+            raise ValueError("the batch's class weights sum to zero")
+        self.dev.queue.write_buffer(self.b["MSK"], 0, mask.tobytes())
+        self._rows, self._wsum = rows_n, wsum
 
     def set_inputs(self, h_gene, h_cell, labels, weights):
         dev, b = self.dev, self.b
@@ -1349,8 +1393,9 @@ class GATHead:
             return
         _ln(dev, cp, ["O", "GAM", "BET", "BS", "XH", "Z", "Y", "RSTD"],
             nc, C, 1e-5, b)
-        dev.dispatch(cp, "sm_lsce", ["Y", "YLAB", "WT", "DLOG", "ROWL"],
-                     U(nc, C, ge, fbits(self.wsum), dev.grid(nc)[1]),
+        dev.dispatch(cp, "sm_lsce", ["Y", "YLAB", "WT", "DLOG", "ROWL", "MSK"],
+                     U(nc, C, ge, fbits(self._wsum), dev.grid(nc)[1],
+                       fbits(float(self._rows))),
                      dev.grid(nc)[0], scope=b)
         dev.dispatch(cp, "sumv", ["ROWL", "LOSS"], U(nc), 1, scope=b)
         if stop in ("forward", "logits"):
@@ -1975,6 +2020,10 @@ class CGGC:
     def set_inputs(self, X, labels, weights):
         self.embed.set_input(X)
         self.head.set_labels(labels, weights)
+
+    def set_rows(self, rows):
+        """Which cells the loss is over this step; ``None`` is the whole graph."""
+        self.head.set_rows(rows)
 
     # ---- the step ------------------------------------------------------
     def forward(self):

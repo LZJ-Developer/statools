@@ -22,6 +22,7 @@ from statools.stamapper import (
     _knn_pattern,
     _label_setup,
     _macro_f1,
+    _normalise,
     _params_record,
     _predict_names,
     _read_input,
@@ -274,14 +275,25 @@ def test_standardise_is_a_per_gene_z_score_and_flattens_a_constant_gene():
     assert np.allclose(z[:, 1], 0.0)
 
 
+def test_normalise_uses_the_block_median_not_a_fixed_target():
+    # sc.pp.normalize_total(target_sum=None) scales each cell to the median of
+    # the block's per-cell totals; the totals after expm1 should be that same
+    # median in every row.
+    x = np.array([[1.0, 3.0], [10.0, 30.0], [2.0, 6.0]], np.float32)
+    median = float(np.median(x.sum(axis=1)))
+    got = _normalise(x)
+    totals = np.expm1(got).sum(axis=1)
+    assert np.allclose(totals, median, rtol=1e-5), (totals, median)
+
+
 def test_feature_matrix_normalises_the_full_panel_before_slicing():
     # Rows have equal totals, but the selected columns' fraction of each row
     # differs; normalising the subset changes the per-row scale and therefore
     # the z-score pattern. The ``seurat`` contract is full-then-slice.
     x = np.array([[1, 0, 9], [0, 1, 9], [2, 0, 8], [0, 2, 8]], np.float32)
     sel = _prep.select_hvg(x, 2, "seurat")
-    want = _standardise(np.ascontiguousarray(_prep.normalise(x)[:, sel]))
-    wrong = _standardise(np.ascontiguousarray(_prep.normalise(x[:, sel])))
+    want = _standardise(np.ascontiguousarray(_normalise(x)[:, sel]))
+    wrong = _standardise(np.ascontiguousarray(_normalise(x[:, sel])))
     got, raw, ref, idx = _feature_matrix(x, None, 2)
     assert np.array_equal(idx, sel)
     assert np.allclose(got, want, atol=1e-6)
@@ -472,7 +484,12 @@ def _params(**over):
     base = {
         "spatial_key": "spatial", "reference_key": "celltype",
         "labels_key": None, "n_genes": None, "per_cell": None,
-        "n_epochs": 100, "first_loss": 2.8431, "last_loss": 1.2465,
+        "n_epochs": 100, "batch_size": None, "patience": None,
+        "first_loss": 2.8431, "last_loss": 1.2465,
+        "train_info": {"steps": 100, "train_rows": 0,
+                       "steps_per_epoch": None, "best_step": None,
+                       "best_epoch": None, "best_accuracy": None,
+                       "stopped_early": False},
         "hidden": 256, "max_reference": None, "seed": 1234,
         "n_reference": 0, "n_target": 120, "selected": 120,
         "classes": ["A", "B"],
@@ -491,8 +508,12 @@ def test_params_record_keeps_the_driver_defaults_and_the_graph_counts():
         "edges": 300, "reference_edges": 0, "section_edges": 300}
     assert "expression 5-NN on 30 PCs" in p["similar_to"]["rule"]
     assert p["n_epochs"]["rule"].startswith("the L2 driver's 100")
-    assert p["n_epochs"]["evidence"] == {"first_loss": 2.8431,
+    assert p["n_epochs"]["evidence"] == {"steps_run": 100,
+                                         "first_loss": 2.8431,
                                          "last_loss": 1.2465}
+    assert p["batch_size"]["value"] is None
+    assert "whole-graph" in p["batch_size"]["rule"]
+    assert p["patience"]["value"] is None
     assert "every non-zero entry" in p["per_cell"]["rule"]
     assert p["per_cell"]["evidence"] == {"express_edges": 500}
     assert p["graph"]["value"]["express_edges"] == 500

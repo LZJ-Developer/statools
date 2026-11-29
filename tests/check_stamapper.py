@@ -92,13 +92,16 @@ def ref_forward(par, dat, dt=np.float64):
     w = np.asarray(dat["w"], dt)
     ylab = dat["y"]
     Wy = w[ylab]
-    Wsum = Wy.sum()
+    # the batch: every row unless a minibatch mask narrows the loss
+    keep = np.asarray(dat.get("mask", np.ones(nc, bool)), bool)
+    nrm = dt(max(int(keep.sum()), 1))
+    Wsum = Wy[keep].sum()
     m = y.max(1, keepdims=True)
     lse = m[:, 0] + np.log(np.exp(y - m).sum(1))
     q = np.exp(y - lse[:, None])
     rows = np.arange(nc)
-    loss = (eps / dt(C) * (C * lse - y.sum(1)).mean()
-            + (1.0 - eps) * (Wy * (lse - y[rows, ylab])).sum() / Wsum)
+    loss = (eps / dt(C) * ((C * lse - y.sum(1))[keep]).sum() / nrm
+            + (1.0 - eps) * (Wy * (lse - y[rows, ylab]))[keep].sum() / Wsum)
     return {"FG": Fg.reshape(ng, HC), "FC": Fc.reshape(nc, HC),
             "EL": el, "ER": er, "S": s, "EX": ex, "DEN": den, "AT": att,
             "O": o, "XH": xh, "Z": z, "Y": y, "Q": q, "LSE": lse,
@@ -123,11 +126,13 @@ def ref_backward(par, dat, fw, dt=np.float64):
     w = np.asarray(dat["w"], dt)
     ylab = dat["y"]
     Wy = w[ylab]
-    Wsum = Wy.sum()
+    keep = np.asarray(dat.get("mask", np.ones(nc, bool)), bool)
+    nrm = dt(max(int(keep.sum()), 1))
+    Wsum = Wy[keep].sum()
     q = fw["Q"]
-    dlog = (eps / dt(nc) * (q - dt(1.0) / dt(C))
-            + (1.0 - eps) * Wy[:, None] / Wsum
-            * (q - np.eye(C, dtype=dt)[ylab]))
+    dlog = keep[:, None] * (eps / nrm * (q - dt(1.0) / dt(C))
+                            + (1.0 - eps) * Wy[:, None] / Wsum
+                            * (q - np.eye(C, dtype=dt)[ylab]))
     db = dlog.sum(0)
     xh = fw["XH"]
     rstd = 1.0 / np.sqrt(((fw["O"] - fw["O"].mean(1, keepdims=True)) ** 2)
@@ -294,6 +299,44 @@ def head_case(rows, dev, case, seed=3, force_splits=None):
           f"   class softmax rows sum(q) - 1 = "
           f"{np.abs(want['Q'].sum(1) - 1).max():.2e}")
     return head, par, dat, want_g
+
+
+def head_mask_case(rows, dev, case, seed=3):
+    """The same head step with the loss restricted to a batch of rows.
+
+    ``set_rows`` zeroes the rows DGL's sampler would not have put in the
+    graph; the two normalisers (row count, class-weight sum) are the batch's.
+    Everything outside the mask must leave the loss's gradient exactly as the
+    full step would for the other rows.
+    """
+    nc, ng = case["hc"].shape[0], case["hg"].shape[0]
+    H, C = case["hg"].shape[1], case["w"].size
+    keep = np.zeros(nc, bool)
+    keep[1::3] = True
+    print(f"\nhead, minibatch mask: {int(keep.sum())}/{nc} rows")
+    head = GATHead(dev, nc, ng, H, 12, C, case["src"], case["dst"], seed=seed,
+                   eps=0.1)
+    head.set_inputs(case["hg"], case["hc"], case["y"], case["w"])
+    head.set_rows(np.flatnonzero(keep))
+    head.run()
+    got_t, got_g, got_loss = head.tensors(), head.grads(), head.loss()
+    par = head.params()
+    dat = dict(case)
+    dat["mask"] = keep
+    want = ref_forward(par, dat)
+    f32 = ref_forward(par, dat, np.float32)
+    want_g = ref_backward(par, dat, want)
+    f32_g = ref_backward(par, dat, ref_forward(par, dat, np.float32),
+                         np.float32)
+    rows.add("loss (masked)", got_loss, float(want["loss"]),
+             float(f32["loss"]))
+    rows.add("d DLOG (masked)", got_t["DLOG"], want_g["DLOG"],
+             f32_g["DLOG"])
+    for k in ("WS", "WD", "AL", "AR", "GAM", "BET", "BS", "hg", "hc"):
+        rows.add("d " + k + " (masked)", got_g[k], want_g[k], f32_g[k])
+    # rows outside the batch carry no gradient
+    assert np.all(got_t["DLOG"][~keep] == 0.0), "masked rows leaked"
+    return head
 
 
 def witness(rows, par, dat, grads, seed=9):
@@ -724,6 +767,9 @@ def main():
     # stacked branch -- the tutorial's graph is the only place S>1 comes up on
     # its own, and a check never runs at that size
     head_case(rows, dev, make_case(seed=1), seed=3, force_splits=4)
+    # a minibatch loss: only the masked rows contribute, and the normalisers
+    # are the batch's
+    head_mask_case(rows, dev, make_case(seed=1), seed=3)
 
     # the composed model: embed -> hidden (twice) -> head -> backward -> Adam.
     # The first case has n_feat > H (GraphConvLayer multiplies before

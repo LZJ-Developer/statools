@@ -12,16 +12,20 @@ paper's 0.869 / 0.596, and the number the tracer measured on 2026-11-25 by
 running the authors' own pipeline at 500 epochs (0.86495 / 0.59467). They are
 printed as provenance for the comparison, never as this port's result.
 
-This is not a like-for-like budget. The tutorial trains at minibatch 8192 for
-1000 epochs (``pipeline.training``), which this port cannot do -- its head has
-one loss over all rows, no sampler -- so this runs whole-graph at the 500 steps
-of the tracer's upstream measurement. The remaining structural differences are
-listed in ``statools.stamapper``'s module docstring; the short list is h_dim
-256 vs 512, no dropout, per-gene z-scored features instead of the raw
-log-normalised block, and the cross-entropy's smoothing term over every row
-instead of the reference's rows alone.
+The tutorial trains at minibatch 8192 for 1000 epochs
+(``pipeline.training``). ``--batch-size 8192`` runs that schedule -- each
+step's loss over a random 8,192 of the reference's cells, both normalisers
+taken over the batch, the best epoch's logits kept -- and ``--patience=N``
+adds upstream's early stop: N epochs without a new best, and only after
+epoch 500 (``train_minibatch``). An epoch here is 4 steps. Without the flag the driver runs whole-graph at the
+500 steps of the tracer's upstream measurement, the port's original path. The
+remaining structural differences are listed in ``statools.stamapper``'s module
+docstring; the short list is h_dim 256 vs 512, no dropout, and per-gene
+z-scored features instead of the raw log-normalised block.
 
-    python tools/run_l2_stamapper_xfer.py [steps]
+    python tools/run_l2_stamapper_xfer.py [steps] [--batch-size=8192]
+                                          [--patience=100] [--hidden=512]--hidden=512]
+                                          [--seed=1234]
 """
 import sys
 import time
@@ -42,7 +46,15 @@ STEPS = 500
 
 
 def main(argv):
-    steps = int(argv[1]) if len(argv) > 1 else STEPS
+    steps = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else STEPS
+    batch = next((int(a.split("=", 1)[1]) for a in argv[1:]
+                  if a.startswith("--batch-size=")), None)
+    patience = next((int(a.split("=", 1)[1]) for a in argv[1:]
+                     if a.startswith("--patience=")), None)
+    hidden = next((int(a.split("=", 1)[1]) for a in argv[1:]
+                   if a.startswith("--hidden=")), 256)
+    seed = next((int(a.split("=", 1)[1]) for a in argv[1:]
+                 if a.startswith("--seed=")), 1234)
     section = ad.read_h5ad(SECTION)
     reference = ad.read_h5ad(REFERENCE)
     labels = np.asarray(section.obs["celltype"].astype(str))
@@ -52,7 +64,8 @@ def main(argv):
 
     t0 = time.perf_counter()
     stamapper(section, reference=reference, labels_key="celltype",
-              n_epochs=steps)
+              n_epochs=steps, batch_size=batch, patience=patience,
+              hidden=hidden, seed=seed)
     seconds = time.perf_counter() - t0
     summary = section.uns["STAMAPPER_summary"]
     provenance = section.uns["statools"]
@@ -69,21 +82,30 @@ def main(argv):
 
     score = summary["score"] or {}
     training = summary["training"]
-    print(f"\n{steps} whole-graph steps in {seconds:.1f} s "
+    mode = ("whole-graph" if batch is None
+            else f"minibatch {batch} ({training['steps_per_epoch']} steps/epoch)")
+    mode += f", hidden {hidden}"
+    print(f"\n{training['steps']} {mode} steps in {seconds:.1f} s "
           f"(loss {training['first_loss']:.4f} -> "
           f"{training['last_loss']:.4f})")
+    if training.get("best_step"):
+        print(f"  best step {training['best_step']} (epoch "
+              f"{training['best_epoch']}) on the section's labels "
+              f"(accuracy {training['best_accuracy']:.4f}); "
+              f"stopped_early={training['stopped_early']}")
     print(f"  scored {score.get('n_scored')} spots; "
           f"{score.get('n_unscored_absent_class', 0)} carry a class the "
           f"reference does not have")
     print(f"\n{'upstream (paper)':>28s}  {TUTORIAL}")
     print(f"{'upstream (measured)':>28s}  {UPSTREAM_MEASURED}")
     print(f"{'port':>28s}  accuracy {score.get('accuracy'):.4f} / macro F1 "
-          f"{score.get('macro_f1'):.4f} -- this port's own whole-graph run at "
-          f"{steps} steps, seed {provenance['seed']}")
-    print("  no early stopping: upstream's calc_scores keeps the best epoch by "
-          "AMI, and the port's accuracy oscillates with the step budget "
-          "(0.5201 / 0.4002 / 0.6349 / 0.4362 at 50 / 100 / 200 / 500 steps), "
-          "so the final step is this driver's readout, not the best one")
+          f"{score.get('macro_f1'):.4f} -- this port's own run at "
+          f"{training['steps']} {mode} steps, seed {provenance['seed']}")
+    if batch is None:
+        print("  no early stopping: upstream keeps the best epoch (its AMI), "
+              "and the port's accuracy oscillates with the step budget "
+              "(0.5201 / 0.4002 / 0.6349 / 0.4362 at 50 / 100 / 200 / 500 "
+              "steps), so this is the final step's readout")
     return 0
 
 

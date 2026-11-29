@@ -30,15 +30,18 @@ from tests import SKIP
 
 # The card's parameter window; the emitted schema must carry exactly this.
 RANGES = {"n_genes": (2, 20000), "per_cell": (1, 1000),
-          "n_epochs": (10, 5000), "hidden": (16, 2048),
+          "n_epochs": (10, 5000), "batch_size": (1, 100000),
+          "patience": (1, 5000), "hidden": (16, 2048),
           "max_reference": (2, 100000)}
 TYPES = {"spatial_key": "str", "reference": "Any", "reference_key": "str",
          "labels_key": "str | None", "n_genes": "int | None",
          "per_cell": "int | None", "n_epochs": "int",
+         "batch_size": "int | None", "patience": "int | None",
          "hidden": "int", "max_reference": "int | None", "seed": "int"}
 DEFAULTS = {"spatial_key": "spatial", "reference": None,
             "reference_key": "celltype", "labels_key": None, "n_genes": None,
-            "per_cell": None, "n_epochs": 100, "hidden": 256,
+            "per_cell": None, "n_epochs": 100, "batch_size": None,
+            "patience": None, "hidden": 256,
             "max_reference": None, "seed": 1234}
 
 
@@ -235,10 +238,18 @@ def check_end_to_end(V):
             and record["params"]["n_epochs"]["rule"] == "caller"
             and isinstance(record["params"]["n_epochs"]["evidence"]
                            ["last_loss"], float)
+            and record["params"]["n_epochs"]["evidence"]["steps_run"] == 10
             and record["params"]["n_genes"]["rule"]
             .startswith("the shared panel")
             and record["params"]["similar_to"]["evidence"]["edges"]
             == prov["graph"]["similar_to_edges"], record["params"])
+    V.claim("a whole-graph call records batch_size=None as the rule it is",
+            record["params"]["batch_size"]["value"] is None
+            and record["params"]["batch_size"]["rule"].startswith("whole-graph")
+            and record["params"]["patience"]["value"] is None
+            and "every step runs" in record["params"]["patience"]["rule"]
+            and record["params"]["patience"]["evidence"]["stopped_early"]
+            is False, record["params"]["batch_size"])
     V.claim("record inputs/outputs are digests with shape and dtype",
             record["inputs"]["x"]["shape"] == [600, 300]
             and len(record["inputs"]["x"]["sha256"]) == 64
@@ -319,6 +330,26 @@ def check_refusals(V):
     else:
         V.claim("a zero edge budget raises invalid_experiment", False, "no error")
 
+    try:
+        stamapper(data, n_epochs=10, per_cell=10, batch_size=0)
+    except ToolError as exc:
+        V.claim("an empty batch raises invalid_experiment",
+                exc.code == "invalid_experiment", exc.code)
+        V.claim("the batch refusal retries with upstream's 8192",
+                exc.retry_with == {"batch_size": 8192}, exc.retry_with)
+    else:
+        V.claim("an empty batch raises invalid_experiment", False, "no error")
+
+    try:
+        stamapper(data, n_epochs=10, per_cell=10, patience=0)
+    except ToolError as exc:
+        V.claim("a zero patience raises invalid_experiment",
+                exc.code == "invalid_experiment", exc.code)
+        V.claim("the patience refusal retries with None",
+                exc.retry_with == {"patience": None}, exc.retry_with)
+    else:
+        V.claim("a zero patience raises invalid_experiment", False, "no error")
+
     # The reference refusals are cheap: they fail before any device work.
     reference = reference_fixture()
     no_labels = {"x": reference["x"], "genes": reference["genes"]}
@@ -377,6 +408,61 @@ def check_reference(V):
             record["params"]["n_reference"])
 
 
+def check_minibatch(V):
+    """One batched transfer: the batch is recorded and the best step wins.
+
+    The reference form is the path upstream trains: the reference cells are
+    the training rows, the section is scored every step, and the returned
+    logits are the best step's -- not the last one's.
+    """
+    data, truth, _labels = fixture()
+    target = dict(data)
+    target["labels"] = np.where(truth == 0, "refA", "refB")
+    reference = reference_fixture()
+    res = stamapper(target, reference=reference, n_epochs=30,
+                    per_cell=10, batch_size=64, patience=8)
+    info = res.summary["training"]
+    V.claim("a 64-cell batch over 120 reference cells is 2 steps per epoch",
+            info["batch_size"] == 64 and info["steps_per_epoch"] == 2
+            and info["train_rows"] == 120 and info["steps"] <= 30, info)
+    V.claim("the run keeps the best step's logits: the section score is that "
+            "step's accuracy",
+            info["best_step"] is not None
+            and info["best_step"] <= info["steps"]
+            and res.summary["score"]["accuracy"] == info["best_accuracy"],
+            (info, res.summary["score"]))
+    V.claim("under the 500-epoch floor a run never stops early",
+            info["steps"] == 30 and info["stopped_early"] is False
+            and info["best_epoch"] is not None, info)
+    record = res.provenance["record"]
+    V.claim("the record carries the caller's batch and the best-step readout",
+            record["params"]["batch_size"]["value"] == 64
+            and record["params"]["batch_size"]["rule"] == "caller"
+            and record["params"]["batch_size"]["evidence"]
+            ["steps_per_epoch"] == 2
+            and record["params"]["patience"]["value"] == 8
+            and record["params"]["patience"]["evidence"]["best_accuracy"]
+            == info["best_accuracy"]
+            and record["params"]["patience"]["evidence"]["stop_floor_epoch"]
+            == 500, record["params"]["batch_size"])
+    V.claim("both minibatch normalisers are the batch's: the loss is finite "
+            "and the probabilities still normalise",
+            np.isfinite(res.probabilities).all()
+            and np.allclose(res.probabilities.sum(axis=1), 1.0, atol=1e-5),
+            res.probabilities.sum(axis=1)[:5])
+    # patience=1 stops one epoch after the best -- but only once epoch 500
+    # has passed, so the budget has to reach into the second half of that
+    # floor's window: 121 rows at 61 per step is 2 steps per epoch
+    quick = stamapper(target, reference=reference, n_epochs=1006, per_cell=10,
+                      batch_size=61, patience=1)
+    q = quick.summary["training"]
+    V.claim("patience=1 stops one epoch past the best, and never before "
+            "epoch 500",
+            q["stopped_early"] is True and 1000 < q["steps"] < 1006
+            and -(-q["steps"] // 2) > 500
+            and q["best_epoch"] < -(-q["steps"] // 2), q)
+
+
 def check_in_place(V):
     class Fake:
         """Only the attributes the contract names; no anndata import."""
@@ -421,6 +507,8 @@ def main():
     check_refusals(V)
     print("reference form")
     check_reference(V)
+    print("minibatch transfer")
+    check_minibatch(V)
     print("end to end (object form)")
     check_in_place(V)
     passed = V.n - V.failed
