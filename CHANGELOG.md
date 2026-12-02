@@ -3,6 +3,27 @@
 所有值得注意的变化都记在这里。格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- `seareg_regulatory` 补上 Fig. 6 用到的**实测计数读数**，案例分析因此不再依赖
+  主机脚本：
+  - `peak_contrast`：区域 A 减区域 B 的逐 peak 差异（每 spot 以自身全轴总量做
+    CPM、再 log1p，零值留在均值里），返回 `delta` 与按差值排序的 `table`；
+  - `interval_map` / `domain_profiles` / `shaped_profiles` / `profile_correlation` /
+    `match_domains`：两切片共享区间的域谱匹配与置换零（`centered`/`ranked`/`mean`）；
+  - `rank_agreement`：与配准无关的 Spearman 一致性；
+  - `umeyama` / `initial_fit` / `icp` / `coherence` / `register_sections`：相似变换
+    配准，残差按固定切片的实测 spot pitch 报告，迁移标签做邻域一致性与置换零。
+  这些是纯 numpy（kNN 优先用已可选的 scipy KD-tree，没有则分块暴力扫描），
+  不进设备、不依赖 torch。
+- `tests/check_seareg_readouts.py` 用 P22 的已发布数字做**对拍**：peak 排名与
+  差值、配准的 scale/残差/一致性、`centered` 域谱相关，17 行全部与记录一致
+  （`--perms 200` 另对拍置换零）。它暴露并固化了一处口径：图的 profile 匹配
+  记录用的是**CPM 均值**（脚本 docstring 写的是 CPM-log，代码没有取对数），
+  因此 `domain_profiles` 默认 `log_cpm=False`，与图上数字同口径。
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

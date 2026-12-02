@@ -11,8 +11,14 @@ ported: it needs external evidence tables, which this package does not carry.
 import numpy as np
 
 from statools.seareg_regulatory import (
+    domain_profiles,
+    interval_map,
     interval_support,
+    match_domains,
+    peak_contrast,
+    rank_agreement,
     region_contrast,
+    register_sections,
     take_distal,
 )
 
@@ -116,3 +122,113 @@ def test_interval_support_reports_counts():
                                   ("chr3", 0, 50)])
     assert got["n_candidate"] == 2 and got["n_subject"] == 3
     assert got["n_supported"] == 1 and got["fraction"] == 0.5
+
+
+# ------------------------------------------- measured-count region readouts
+def test_peak_contrast_uses_each_spots_own_library():
+    # Two spots, equal depth, one peak each: the target's peak is fully on,
+    # the reference's is not, so the delta is log1p(1e4) and its negative.
+    x = np.array([[10.0, 0.0, 0.0], [0.0, 10.0, 0.0]])
+    got = peak_contrast(x, [0], [1], names=["p0", "p1", "p2"], n_top=3)
+    assert got["cohorts"] == {"a": 1, "b": 1}
+    assert np.allclose(got["delta"], [np.log1p(1e4), -np.log1p(1e4), 0.0])
+    assert got["table"][0]["peak"] == "p0"
+    assert got["table"][0]["dlog"] == round(float(np.log1p(1e4)), 3)
+    # Library sizes differ per spot: a spot normalises by its own total.
+    y = np.array([[20.0, 0.0], [0.0, 5.0]])
+    assert np.allclose(peak_contrast(y, [0], [1])["delta"],
+                       [np.log1p(1e4), -np.log1p(1e4)])
+    # Reference=None compares against every other spot.
+    rest = peak_contrast(x, [0], None)
+    assert rest["cohorts"] == {"a": 1, "b": 1}
+    _refused(lambda: peak_contrast(x, [0], [0]), "share")
+
+
+def test_peak_contrast_accepts_a_tocoo_object():
+    class Coo:
+        def __init__(self):
+            self.row = np.array([0, 1])
+            self.col = np.array([0, 1])
+            self.data = np.array([10.0, 10.0])
+            self.shape = (2, 2)
+
+        def tocoo(self):
+            class C:
+                pass
+            c = C()
+            c.row, c.col, c.data, c.shape = (self.row, self.col,
+                                             self.data, self.shape)
+            return c
+
+    got = peak_contrast(Coo(), [0], [1])
+    assert np.allclose(got["delta"], [np.log1p(1e4), -np.log1p(1e4)])
+
+
+def test_interval_map_takes_the_largest_overlap_above_the_threshold():
+    src = ["chr1-100-200", "chr1-150-260", "chr2-0-50"]
+    dst = ["chr1-105-190", "chr2-0-50", "chr1-1000-1100", "not-a-peak"]
+    ia, ib = interval_map(src, dst)
+    # first target: best overlap is src[0] (85 of 85); chr2 exact
+    assert ia.tolist() == [0, 2] and ib.tolist() == [0, 1]
+    # a 40bp overlap of a 95bp narrower interval is below 50 %
+    assert interval_map(["chr1-100-200"], ["chr1-160-260"])[0].size == 0
+
+
+def test_domain_profiles_are_per_domain_means_of_cpm():
+    x = np.array([[10.0, 0.0], [0.0, 10.0]])
+    p = domain_profiles(x, np.array([0, 1]))
+    assert p.shape == (2, 2)
+    # default is the figure's arithmetic: scaled counts, no log
+    assert np.allclose(p[0], [1e4, 0.0])
+    assert np.allclose(p[1], [0.0, 1e4])
+    # log_cpm=True is the scale peak_contrast uses
+    q = domain_profiles(x, np.array([0, 1]), log_cpm=True)
+    assert np.allclose(q[0], [np.log1p(1e4), 0.0])
+    _refused(lambda: domain_profiles(x, np.array([0])), "labels for")
+
+
+def test_match_domains_recovers_a_permuted_correspondence():
+    n = 40
+    lab_a = np.repeat([0, 1], 20)
+    lab_b = np.repeat([1, 0], 20)
+    xa = np.zeros((n, 4))
+    xb = np.zeros((n, 4))
+    xa[lab_a == 0, 0] = 10.0
+    xa[lab_a == 1, 1] = 10.0
+    xb[lab_b == 0, 0] = 10.0
+    xb[lab_b == 1, 1] = 10.0
+    names = ["chr1-0-10", "chr1-20-30", "chr1-40-50", "chr1-60-70"]
+    got = match_domains(xa, lab_a, xb, lab_b, names, names, n_perm=5,
+                        min_intervals=3)
+    assert got["shared_intervals"] == 4
+    assert got["best"] == {0: 0, 1: 1}
+    assert np.allclose(got["observed"], [1.0, 1.0])
+
+
+def test_rank_agreement_is_spearman():
+    assert rank_agreement([1.0, 2.0, 3.0], [3.0, 2.0, 1.0]) == -1.0
+    assert rank_agreement([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]) == 1.0
+    assert rank_agreement([1.0, 2.0], [1.0, 2.0]) is None
+    _refused(lambda: rank_agreement([1.0], [1.0, 2.0]), "values")
+
+
+def test_register_sections_recovers_a_known_similarity_transform():
+    rng = np.random.default_rng(0)
+    fixed = rng.normal(size=(300, 2)) * 20.0
+    theta = np.radians(20.0)
+    rot = np.array([[np.cos(theta), -np.sin(theta)],
+                    [np.sin(theta), np.cos(theta)]])
+    moving = 2.0 * (fixed @ rot.T) + np.array([3.0, -1.0])
+    labels = (fixed[:, 0] > 0).astype(np.int64) * 2 + (fixed[:, 1] > 0)
+    got = register_sections(moving, fixed, labels, n_perm=3)
+    # the fit maps moving onto fixed, so its scale is the inverse of 2
+    assert abs(got["numbers"]["scale"] - 0.5) < 1e-6
+    assert abs(abs(got["numbers"]["rotation_deg"]) - 20.0) < 1e-3
+    assert got["numbers"]["residual_in_pitches"] < 1e-6
+    assert got["landed"]
+
+
+def test_register_sections_refuses_a_length_mismatch():
+    _refused(lambda: register_sections(np.zeros((3, 2)), np.zeros((4, 2)),
+                                       np.zeros(3, np.int64)),
+             "labels for")
