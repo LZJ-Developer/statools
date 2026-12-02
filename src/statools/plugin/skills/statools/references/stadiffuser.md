@@ -9,6 +9,10 @@
   judge whether either half trained.
 - The user asks whether a generator is merely a coordinate lookup: the
   real latent is returned next to the sampled one for that comparison.
+- The user wants a draw at coordinates the models did not see -- a new
+  slice, a denser grid, an oblique section through a stack: pass
+  `sample_coords`. A three-column `coords` uses upstream's
+  `sinusoidal3d` conditioning, so the stack's z enters the model.
 
 ## Not for
 - Denoising the measured spots: the sample is a fresh draw at the input
@@ -18,10 +22,11 @@
   no `n_domains` and no ARI; use stagate or stamarker for domains.
 - Spatially variable genes: use stavag, which tests genes against
   coordinates and reports a p-value.
-- A 3-D stack or a section far larger than 3,431 spots: the
-  `sinusoidal3d` conditioning is not ported, and the autoencoder's
-  attention is dense over spots (n x n buffers), while upstream's
-  mini-batch path is not part of this entry.
+- A section far larger than 3,431 spots: the autoencoder's attention
+  is still dense over spots (n x n buffers), so memory grows
+  quadratically and upstream's mini-batch path is not part of this
+  entry. A 3-D stack is supported as long as its whole spot count
+  stays inside that budget.
 
 ## Writes
 - `data.obsm['STADIFFUSER']`: the `(n_spots, 32)` sampled latent.
@@ -36,6 +41,10 @@
 - `data.uns['STADIFFUSER_summary']`: the same summary the array form
   returns -- both loss traces, the in-sample recon Pearson, the graph
   statistics and what is model-inferred.
+- `data.uns['STADIFFUSER_query']` (only when `sample_coords` is
+  given): the coordinates, the fresh latent draw and the decoded
+  expression at those points, with the query graph's statistics. It
+  is a draw, not measured expression at those points.
 - `data.uns['statools']`: the provenance and the run record.
   The array form returns the same arrays in a `StadiffuserResult`.
 
@@ -209,8 +218,8 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 
 | name | type | default | range | what it is |
 | --- | --- | --- | --- | --- |
-| `data` | Any | required |  | AnnData-like object with obs/obsm/layers and spot coordinates, or a dict with 'x' (n x G float32 counts), 'coords' (n x 2), and optionally 'genes'. |
-| `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. Exactly two columns are used. |
+| `data` | Any | required |  | AnnData-like object with obs/obsm/layers and spot coordinates, or a dict with 'x' (n x G float32 counts), 'coords' (n x 2, or n x 3 for a stack), and optionally 'genes'. |
+| `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. Two columns (x/y) or three (x/y/z, the third being the section's z) are read; more are refused. |
 | `radius` | int | `150` | 1 .. 1000 | Radius-graph cutoff in coordinate units. The default is the tutorial's rad_cutoff=150 on Visium pixels, where the L2 run's graph is edge-for-edge identical to the tutorial's uns['spatial_net']; on another platform 150 may be the wrong unit and the graph is refused with a radius measured on this slice instead. |
 | `n_epochs` | int | `30` | 10 .. 5000 | Autoencoder epochs. The default is the L2 driver's tracer (30), whose measured reconstruction is 0.005; the row's 0.111 is at 2,000 epochs, so raise this for a usable latent rather than reading the default as a quality number. |
 | `n_denoise_steps` | int | `100` | 1 .. 5000 | Training batches for the denoiser, one batch per step (all spots). 100 is the L2 driver's measured budget; the authors' cli runs 1,000 epochs of NeighborLoader batches. |
@@ -218,6 +227,8 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 | `n_hvg` | int | `3000` | 500 .. 10000 | Genes the autoencoder, the denoiser and the sampled matrix cover; clamped to the input's gene count. Columns outside this set are not modelled. |
 | `hvg_flavor` | str | `seurat` | seurat, seurat_v3 | 'seurat' ranks normalised variance and needs only numpy; 'seurat_v3' ranks raw counts with scanpy's LOESS and needs statools[prep]. The L2 row was measured with 'seurat'. |
 | `division` | float | `125.0` | 1.0 .. 10000.0 | Divisor that turns coordinates into the denoiser's positional codes: q = round((coord - per-axis min) / division), which must stay inside the 1000-row table. The default is the tutorial's value on Visium pixels; another unit is refused with a division measured on this slice. |
+| `z_division` | float | None | None | 1.0 .. 10000.0 | Divisor for the third coordinate of a 3-D stack; None uses `division` for every axis. Upstream's 3-D card takes a separate --new-spatial-z-division because the section spacing is not the pixel spacing. |
+| `sample_coords` | typing.Any | None | None |  | Coordinates to draw at with the trained models -- an (m x 2) or (m x 3) array in the same frame as the input, e.g. a new slice, a grid, or an oblique section's points. None samples at the input's own spots. Upstream's pipeline.simulate takes spatial_coord the same way. |
 | `seed` | int | `1234` |  | Seed for the autoencoder weights, the denoiser weights, the training noise draws and the sampling noise; same-seed runs repeat on this device path. |
 
 ## Choosing the defaults
@@ -231,6 +242,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `n_hvg` -- no computable basis; name the evidence: the tutorial h5ad already carries 3,000 HVGs; tools/run_l2_stadiffuser.py prepares 3,000 with stagate._prepare(..., 'seurat'); the L2 row's 0.111 is a 3,000-gene number.
 - `hvg_flavor` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py calls _prepare(..., 'seurat'); the tutorial's h5ad arrives already subset to 3,000 HVGs.
 - `division` -- no computable basis; name the evidence: stadiffuser/cli.py --new-spatial-division defaults to 125; tools/run_l2_stadiffuser.py quantizes with division 125 and prints the largest code against pos_enc's 1000 rows.
+- `z_division` -- no computable basis; name the evidence: stadiffuser/cli.py --new-spatial-z-division is read only when --denoiser-3d is on, and quantize_coordination applies it to the third axis alone.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py constructs RandomState(1234) and uses it for both halves.
 
 ## The tutorial's path

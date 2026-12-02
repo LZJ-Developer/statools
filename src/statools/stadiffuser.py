@@ -53,7 +53,14 @@ Deviations from the authors' configuration, all recorded
   sampling (``utils.MinMaxNormalize``), and that normalisation is not in the
   measured protocol;
 * every step sees all spots through one fixed graph and one fixed coordinate
-  table, where upstream uses ``NeighborLoader`` mini-batches;
+  table, where upstream uses ``NeighborLoader`` mini-batches. The sampler can
+  draw at new coordinates (``sample_coords``) by building a second graph and
+  positional table from the trained weights, which is the ``simulate`` path's
+  degree of freedom but not its mini-batching;
+* three-column coordinates use upstream's ``sinusoidal3d`` split (10/10/12
+  channels at 32, ``modules.SpatialEncoding3D``) and its separate z divisor
+  (``cli.py --new-spatial-z-division``). Both are transcribed from the source;
+  no torch run of the 3-D card was scored against this port;
 * the budget defaults are the L2 driver's (30 autoencoder epochs, 100 denoiser
   steps), not the authors' ``cli.py`` defaults (500 and 1,000).
 
@@ -125,6 +132,9 @@ class StadiffuserResult:
     gene_index: np.ndarray
     summary: dict
     provenance: dict
+    # only when ``sample_coords`` was given: the draw at those coordinates,
+    # with the graph those coordinates make. ``None`` means no query was run.
+    query: dict | None = None
 
 
 def _package_version() -> str:
@@ -237,11 +247,13 @@ def stadiffuser(
     data: Annotated[Any, Param(
         description="AnnData-like object with obs/obsm/layers and spot "
                     "coordinates, or a dict with 'x' (n x G float32 counts), "
-                    "'coords' (n x 2), and optionally 'genes'.")],
+                    "'coords' (n x 2, or n x 3 for a stack), and optionally "
+                    "'genes'.")],
     *,
     spatial_key: Annotated[str, Param(
         description="obsm key holding the spot coordinates, in the slice's own "
-                    "coordinate units. Exactly two columns are used.")] = "spatial",
+                    "coordinate units. Two columns (x/y) or three (x/y/z, the "
+                    "third being the section's z) are read; more are refused.")] = "spatial",
     radius: Annotated[int, Param(
         description="Radius-graph cutoff in coordinate units. The default is "
                     "the tutorial's rad_cutoff=150 on Visium pixels, where the "
@@ -313,6 +325,22 @@ def stadiffuser(
             ("stadiffuser/cli.py --new-spatial-division defaults to 125"),
             ("tools/run_l2_stadiffuser.py quantizes with division 125 and "
              "prints the largest code against pos_enc's 1000 rows")]})] = DIVISION,
+    z_division: Annotated[float | None, Param(
+        description="Divisor for the third coordinate of a 3-D stack; None "
+                    "uses `division` for every axis. Upstream's 3-D card "
+                    "takes a separate --new-spatial-z-division because the "
+                    "section spacing is not the pixel spacing.",
+        ge=1.0, le=10000.0, unit="coordinate units",
+        basis={"kind": "claim", "evidence": [
+            ("stadiffuser/cli.py --new-spatial-z-division is read only when "
+             "--denoiser-3d is on, and quantize_coordination applies it to "
+             "the third axis alone")]})] = None,
+    sample_coords: Annotated[Any | None, Param(
+        description="Coordinates to draw at with the trained models -- an "
+                    "(m x 2) or (m x 3) array in the same frame as the input, "
+                    "e.g. a new slice, a grid, or an oblique section's points. "
+                    "None samples at the input's own spots. Upstream's "
+                    "pipeline.simulate takes spatial_coord the same way.")] = None,
     seed: Annotated[int, Param(
         description="Seed for the autoencoder weights, the denoiser weights, "
                     "the training noise draws and the sampling noise; same-seed "
@@ -332,6 +360,10 @@ def stadiffuser(
           judge whether either half trained.
         - The user asks whether a generator is merely a coordinate lookup: the
           real latent is returned next to the sampled one for that comparison.
+        - The user wants a draw at coordinates the models did not see -- a new
+          slice, a denser grid, an oblique section through a stack: pass
+          ``sample_coords``. A three-column ``coords`` uses upstream's
+          ``sinusoidal3d`` conditioning, so the stack's z enters the model.
     Not for
         - Denoising the measured spots: the sample is a fresh draw at the input
           coordinates, not a cleaned copy of the input; use stage's recovery
@@ -340,10 +372,11 @@ def stadiffuser(
           no ``n_domains`` and no ARI; use stagate or stamarker for domains.
         - Spatially variable genes: use stavag, which tests genes against
           coordinates and reports a p-value.
-        - A 3-D stack or a section far larger than 3,431 spots: the
-          ``sinusoidal3d`` conditioning is not ported, and the autoencoder's
-          attention is dense over spots (n x n buffers), while upstream's
-          mini-batch path is not part of this entry.
+        - A section far larger than 3,431 spots: the autoencoder's attention
+          is still dense over spots (n x n buffers), so memory grows
+          quadratically and upstream's mini-batch path is not part of this
+          entry. A 3-D stack is supported as long as its whole spot count
+          stays inside that budget.
     Writes
         - ``data.obsm['STADIFFUSER']``: the ``(n_spots, 32)`` sampled latent.
         - ``data.obsm['STADIFFUSER_latent']``: the ``(n_spots, 32)``
@@ -357,6 +390,10 @@ def stadiffuser(
         - ``data.uns['STADIFFUSER_summary']``: the same summary the array form
           returns -- both loss traces, the in-sample recon Pearson, the graph
           statistics and what is model-inferred.
+        - ``data.uns['STADIFFUSER_query']`` (only when ``sample_coords`` is
+          given): the coordinates, the fresh latent draw and the decoded
+          expression at those points, with the query graph's statistics. It
+          is a draw, not measured expression at those points.
         - ``data.uns['statools']``: the provenance and the run record.
         The array form returns the same arrays in a :class:`StadiffuserResult`.
 
@@ -425,16 +462,17 @@ def stadiffuser(
     q, spatial_stats = _quantise(coords, float(division))
 
     from statools.kernels.core import Device
+    from statools.kernels.stadiffuser import Autoencoder, Train
     dev = Device()
     rng = np.random.RandomState(int(seed))
 
-    ae, latent, recon, ae_losses = _train_autoencoder(
+    ae, latent, recon, ae_losses, w_ae = _train_autoencoder(
         dev, xs, src, dst, rng, int(n_epochs))
     ae_retry = {"n_epochs": 10} if int(n_epochs) > 10 else None
     _require_finite(latent, "the autoencoder latent", retry_with=ae_retry)
     _require_finite(recon, "the autoencoder reconstruction", retry_with=ae_retry)
 
-    train, denoise_losses, predict_zero = _train_denoiser(
+    train, denoise_losses, predict_zero, w_dn = _train_denoiser(
         dev, latent, q, rng, int(n_denoise_steps))
     sampled_latent = _sample(train, n, int(seed), int(n_sampling_steps))
     _require_finite(
@@ -447,6 +485,60 @@ def stadiffuser(
         fix="the decoder produced non-finite values from the sampled latent; "
             "re-run with another seed",
         retry_with={"seed": int(seed) + 1})
+
+    # A draw at coordinates the models never trained on: upstream's
+    # ``simulate(spatial_coord=...)`` path. The weights are the trained ones;
+    # only the positional codes, the query graph and the buffers are new.
+    query = None
+    if sample_coords is not None:
+        qc = np.asarray(sample_coords, np.float64)
+        if qc.ndim != 2 or qc.shape[0] < 1 or qc.shape[1] != coords.shape[1]:
+            raise ToolError(
+                "missing_spatial",
+                f"sample_coords has shape {qc.shape}; expected (m, "
+                f"{coords.shape[1]}) -- one row per point to draw at, in the "
+                "input's coordinate frame",
+                fix="pass an (m, 2) grid (or (m, 3) for a stack) whose third "
+                    "axis, when present, matches the input's",
+            )
+        if not np.isfinite(qc).all():
+            raise ToolError(
+                "missing_spatial", "sample_coords contains NaN or inf",
+                fix="drop or impute the missing coordinates before calling",
+            )
+        codes_q, spatial_q = _quantise(qc, float(division), z_division)
+        src_q, dst_q, _deg_q, med_q = _build_graph(qc, radius_used)
+        m = int(qc.shape[0])
+        tq = Train(dev, m, _merge_trained(w_dn, train), codes_q, lr=LR,
+                   wd=WEIGHT_DECAY, max_norm=GRAD_CLIP)
+        query_latent = _sample(tq, m, int(seed), int(n_sampling_steps))
+        _require_finite(
+            query_latent, "the sampled latent at the query coordinates",
+            fix="the sampler diverged; re-run with another seed",
+            retry_with={"seed": int(seed) + 1})
+        ae_q = Autoencoder(dev, m, _merge_trained(w_ae, ae), src_q, dst_q,
+                           H=AE_HIDDEN, L=LATENT, F=AE_FEED_FORWARD,
+                           drop=AE_DROPOUT, lr=LR, wd=WEIGHT_DECAY,
+                           max_norm=GRAD_CLIP)
+        query_sampled = np.asarray(ae_q.decode(query_latent), np.float32)
+        _require_finite(
+            query_sampled, "the decoded sample at the query coordinates",
+            fix="the decoder produced non-finite values; re-run with another "
+                "seed",
+            retry_with={"seed": int(seed) + 1})
+        query = {
+            "coords": qc.astype(np.float32),
+            "codes": codes_q.astype(np.int32),
+            "latent": query_latent,
+            "sampled": query_sampled,
+            "graph": {"edges": int(src_q.size),
+                      "median_degree": float(med_q)},
+            "spatial": spatial_q,
+            "evidence": "model-inferred: a fresh DDPM draw at these "
+                        "coordinates, decoded by the trained autoencoder. The "
+                        "points are not measured spots, so there is no "
+                        "expression to compare against at them.",
+        }
 
     device = _device_name(dev)
     pearson = _pearson_summary(recon, xs)
@@ -485,6 +577,12 @@ def stadiffuser(
         },
         "graph": graph_stats,
         "spatial": spatial_stats,
+        "query": None if query is None else {
+            "points": int(query["coords"].shape[0]),
+            "graph": query["graph"],
+            "spatial": query["spatial"],
+            "evidence": query["evidence"],
+        },
         "evidence": {
             "input": "measured counts and coordinates; the input is not "
                      "imputed",
@@ -508,6 +606,7 @@ def stadiffuser(
             "spatial_key": spatial_key,
             "radius": int(radius_used),
             "division": float(division),
+            "z_division": None if z_division is None else float(z_division),
             "n_epochs": int(n_epochs),
             "n_denoise_steps": int(n_denoise_steps),
             "n_sampling_steps": int(n_sampling_steps),
@@ -533,6 +632,26 @@ def stadiffuser(
         "spatial": spatial_stats,
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
+    if query is not None:
+        provenance["query"] = {
+            "points": int(query["coords"].shape[0]),
+            "graph": query["graph"],
+            "spatial": query["spatial"],
+            "evidence": query["evidence"],
+        }
+    outputs = {
+        "latent": _record.digest(latent),
+        "recon": _record.digest(recon),
+        "sampled_latent": _record.digest(sampled_latent),
+        "sampled": _record.digest(sampled),
+    }
+    inferred = ["latent", "recon", "sampled_latent", "sampled"]
+    inputs = {"x": _record.digest(x), "coords": _record.digest(coords)}
+    if query is not None:
+        inputs["sample_coords"] = _record.digest(query["coords"])
+        outputs["query_latent"] = _record.digest(query["latent"])
+        outputs["query_sampled"] = _record.digest(query["sampled"])
+        inferred += ["query_latent", "query_sampled"]
     provenance["record"] = _record.build(
         tool="stadiffuser",
         params=_params_record(
@@ -540,15 +659,10 @@ def stadiffuser(
             spatial_stats["max_code"], n_epochs, ae_losses, pearson,
             n_denoise_steps, denoise_losses, predict_zero, n_sampling_steps,
             n_hvg, hvg_flavor, k, seed),
-        inputs={"x": _record.digest(x), "coords": _record.digest(coords)},
-        outputs={
-            "latent": _record.digest(latent),
-            "recon": _record.digest(recon),
-            "sampled_latent": _record.digest(sampled_latent),
-            "sampled": _record.digest(sampled),
-        },
+        inputs=inputs,
+        outputs=outputs,
         device=device,
-        model_inferred=("latent", "recon", "sampled_latent", "sampled"),
+        model_inferred=tuple(inferred),
         determinism={
             "class": "seed_sensitive",
             "note": "the autoencoder weights, the denoiser weights and the "
@@ -566,9 +680,9 @@ def stadiffuser(
         return StadiffuserResult(
             latent=latent, sampled_latent=sampled_latent, recon=recon,
             sampled=sampled, gene_index=gene_idx, summary=summary,
-            provenance=provenance)
+            provenance=provenance, query=query)
     _write(target, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
-           summary, provenance)
+           summary, provenance, query)
     return target
 
 
@@ -622,7 +736,7 @@ def _read_input(data, spatial_key):
         if coords is None:
             raise ToolError(
                 "missing_spatial",
-                "the array form needs data['coords'] (n x 2 coordinates)",
+                "the array form needs data['coords'] (n x 2 or n x 3 coordinates)",
                 fix="pass the spot coordinates under 'coords'",
             )
         x = _prep.dense(x)
@@ -643,16 +757,17 @@ def _read_input(data, spatial_key):
         raise ToolError(
             "missing_spatial",
             f"coordinates have shape {coords.shape} for {x.shape[0]} spots; "
-            "expected (n_spots, 2)",
-            fix="pass one x/y row per spot",
+            "expected (n_spots, 2) or (n_spots, 3)",
+            fix="pass one x/y (or x/y/z) row per spot",
         )
-    if coords.shape[1] > 2:
+    if coords.shape[1] > 3:
         raise ToolError(
             "invalid_data_type",
-            f"coordinates have {coords.shape[1]} columns; this entry's "
-            "denoiser is the 2-D card (sinusoidal3d is not ported)",
-            fix="pass obsm['spatial'] with exactly two columns; this entry is "
-                "the 2-D card, and a 3-D stack needs the workbench's 3-D card",
+            f"coordinates have {coords.shape[1]} columns; the denoiser's "
+            "positional table is built for x/y or x/y/z",
+            fix="pass two columns for a section, or three for a stack "
+                "(the third is the section's z); extra columns are refused "
+                "because upstream has no positional encoding for them",
         )
     if not np.isfinite(coords).all():
         raise ToolError(
@@ -790,36 +905,57 @@ def _landed_radius(coords, radius, median_degree, p50):
 
 
 # ---------------------------------------------------------------- spatial
-def _quantise(coords, division):
+def _quantise(coords, division, z_division=None):
     """``(codes, stats)``: upstream's ``quantize_coordination``, validated.
 
-    Each axis is shifted by its own minimum and divided by ``division``; the
-    code indexes the denoiser's 1000-row positional table, so a code past row
-    999 is an out-of-unit input, not a kernel edge case. The retry division is
-    the smallest one that keeps the whole slice inside the table.
+    Each axis is shifted by its own minimum and divided by its divisor -- x/y
+    by ``division``, z by ``z_division`` when given (upstream's
+    ``--new-spatial-z-division``) and by ``division`` otherwise. The code
+    indexes the denoiser's 1000-row positional table, so a code past row 999
+    is an out-of-unit input, not a kernel edge case. The retry divisor is the
+    smallest one that keeps the whole input inside the table.
     """
-    span = float(np.max(coords.max(axis=0) - coords.min(axis=0)))
+    coords = np.asarray(coords, np.float64)
+    extent = coords.max(axis=0) - coords.min(axis=0)
+    span = float(np.max(extent))
     if not np.isfinite(span) or span <= 0:
         raise ToolError(
             "coordinate_frame_mismatch",
             "all spots sit on one coordinate, so every positional code is 0",
             fix="check the coordinate unit and that the slice has extent",
         )
-    codes = np.rint((coords - coords.min(axis=0)) / float(division)).astype(np.int64)
+    divs = np.full(coords.shape[1], float(division))
+    if coords.shape[1] == 3:
+        divs[2] = float(division if z_division is None else z_division)
+    codes = np.rint((coords - coords.min(axis=0)) / divs).astype(np.int64)
     top = int(codes.max())
     if top > POS_ENC_ROWS - 1:
-        retry = float(np.ceil(span / (POS_ENC_ROWS - 1)))
+        retry = max(float(division), float(np.ceil(
+            float(np.max(extent[:2])) / (POS_ENC_ROWS - 1))))
+        retry_with = {"division": retry}
+        detail = f"division={float(division):g}"
+        if coords.shape[1] == 3:
+            # A constant z (one section) needs no divisor change; a zero
+            # retry would be refused as a division by the caller.
+            zretry = max(divs[2], float(np.ceil(
+                float(extent[2]) / (POS_ENC_ROWS - 1))))
+            retry_with["z_division"] = zretry
+            detail += f", z_division={divs[2]:g}"
         raise ToolError(
             "coordinate_frame_mismatch",
-            f"division={float(division):g} makes the largest positional code "
-            f"{top}, but the denoiser's table has {POS_ENC_ROWS} rows and the "
-            f"slice spans {span:g} coordinate units",
+            f"{detail} makes the largest positional code {top}, but the "
+            f"denoiser's table has {POS_ENC_ROWS} rows and the input spans "
+            f"{span:g} coordinate units",
             fix="pass the tutorial's 125 only on Visium pixels; on another "
-                "unit use division >= span/(rows-1), given in retry_with",
-            retry_with={"division": retry},
+                "unit use a divisor >= the axis span/(rows-1), given in "
+                "retry_with",
+            retry_with=retry_with,
         )
-    return codes, {"division": float(division), "max_code": top,
-                   "pos_enc_rows": POS_ENC_ROWS, "span": round(span, 6)}
+    stats = {"division": float(division), "max_code": top,
+             "pos_enc_rows": POS_ENC_ROWS, "span": round(span, 6)}
+    if coords.shape[1] == 3:
+        stats["z_division"] = divs[2]
+    return codes, stats
 
 
 def _sampling_plan(steps):
@@ -837,7 +973,12 @@ def _sampling_plan(steps):
 
 # ---------------------------------------------------------------- model
 def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs):
-    """``(autoencoder, latent, recon, losses)``: one full-batch step per epoch."""
+    """``(autoencoder, latent, recon, losses, weights)``: one step per epoch.
+
+    ``weights`` is the dict at construction; the trained values are read back
+    with ``autoencoder.params_now()`` when the model is reused at new
+    coordinates (that call and this dict merge into the trained state).
+    """
     from statools.kernels.stadiffuser import Autoencoder, init_ae_weights
 
     n, G = matrix.shape
@@ -850,21 +991,24 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs):
         losses.append(float(ae.train_step(matrix)[0]))
     # get_recon's eval forward: masks None is all ones, so dropout is off.
     latent, recon = ae.run(matrix)
-    return ae, np.asarray(latent, np.float32), np.asarray(recon, np.float32), losses
+    return (ae, np.asarray(latent, np.float32), np.asarray(recon, np.float32),
+            losses, w)
 
 
 def _train_denoiser(dev, latent, codes, rng, n_steps):
-    """``(trainer, losses, predict_zero)``: ``train_denoiser``'s batch loop.
+    """``(trainer, losses, predict_zero, weights)``: ``train_denoiser``'s loop.
 
     One timestep per spot and the noise are drawn here, not in the kernel:
     torch's global RNG is not reproducible across implementations, so the
     caller owns the draw. ``predict_zero`` is mean(noise^2) over those draws,
-    the score a denoiser that predicts nothing would get.
+    the score a denoiser that predicts nothing would get. ``weights`` is the
+    initial dict; the trained state is ``train.params_now()``.
     """
     from statools.kernels.stadiffuser import Train, init_weights
 
     n = int(latent.shape[0])
-    train = Train(dev, n, init_weights(rng), codes, lr=LR, wd=WEIGHT_DECAY,
+    w = init_weights(rng)
+    train = Train(dev, n, w, codes, lr=LR, wd=WEIGHT_DECAY,
                   max_norm=GRAD_CLIP)
     losses, zero = [], []
     for _ in range(int(n_steps)):
@@ -872,7 +1016,7 @@ def _train_denoiser(dev, latent, codes, rng, n_steps):
         ts = rng.randint(0, N_TRAIN_TIMESTEPS, n)
         losses.append(float(train.train_step(latent.reshape(-1), noise, ts)[0]))
         zero.append(float(np.mean(noise ** 2)))
-    return train, losses, float(np.mean(zero))
+    return train, losses, float(np.mean(zero)), w
 
 
 def _sample(train, n, seed, steps):
@@ -891,6 +1035,18 @@ def _sample(train, n, seed, steps):
           for t in ts]
     train.run(ts, prevs, zs, record=False)
     return np.asarray(train.read("x", (n, LATENT)), np.float32)
+
+
+def _merge_trained(initial, model):
+    """The construction dict with the trained values read back from the device.
+
+    ``params_now`` covers the tensors the optimiser owns; the frozen buffers
+    (``pos_enc``, ``time_proj.weight``) come from the construction dict, so
+    the merged state is exactly what the fitted model holds.
+    """
+    state = dict(initial)
+    state.update(model.params_now())
+    return state
 
 
 def _require_finite(array, what, *, fix="training diverged; re-run with fewer "
@@ -939,8 +1095,13 @@ def _device_name(dev) -> str:
 
 
 def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
-           summary, provenance):
-    """Write both latents and both matrices, at the input's own width."""
+           summary, provenance, query=None):
+    """Write both latents and both matrices, at the input's own width.
+
+    A query draw sits at other coordinates, so it cannot go in ``obsm``/layers
+    (which are one row per input spot); it goes to
+    ``uns['STADIFFUSER_query']`` with the coordinates it was drawn at.
+    """
     adata.obsm["STADIFFUSER"] = np.asarray(sampled_latent, np.float32)
     adata.obsm["STADIFFUSER_latent"] = np.asarray(latent, np.float32)
     for key, matrix in (("STADIFFUSER_sampled", sampled),
@@ -954,6 +1115,18 @@ def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
             layer[:, gene_idx] = matrix
         adata.layers[key] = layer
     adata.uns["STADIFFUSER_summary"] = summary
+    uns_keys = ["STADIFFUSER_summary"]
+    if query is not None:
+        adata.uns["STADIFFUSER_query"] = {
+            "coords": np.asarray(query["coords"], np.float32),
+            "latent": np.asarray(query["latent"], np.float32),
+            "sampled": np.asarray(query["sampled"], np.float32),
+            "n_hvg": int(gene_idx.size),
+            "gene_index": np.asarray(gene_idx, np.int64),
+            "graph": query["graph"],
+            "evidence": query["evidence"],
+        }
+        uns_keys.append("STADIFFUSER_query")
     _state.publish(adata, "stadiffuser", provenance,
                    obsm=("STADIFFUSER", "STADIFFUSER_latent"),
-                   uns=("STADIFFUSER_summary",))
+                   uns=tuple(uns_keys))

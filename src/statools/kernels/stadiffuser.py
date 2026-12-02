@@ -318,6 +318,41 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 """
 
+# ``modules.SpatialEncoding3D(concat=False)``: the three axes share the
+# output width 10/10/12 (channels//3, channels//3, the rest), and each axis
+# reads the table's *first* columns -- ``self.pos_enc[:, idx, :dim]`` -- so the
+# source column is the output channel minus that axis's offset. At LAT=32 that
+# split is 10/10/12; the host refuses 3-D coordinates at another width.
+SPAT3 = HDR1 + r"""
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> IDX: array<u32>;   // (n, 3)
+@group(0) @binding(2) var<storage, read> PE: array<f32>;    // (1000, L)
+@group(0) @binding(3) var<storage, read_write> O: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.a) { break; }
+    let b = i / p.b;
+    let c = i % p.b;
+    var src: u32;
+    var col: u32;
+    if (c < 10u) {
+      src = IDX[b * 3u];
+      col = c;
+    } else if (c < 20u) {
+      src = IDX[b * 3u + 1u];
+      col = c - 10u;
+    } else {
+      src = IDX[b * 3u + 2u];
+      col = c - 20u;
+    }
+    O[i] = PE[src * p.b + col];
+    i = i + p.c;
+  }
+}
+"""
+
 # GaussianFourierProjection's cos/sin of the 8 already-reduced angles;
 # flip_sin_to_cos=True, so the cosine half comes first.
 FOUR = HDR1 + r"""
@@ -1087,7 +1122,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
 SHADERS = {
     "sd_conv1d": CONV1D, "sd_gelu": GELU, "sd_gn1d": GN1D, "sd_cat2": CAT2,
-    "sd_spat": SPAT, "sd_four": FOUR, "sd_emb": EMB, "sd_down1d": DOWN1D,
+    "sd_spat": SPAT, "sd_spat3": SPAT3, "sd_four": FOUR, "sd_emb": EMB,
+    "sd_down1d": DOWN1D,
     "sd_up1d": UP1D, "sd_att1d": ATT1D, "sd_ddpm": DDPM, "sd_add": ADD,
     "sd_qsamp": QSAMPLE, "sd_fourrows": FOURROWS, "sd_embrows": EMBROWS,
     "sd_convdw": CONVDW, "sd_convdb": CONVDB, "sd_convdX": CONVDX,
@@ -1274,6 +1310,17 @@ class Simulate:
         self.b["kern"] = dev.up(np.array(CUBIC, np.float32))
         self.b["kern2"] = dev.up(np.array(2 * np.array(CUBIC), np.float32))
         coords = np.asarray(coords, np.int64)
+        if coords.ndim != 2 or coords.shape[1] not in (2, 3):
+            raise ValueError(f"coords must be (n, 2) or (n, 3), got {coords.shape}")
+        if coords.shape[0] != self.n:
+            raise ValueError(
+                f"coords has {coords.shape[0]} rows for {self.n} spots")
+        if coords.shape[1] == 3 and LAT != 32:
+            # SPAT3 hard-codes the 10/10/12 split of ``SpatialEncoding3D`` at
+            # channels=32 (upstream's fixed width); another width has another
+            # split, and silently reusing this one would misplace the axes.
+            raise ValueError(
+                "3-D coordinates need LAT=32 (the upstream 10/10/12 split)")
         self.b["idx"] = dev.up(np.ascontiguousarray(coords).astype(np.uint32))
         self.b["spat"] = dev.buf(self.n * LAT)
         self.b["emb"] = dev.buf(self.n * LAT * 16)
@@ -1289,7 +1336,8 @@ class Simulate:
         cp = enc.begin_compute_pass()
         tot = self.n * LAT
         g, s = dev.grid(tot)
-        dev.dispatch(cp, "sd_spat", ["idx", "w:pos_enc", "spat"],
+        dev.dispatch(cp, "sd_spat3" if coords.shape[1] == 3 else "sd_spat",
+                     ["idx", "w:pos_enc", "spat"],
                      U(tot, LAT, s), g, scope=self.b)
         cp.end()
         dev.submit(enc)

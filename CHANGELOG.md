@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- `stadiffuser` 的 3-D 条件与指定坐标采样，接的是上游 `sinusoidal3d` 与
+  `simulate(spatial_coord=...)` 这两条路径：
+  - 三列坐标用 `modules.SpatialEncoding3D(concat=False)` 的 10/10/12 分块（新 shader
+    `sd_spat3`），`z_division` 单独给第三轴定除数（`cli.py --new-spatial-z-division`）；
+  - `sample_coords` 用训练好的权重在新坐标、加密网格或斜切面采样：按查询点重建
+    位置码与半径图、复用同一份 AE/denoiser 权重，结果进
+    `Result.query` 与 `uns['STADIFFUSER_query']`（坐标、latent、解码表达、图统计）；
+  - 查询坐标按上游口径用**自身**每轴最小值平移（`quantize_coordination`），所以查询
+    集合必须与训练集同框；
+  - `check_stadiffuser` 增加 3-D 编码对照行：port 2.96e-08，floor 3.0e-08，bar 2.0e-06，
+    163 行全部通过。
+  仍是稠密 n×n 注意力，mini-batch 路径未移植；查询采样只是多一张图与一张位置表，
+  不是上游 `NeighborLoader` 的分批。
+
 ### Changed
 
 - SEAREG 的上游 pin 从已删除的私有镜像 `zhanglabtools/SEAREG@1da4419` 改为

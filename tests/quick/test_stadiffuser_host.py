@@ -82,15 +82,18 @@ def test_read_input_refuses_a_missing_spatial_key_and_names_the_retry():
         raise AssertionError("a dict without coordinates was accepted")
 
 
-def test_read_input_refuses_three_columns_and_too_few_spots():
+def test_read_input_accepts_three_columns_and_refuses_more():
     x = np.ones((120, 300), np.float32)
     coords = np.zeros((120, 3))
+    _, cs, _, _, _ = _read_input({"x": x, "coords": coords}, "spatial")
+    assert cs.shape == (120, 3) and cs.dtype == np.float64
+
     try:
-        _read_input({"x": x, "coords": coords}, "spatial")
+        _read_input({"x": x, "coords": np.zeros((120, 4))}, "spatial")
     except ToolError as exc:
-        assert exc.code == "invalid_data_type" and "2-D" in exc.fix
+        assert exc.code == "invalid_data_type" and "two columns" in exc.fix
     else:
-        raise AssertionError("3-D coordinates were accepted by the 2-D entry")
+        raise AssertionError("4-D coordinates were accepted")
 
     try:
         _read_input({"x": x[:60], "coords": coords[:60, :2]}, "spatial")
@@ -155,6 +158,30 @@ def test_quantise_refuses_a_code_past_the_table_with_a_measured_division():
         assert exc.code == "coordinate_frame_mismatch" and "extent" in exc.fix
     else:
         raise AssertionError("a collapsed slice was accepted")
+
+
+def test_quantise_applies_the_z_divisor_to_the_third_axis_only():
+    coords = np.array([[0.0, 0.0, 0.0], [1250.0, 1000.0, 5000.0]])
+    codes, stats = _quantise(coords, 125.0, z_division=500.0)
+    # x/y by 125, z by 500; each axis is shifted by its own minimum.
+    assert codes.tolist() == [[0, 0, 0], [10, 8, 10]]
+    assert stats["division"] == 125.0 and stats["z_division"] == 500.0
+    assert stats["max_code"] == 10 and stats["pos_enc_rows"] == 1000
+
+    # z defaults to the x/y divisor when z_division is absent.
+    codes, stats = _quantise(coords, 500.0)
+    assert stats["z_division"] == 500.0 and codes[:, 2].tolist() == [0, 10]
+
+    # A z span past the table is reported with its own retry divisor.
+    try:
+        _quantise(np.array([[0.0, 0.0, 0.0], [10.0, 10.0, 5_000_000.0]]),
+                  125.0, z_division=1.0)
+    except ToolError as exc:
+        assert exc.code == "coordinate_frame_mismatch"
+        assert exc.retry_with["z_division"] == 5006.0   # ceil(5e6 / 999)
+        assert exc.retry_with["division"] == 125.0      # x/y already fit
+    else:
+        raise AssertionError("a z code past row 999 was accepted")
 
 
 # ------------------------------------------------------------------- graph

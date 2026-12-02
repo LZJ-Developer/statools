@@ -269,6 +269,23 @@ def r_spatial(coords, dt):
     return out
 
 
+def r_spatial3(coords, dt):
+    """``modules.SpatialEncoding3D(concat=False)``: 10/10/12 from column 0.
+
+    Each axis reads the table's *first* columns (``pos_enc[:, idx, :dim]``)
+    and the three blocks are concatenated along the channel axis.
+    """
+    pe = PE.astype(dt)
+    n = coords.shape[0]
+    r, c = LAT // 3, LAT // 3
+    z = LAT - 2 * r
+    out = np.zeros((n, LAT), dt)
+    out[:, :r] = pe[coords[:, 0], :r]
+    out[:, r:r + c] = pe[coords[:, 1], :c]
+    out[:, r + c:] = pe[coords[:, 2], :z]
+    return out
+
+
 def r_arg(t, w):
     """The exact argument of GaussianFourierProjection, reduced to [-pi, pi]."""
     a = np.mod(np.asarray(w, np.float64) * float(t) * 2 * math.pi, 2 * math.pi)
@@ -712,6 +729,14 @@ def main():
     sim = Simulate(dev, N, W32, coords)
     print(f"\n-- sampler (n={N}, L={LAT}, 1000-step DDPMScheduler, "
           f"in_channels=17/out_channels=1)\n")
+
+    # 1a. the 3-D card: the same table, split 10/10/12 across x/y/z ---------
+    coords3 = np.stack([coords[:, 0], coords[:, 1],
+                        (coords[:, 0] // 7 + coords[:, 1] // 11) % 1000],
+                       axis=1).astype(np.int64)
+    sim3 = Simulate(dev, N, W32, coords3)
+    R.add("spatial 3-D 10/10/12", sim3.read("spat", (N, LAT)),
+          r_spatial3(coords3, np.float64), r_spatial3(coords3, np.float32))
 
     # 1. the embedding, at both ends of the timestep range -----------------
     for t in (999, 0):
