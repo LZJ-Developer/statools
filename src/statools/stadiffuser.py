@@ -53,10 +53,15 @@ Deviations from the authors' configuration, all recorded
   sampling (``utils.MinMaxNormalize``), and that normalisation is not in the
   measured protocol;
 * every step sees all spots through one fixed graph and one fixed coordinate
-  table, where upstream uses ``NeighborLoader`` mini-batches. The sampler can
-  draw at new coordinates (``sample_coords``) by building a second graph and
-  positional table from the trained weights, which is the ``simulate`` path's
-  degree of freedom but not its mini-batching;
+  table unless ``batch_size`` is set; that None default is the L2 driver's
+  protocol and the setting the 0.111 row was measured with. ``batch_size``
+  follows upstream's ``NeighborLoader`` (``num_neighbors=[5, 3]``, one step per
+  sampled subgraph, cosine-annealed learning rate over the epochs), but the
+  seed order and neighbour draws come from numpy's RNG, not torch's, so the
+  batches are the same protocol and not the same draws;
+* the sampler can draw at new coordinates (``sample_coords``) by building a
+  second graph and positional table from the trained weights, which is the
+  ``simulate`` path's degree of freedom;
 * three-column coordinates use upstream's ``sinusoidal3d`` split (10/10/12
   channels at 32, ``modules.SpatialEncoding3D``) and its separate z divisor
   (``cli.py --new-spatial-z-division``). Both are transcribed from the source;
@@ -72,6 +77,7 @@ cluster, so no domain count or ARI is part of its contract.
 from __future__ import annotations
 
 import inspect
+import math
 import time
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -108,6 +114,11 @@ POS_ENC_ROWS = 1000
 DIVISION = 125.0
 # The tutorial's rad_cutoff on Visium pixels; the L2 driver measured 150.
 RADIUS = 150
+# The authors' NeighborLoader fanout (scripts/main.py:218, 321; dataset.py:60):
+# five in-neighbours at the first hop, three at the second.
+NEIGHBORS = (5, 3)
+# --autoencoder-batch-size / --denoiser-batch-size defaults (cli.py:162, 182).
+BATCH_SIZE = 64
 
 # The upstream commit the vendored, patched source is pinned to
 # (upstream/MANIFEST.json).
@@ -186,10 +197,19 @@ def _seed_rule(seed) -> str:
     return ("the L2 driver's RandomState(1234)" if seed == dflt else "caller")
 
 
+def _batch_rule(batch_size) -> str:
+    if batch_size is None:
+        return ("tool default (unchanged): one step over the whole slice per "
+                "epoch, the L2 driver's protocol")
+    return (f"caller: NeighborLoader batches of {int(batch_size)} seed spots, "
+            f"fanout {NEIGHBORS[0]}/{NEIGHBORS[1]}, one step per sampled "
+            "subgraph")
+
+
 def _params_record(spatial_key, radius, graph_stats, division, max_code,
                    n_epochs, ae_losses, recon_pearson, n_denoise_steps,
                    denoise_losses, predict_zero, n_sampling_steps, n_hvg,
-                   hvg_flavor, selected_hvgs, seed) -> dict:
+                   hvg_flavor, selected_hvgs, seed, batch_size) -> dict:
     """The params half of the record, each value next to the rule behind it.
 
     The evidence carried next to each budget is what was measured *in this run*,
@@ -216,6 +236,9 @@ def _params_record(spatial_key, radius, graph_stats, division, max_code,
             float(division), _division_rule(division),
             {"max_code": int(max_code), "pos_enc_rows": POS_ENC_ROWS}),
         "n_epochs": _record.param(int(n_epochs), _epochs_rule(n_epochs), ae),
+        "batch_size": _record.param(
+            None if batch_size is None else int(batch_size),
+            _batch_rule(batch_size)),
         "n_denoise_steps": _record.param(
             int(n_denoise_steps), _denoise_rule(n_denoise_steps), dn),
         "n_sampling_steps": _record.param(
@@ -276,6 +299,17 @@ def stadiffuser(
              "the port's median per-gene recon Pearson is 0.111 against the "
              "authors' 0.100 and a PCA(32) ceiling of 0.132"),
             "stadiffuser/cli.py --autoencoder-max-epochs defaults to 500"]})] = 30,
+    batch_size: Annotated[int | None, Param(
+        description="Seed spots per training batch. None runs one step over "
+                    "the whole slice per epoch, the L2 driver's protocol and "
+                    "the setting the 0.111 reconstruction row was measured "
+                    "with. An int follows the authors' NeighborLoader: each "
+                    "epoch walks the slice once in batches of this many seed "
+                    "spots, each seed followed by up to 5 then 3 incoming "
+                    "neighbours, one step per sampled subgraph and a cosine "
+                    "learning-rate schedule over the epochs. The authors' "
+                    "cli default is 64.",
+        ge=1, le=100000)] = None,
     n_denoise_steps: Annotated[int, Param(
         description="Training batches for the denoiser, one batch per step "
                     "(all spots). 100 is the L2 driver's measured budget; the "
@@ -467,13 +501,13 @@ def stadiffuser(
     rng = np.random.RandomState(int(seed))
 
     ae, latent, recon, ae_losses, w_ae = _train_autoencoder(
-        dev, xs, src, dst, rng, int(n_epochs))
+        dev, xs, src, dst, rng, int(n_epochs), batch_size)
     ae_retry = {"n_epochs": 10} if int(n_epochs) > 10 else None
     _require_finite(latent, "the autoencoder latent", retry_with=ae_retry)
     _require_finite(recon, "the autoencoder reconstruction", retry_with=ae_retry)
 
     train, denoise_losses, predict_zero, w_dn = _train_denoiser(
-        dev, latent, q, rng, int(n_denoise_steps))
+        dev, latent, q, rng, int(n_denoise_steps), batch_size, src, dst)
     sampled_latent = _sample(train, n, int(seed), int(n_sampling_steps))
     _require_finite(
         sampled_latent, "the sampled latent",
@@ -542,6 +576,13 @@ def stadiffuser(
 
     device = _device_name(dev)
     pearson = _pearson_summary(recon, xs)
+    batch_info = None
+    if batch_size is not None:
+        batch_info = {
+            "seed_spots": int(batch_size),
+            "neighbors": list(NEIGHBORS),
+            "seed_batches_per_epoch": math.ceil(n / int(batch_size)),
+        }
     graph_stats = {
         "radius": int(radius_used),
         "edges": int(src.size),
@@ -560,6 +601,7 @@ def stadiffuser(
             "loss_last5_mean": round(float(np.mean(ae_losses[-5:])), 6),
             "latent_shape": [n, LATENT],
             "recon_pearson": pearson,
+            "batch": batch_info,
         },
         "denoiser": {
             "steps": int(n_denoise_steps),
@@ -568,6 +610,7 @@ def stadiffuser(
             "loss_last5_mean": round(float(np.mean(denoise_losses[-5:])), 6),
             "predict_zero": round(float(predict_zero), 6),
             "timesteps": N_TRAIN_TIMESTEPS,
+            "batch": batch_info,
         },
         "sampling": {
             "steps": int(n_sampling_steps),
@@ -608,6 +651,7 @@ def stadiffuser(
             "division": float(division),
             "z_division": None if z_division is None else float(z_division),
             "n_epochs": int(n_epochs),
+            "batch_size": None if batch_size is None else int(batch_size),
             "n_denoise_steps": int(n_denoise_steps),
             "n_sampling_steps": int(n_sampling_steps),
             "n_hvg": k,
@@ -658,7 +702,7 @@ def stadiffuser(
             spatial_key, radius_used, graph_stats, division,
             spatial_stats["max_code"], n_epochs, ae_losses, pearson,
             n_denoise_steps, denoise_losses, predict_zero, n_sampling_steps,
-            n_hvg, hvg_flavor, k, seed),
+            n_hvg, hvg_flavor, k, seed, batch_size),
         inputs=inputs,
         outputs=outputs,
         device=device,
@@ -971,31 +1015,157 @@ def _sampling_plan(steps):
     return ts, [prev_timestep(t, int(steps)) for t in ts]
 
 
+# ---------------------------------------------------------------- sampling
+def _incoming_csr(src, dst, n):
+    """``(indptr, rows)``: every node's in-neighbours, in edge order.
+
+    The loader samples along ``edge_index[0] -> edge_index[1]``, so a batch
+    node's candidates are the sources of its incoming edges. ``stable`` keeps
+    one node's list in the input's own edge order, which is the order
+    ``NeighborLoader`` draws from.
+    """
+    src = np.asarray(src, np.int64)
+    dst = np.asarray(dst, np.int64)
+    order = np.argsort(dst, kind="stable")
+    indptr = np.zeros(int(n) + 1, np.int64)
+    np.cumsum(np.bincount(dst, minlength=int(n)), out=indptr[1:])
+    return indptr, src[order]
+
+
+def _neighbor_subgraph(indptr, rows, seeds, rng, n, neighbors=NEIGHBORS):
+    """One ``NeighborLoader`` batch: seeds, then each hop's new nodes.
+
+    Follows ``NeighborSampler``'s two-hop construction: hop ``t`` visits the
+    nodes sampled so far *in order*, takes up to ``neighbors[t]`` in-neighbours
+    per node without replacement (all of them when the degree is smaller; a
+    draw of the degree's size ordered by ``randperm`` otherwise), appends the
+    unseen ones in first-encounter order, and records each taken edge in
+    traversal order. ``torch_sparse`` deduplicates edges, so an edge sampled at
+    both hops appears once.
+    """
+    nodes = [np.asarray(seeds, np.int64)]
+    cur = nodes[0]
+    edges, seen_edge = [], set()
+    seen = np.zeros(int(n), bool)
+    seen[cur] = True
+    for k in neighbors:
+        k = int(k)
+        fresh = []
+        for v in cur:
+            lo, hi = int(indptr[v]), int(indptr[v + 1])
+            deg = hi - lo
+            if deg == 0:
+                continue
+            pick = (np.arange(lo, hi) if deg <= k
+                    else lo + rng.permutation(deg)[:k])
+            for j in pick:
+                u = int(rows[j])
+                if (u, int(v)) not in seen_edge:
+                    seen_edge.add((u, int(v)))
+                    edges.append((u, int(v)))
+                if not seen[u]:
+                    seen[u] = True
+                    fresh.append(u)
+        if fresh:
+            nodes.append(np.asarray(fresh, np.int64))
+            cur = np.concatenate([cur, nodes[-1]])
+    allnodes = np.concatenate(nodes)
+    loc = np.full(int(n), -1, np.int64)
+    loc[allnodes] = np.arange(allnodes.size)
+    if edges:
+        es = np.asarray([e[0] for e in edges], np.uint32)
+        ed = np.asarray([e[1] for e in edges], np.uint32)
+        es, ed = loc[es].astype(np.uint32), loc[ed].astype(np.uint32)
+    else:
+        es = ed = np.zeros(0, np.uint32)
+    return allnodes, es, ed
+
+
+def _neighbor_batches(src, dst, n, batch_size, rng):
+    """The loader's epoch: every node once as a seed, in a fresh order.
+
+    ``shuffle=True`` is the loader's default, so the seed permutation is drawn
+    here, before the batches are cut; the neighbour draws continue the same
+    stream.
+    """
+    indptr, rows = _incoming_csr(src, dst, n)
+    seeds = rng.permutation(int(n))
+    size = int(batch_size)
+    return [_neighbor_subgraph(indptr, rows, seeds[i:i + size], rng, n)
+            for i in range(0, int(n), size)]
+
+
 # ---------------------------------------------------------------- model
-def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs):
+def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
     """``(autoencoder, latent, recon, losses, weights)``: one step per epoch.
 
     ``weights`` is the dict at construction; the trained values are read back
     with ``autoencoder.params_now()`` when the model is reused at new
     coordinates (that call and this dict merge into the trained state).
+
+    ``batch_size=None`` is the L2 driver's protocol: one step over the whole
+    slice per epoch. An int is the authors' protocol: every epoch walks the
+    slice once as NeighborLoader batches and takes one step per sampled
+    subgraph, with a cosine-annealed learning rate over the epochs
+    (``CosineAnnealingLR(optimizer, T_max=n_epochs)`` in ``train_autoencoder``
+    and ``train_denoiser``). The reported loss is then the epoch's mean batch
+    loss, not a whole-slice loss.
+
+    The batched path keeps the weights and both Adam moments on the device and
+    hands the buffers to the next batch's model (``Autoencoder(shared=...)``):
+    only the subgraph-sized buffers are rebuilt, and nothing is read back until
+    the end. That is ADR 0010's resident-parameter fix; the measured effect is
+    in ``docs/acceptance.md``.
     """
     from statools.kernels.stadiffuser import Autoencoder, init_ae_weights
 
     n, G = matrix.shape
     w = init_ae_weights(rng, G, H=AE_HIDDEN, L=LATENT, F=AE_FEED_FORWARD)
+    if batch_size is None:
+        ae = Autoencoder(dev, n, w, src, dst, H=AE_HIDDEN, L=LATENT,
+                         F=AE_FEED_FORWARD, drop=AE_DROPOUT, lr=LR,
+                         wd=WEIGHT_DECAY, max_norm=GRAD_CLIP)
+        losses = []
+        for _ in range(int(n_epochs)):
+            losses.append(float(ae.train_step(matrix)[0]))
+        # get_recon's eval forward: masks None is all ones, so dropout is off.
+        latent, recon = ae.run(matrix)
+        return (ae, np.asarray(latent, np.float32),
+                np.asarray(recon, np.float32), losses, w)
+
+    shared = None
+    losses = []
+    for epoch in range(int(n_epochs)):
+        lr = LR * 0.5 * (1.0 + math.cos(math.pi * epoch / int(n_epochs)))
+        epoch_losses = []
+        for nodes, bs, bd in _neighbor_batches(src, dst, n, batch_size, rng):
+            if bs.size == 0:
+                # every spot in this batch is isolated in the radius graph:
+                # no attention to run and no gradient to take. The spots are
+                # already counted in graph['isolated_spots'].
+                continue
+            xb = np.ascontiguousarray(matrix[nodes], np.float32)
+            ae = Autoencoder(dev, nodes.size, w, bs, bd, H=AE_HIDDEN,
+                             L=LATENT, F=AE_FEED_FORWARD, drop=AE_DROPOUT,
+                             lr=lr, wd=WEIGHT_DECAY, max_norm=GRAD_CLIP,
+                             shared=shared)
+            epoch_losses.append(float(ae.train_step(xb)[0]))
+            # the weights and both Adam moments stay on the device and are
+            # handed to the next batch's model; only the subgraph-sized
+            # buffers are rebuilt, and nothing is read back until the end
+            shared = ae.shared_buffers()
+            ae.release(keep_buffers=shared)
+        losses.append(float(np.mean(epoch_losses)))
     ae = Autoencoder(dev, n, w, src, dst, H=AE_HIDDEN, L=LATENT,
                      F=AE_FEED_FORWARD, drop=AE_DROPOUT, lr=LR,
-                     wd=WEIGHT_DECAY, max_norm=GRAD_CLIP)
-    losses = []
-    for _ in range(int(n_epochs)):
-        losses.append(float(ae.train_step(matrix)[0]))
-    # get_recon's eval forward: masks None is all ones, so dropout is off.
+                     wd=WEIGHT_DECAY, max_norm=GRAD_CLIP, shared=shared)
     latent, recon = ae.run(matrix)
-    return (ae, np.asarray(latent, np.float32), np.asarray(recon, np.float32),
-            losses, w)
+    return (ae, np.asarray(latent, np.float32),
+            np.asarray(recon, np.float32), losses, ae.params_now())
 
 
-def _train_denoiser(dev, latent, codes, rng, n_steps):
+def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
+                    src=None, dst=None):
     """``(trainer, losses, predict_zero, weights)``: ``train_denoiser``'s loop.
 
     One timestep per spot and the noise are drawn here, not in the kernel:
@@ -1003,20 +1173,52 @@ def _train_denoiser(dev, latent, codes, rng, n_steps):
     caller owns the draw. ``predict_zero`` is mean(noise^2) over those draws,
     the score a denoiser that predicts nothing would get. ``weights`` is the
     initial dict; the trained state is ``train.params_now()``.
+
+    With ``batch_size`` each step is one NeighborLoader batch of latent rows
+    and their positional codes, exactly the rows ``train_denoiser`` sees; the
+    UNet reads no edges, so the edges only decide which spots share a step.
+    The cosine schedule then runs over steps, the only axis this entry has.
     """
     from statools.kernels.stadiffuser import Train, init_weights
 
     n = int(latent.shape[0])
     w = init_weights(rng)
-    train = Train(dev, n, w, codes, lr=LR, wd=WEIGHT_DECAY,
-                  max_norm=GRAD_CLIP)
+    if batch_size is None:
+        train = Train(dev, n, w, codes, lr=LR, wd=WEIGHT_DECAY,
+                      max_norm=GRAD_CLIP)
+        losses, zero = [], []
+        for _ in range(int(n_steps)):
+            noise = rng.randn(n * LATENT).astype(np.float32)
+            ts = rng.randint(0, N_TRAIN_TIMESTEPS, n)
+            losses.append(
+                float(train.train_step(latent.reshape(-1), noise, ts)[0]))
+            zero.append(float(np.mean(noise ** 2)))
+        return train, losses, float(np.mean(zero)), w
+
+    shared = None
+    stream = iter(())
     losses, zero = [], []
-    for _ in range(int(n_steps)):
-        noise = rng.randn(n * LATENT).astype(np.float32)
-        ts = rng.randint(0, N_TRAIN_TIMESTEPS, n)
-        losses.append(float(train.train_step(latent.reshape(-1), noise, ts)[0]))
+    for step in range(int(n_steps)):
+        try:
+            nodes, _bs, _bd = next(stream)
+        except StopIteration:
+            stream = iter(_neighbor_batches(src, dst, n, batch_size, rng))
+            nodes, _bs, _bd = next(stream)
+        m = nodes.size
+        lr = LR * 0.5 * (1.0 + math.cos(math.pi * step / int(n_steps)))
+        tr = Train(dev, m, w, np.asarray(codes)[nodes], lr=lr,
+                   wd=WEIGHT_DECAY, max_norm=GRAD_CLIP, shared=shared)
+        noise = rng.randn(m * LATENT).astype(np.float32)
+        ts = rng.randint(0, N_TRAIN_TIMESTEPS, m)
+        losses.append(float(tr.train_step(
+            np.asarray(latent)[nodes].reshape(-1), noise, ts)[0]))
         zero.append(float(np.mean(noise ** 2)))
-    return train, losses, float(np.mean(zero)), w
+        shared = tr.shared_buffers()
+        tr.release(keep_buffers=shared)
+    train = Train(dev, n, w, codes, lr=LR, wd=WEIGHT_DECAY,
+                  max_norm=GRAD_CLIP, shared=shared)
+    return train, losses, float(np.mean(zero)), _merge_trained(w, train)
+
 
 
 def _sample(train, n, seed, steps):

@@ -7,7 +7,19 @@
 
 ### Added
 
-- `seareg` 的**多切片路径**（上游 T6 的 adaptive depth gate）成为公开参数，不在只是
+- `stadiffuser` 的**小批量路径**（上游的 `NeighborLoader`）成为公开参数：
+  `batch_size` 给整数即按作者 `cli.py` 的批次训练——每个 epoch 把全部 spot 走一遍，
+  每个种子 spot 再抽至多 5 个、它们的邻居各再抽至多 3 个入邻居（`num_neighbors
+  = [5, 3]`），每个采样出的子图一次优化步，学习率按 epoch 余弦退火；缺省 `None`
+  仍是 L2 驱动与 0.111 那一行的整图协议。采样器与 torch_geometric 2.7.0 的
+  `NeighborLoader` **逐批对拍**（`test_neighbor_batches_match_the_recorded_loader_
+  batches`：种子、两跳节点顺序、遍历序边表一致；度不足以截断的图上无随机性，
+  所以可以逐项比）。接这个路径时量出两件事：每个批次模型必须显式 `release()`，
+  否则 wgpu-native 会经管线的 bind-group 缓存留住缓冲区（600 节点模型 122 MiB/个，
+  200 次构建-丢弃后 24 GB；加 `release()` 后稳定在 481 MiB）；整批 spot 在半径图
+  里都孤立时没有入边可做注意力，该批跳过（这些 spot 已计入 `graph['isolated_spots']`）。
+
+- `seareg` 的**多切片路径**（上游 T6 的 adaptive depth gate）成为公开参数，不再只是
   L2 驱动：给 `slice_key`（obs 列，2 个以上水平）即按上游 `multislice/balanced.py`
   训练——每个切片一个 sampler、每 epoch `updates_per_epoch` 次均衡更新（旋转顺序、
   每个切片的 BPR 乘 1/切片数）、四次共享 Adam 步，gate 在首个 epoch 与之后每 50
@@ -37,6 +49,18 @@
   （`--perms 200` 另对拍置换零）。它暴露并固化了一处口径：图的 profile 匹配
   记录用的是**CPM 均值**（脚本 docstring 写的是 CPM-log，代码没有取对数），
   因此 `domain_profiles` 默认 `log_cpm=False`，与图上数字同口径。
+
+### Changed
+
+- `stadiffuser` 的小批量路径不再**每批重建**设备状态：权重、两个 Adam 矩和转置副本
+  由下一个批次模型接管（`shared=`），只有批次相关的图/布局缓冲区随本批模型
+  `release()` 销毁。优化器跨批的语义没有变——原来重建时也是把 `optimizer_state()`
+  交给下一批，现在省掉的是每批的 H2D/D2H 与图缓冲区重复注册。等价性由
+  `tests/check_stadiffuser_resident.py` 对拍（重建 vs 常驻，loss 与参数逐位相同）；
+  受控 A/B 在教程宽度上 AE **105.4 → 53.2 ms/batch（2.0×）**、去噪器
+  **613 → 367 ms/step（1.67×）**。151676 的 30 AE epoch / 100 步去噪全流程从
+  **737.9 s 降到 218.7 s**（同日基线；当时卡上有并发负载，倍数以受控 A/B 为准），
+  两次的 `pearson 0.06219821474214371` 与 `ae loss 0.754583 -> 0.644021` 逐位一致。
 
 ## [0.3.0] - 2026-12-02
 

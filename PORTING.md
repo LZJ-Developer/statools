@@ -38,7 +38,7 @@ DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印�
 | STALocator | `stalocator` | 对抗核心（`check_stalocator`）、localization 半（`check_stalocator_site`）、GW 对 POT（`check_gw`） | 教程不印数字：两半各 5,000 步跑通，输出是到最近 spot 的映射与距离表 | 已测·无对照 |
 | STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 循环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字。端口 2026-11-30 教程级实跑（同输入、300 epoch 上限）：**7 个域**、两模态 latent ARI **0.7057**、早停在 **225/300**（best 194）、训练 3,871.9 s。上游 2026-11-29 同输入跑的是**上游 torch 包**（`omics-stamo-1.0.0`）：7 个域、ARI 0.5029、91/300、1,371 s。两边口径四处不同（一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM、225 vs 91 epoch），ARI 不作高下比较 | 已对拍·教程级已跑（口径不同） |
 | STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch，读数是逐基因 Pearson：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现 |
-| STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`） | 作者模型同矩阵，逐基因重建 Pearson 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
+| STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`）；NeighborLoader 批次与 PyG 2.7.0 记录的批次逐项一致（`test_neighbor_batches_match_the_recorded_loader_batches`：种子、两跳节点顺序、遍历序边表） | 作者模型同矩阵，逐基因重建 Pearson 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
 | STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程一致；`filter_and_normalize` 按 scvelo 0.2.5 重做（1,000 基因取自 6,441 个过筛基因，拟合 cos(ds) **0.660** / cos(du) **0.942**） | 已测·无对照 |
 | STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，两路各 78 / 67 个 DVG，去重后 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
@@ -71,14 +71,32 @@ torch 实现**（`tools/run_torch_*.py`），不是作者机器上的原版—�
 200 epochs **273 s**；STAVAG Case I **17.6 s**；STAVelo 1 000 epochs 的 epoch 循环 **9.4 s**；
 STALocator 5 000 集成步 **44.5 s** + 5 000 定位步 **20.6 s**；STAGATE 151676 1 000 epochs
 **16.9 s**；STAMapper 2 000 minibatch 步 **140.6–142.6 s**（h_dim 512），整图 500 步 31.9 s、
-minibatch 500 步 33.3 s。
+minibatch 500 步 33.3 s；STAligner 14 364 spots × 1 000 epochs **90.0 s**；STADiffuser
+151676（30 AE epochs + 100 去噪步 + 采样）**218.7 s**（2026-12-03，常驻缓冲区；同日优化前
+基线 737.9 s，机器带并发负载，倍数按受控 A/B 的 2.0× / 1.67× 引用）。
 
-配对只有 SEAREG 一条：上游每个工具要独立环境（torch + DGL/pyG + 各自版本），只有
-`run_torch_seareg.py` 记了逐步时间，STAGE 与 STADiffuser 的配对脚本只记了得分。补齐一张完整
-速度表要给每个工具各做一次同卡跑，约一天。
+同形状、同卡的逐单元配对见 `tools/bench_tools.py`（2026-12-03，RTX 5090，共享卡）：
 
-STAGATE 不进这张表：验收记录里 151673 的"每 epoch 是上游 CPU 的几十倍"与 151676 的
-1 000 epochs / 16.9 s 不可能同时成立，两处计时口径没记全，重新量之前不作对比。
+| 工具 | 单元 | 端口中位 | 同形状 torch | 比 |
+| --- | --- | ---: | ---: | --- |
+| STAGATE | epoch（3 639 × 3 000） | 4.70 ms | 3.60 ms | 端口慢 1.31× |
+| STAX | epoch（3 639 × 5 000，全批） | 18.89 ms | 20.19 ms | 端口快 6% |
+| STAGE | step（512 × 3 000） | 6.05 ms | 6.06 ms | 相当 |
+| STAGE | step（455 行平均批） | 5.33 ms | 6.06 ms | 端口快 12% |
+| STASCAN | step（32 × 224²） | 158.9–249.5 ms | 50.60 ms（FP32） | 端口慢 3.1–4.9×（已知卷积 kernel 受限） |
+| STACAME | epoch（21 986 × 200/500） | 108.05 ms | 343.0 ms | 端口快 3.2× |
+
+STASCAN 的读数跨 158.9–249.5 ms（p10–中位），是共享卡上的负载扩散；同一份代码在 ADR 0009
+里已归到卷积 kernel 效率，不是 host 问题。其余五行 p10–p90 的扩散小于 5%。
+
+逐单元配对目前是 SEAREG T1–T5 一条（`run_torch_seareg.py` 记了逐步时间），加
+`bench_tools.py` 里五个同形状 kernel 的对拍；其余工具的配对脚本（STAGE、STADiffuser、
+STAVelo、STAX）只记了得分或没记时间。上游每个工具要独立环境（torch + DGL/pyG +
+各自版本），补齐整条端到端速度表仍要给每个工具各做一次同卡跑。
+
+STAGATE 的整跑墙钟不进这张表：验收记录里 151673 的"每 epoch 是上游 CPU 的几十倍"与
+151676 的 1 000 epochs / 16.9 s 不可能同时成立，两处计时口径没记全，重新量之前不作对比；
+上表的 STAGATE 行是同形状单 epoch 的 kernel 对拍，不依赖那两个墙钟。
 
 ## 已知缺口与下一步
 

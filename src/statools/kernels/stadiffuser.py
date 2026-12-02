@@ -1288,19 +1288,32 @@ class Simulate:
     diff test can state.
     """
 
-    def __init__(self, dev, n, w, coords):
+    def __init__(self, dev, n, w, coords, shared=None):
         attach(dev)
         self.dev = dev
         self.n = int(n)
         self.L = LAT
         self.ac = schedule()
         self.time_w = np.asarray(w["time_proj.weight"], np.float64)
-        self.b = {"w:" + k: dev.up(np.ascontiguousarray(v, np.float32))
-                  for k, v in w.items()}
+        self.shared = shared
+        if shared is None:
+            self.b = {"w:" + k: dev.up(np.ascontiguousarray(v, np.float32))
+                      for k, v in w.items()}
+        else:
+            # The weights do not depend on the spot count or on which batch is
+            # in flight; a mini-batch loop carries them from one model to the
+            # next instead of uploading them every step (ADR 0010's resident
+            # parameters, the same fix the autoencoder path takes).
+            self.b = {"w:" + k: shared["w"][k] for k in w}
         # gemm operands: Linear weights (Cout, Cin) and the 1x1 conv_skip
         # (Cout, Cin, 1) both become the (K, N) = (Cin, Cout) operand.
         for k, v in w.items():
             if not k.endswith(".weight"):
+                continue
+            if v.ndim not in (2, 3) or (v.ndim == 3 and v.shape[2] != 1):
+                continue
+            if shared is not None:
+                self.b["t:" + k] = shared["t"][k]
                 continue
             if v.ndim == 2:
                 self.b["t:" + k] = dev.up(np.ascontiguousarray(v.T, np.float32))
@@ -1620,11 +1633,12 @@ class Train(Simulate):
     FROZEN = ("pos_enc", "time_proj.weight")   # buffers / requires_grad=False
     PLOSS = 512                                # loss reduction partials
 
-    def __init__(self, dev, n, w, coords, lr=1e-4, wd=1e-6, max_norm=5.0):
+    def __init__(self, dev, n, w, coords, lr=1e-4, wd=1e-6, max_norm=5.0,
+                 shared=None):
         self.lr, self.wd, self.max_norm = float(lr), float(wd), float(max_norm)
         self.params = {k: np.asarray(v, np.float32) for k, v in w.items()
                        if k not in self.FROZEN}
-        super().__init__(dev, n, w, coords)
+        super().__init__(dev, n, w, coords, shared=shared)
         if LAT > 32:
             raise ValueError("sd_attnb holds an L*L score matrix in 1024 floats")
         self.shape = {k: v.shape for k, v in self.params.items()}
@@ -1637,8 +1651,12 @@ class Train(Simulate):
         b, nl = self.b, self.n * LAT
         for k in self.keys:
             b["g:" + k] = dev.buf(self.size[k])
-            b["m:" + k] = dev.buf(self.size[k])
-            b["v:" + k] = dev.buf(self.size[k])
+            if shared is None:
+                b["m:" + k] = dev.buf(self.size[k])
+                b["v:" + k] = dev.buf(self.size[k])
+            else:
+                b["m:" + k] = shared["m"][k]
+                b["v:" + k] = shared["v"][k]
         b["gpart"] = dev.buf(len(self.keys))
         b["ploss"] = dev.buf(self.PLOSS)
         b["stat"] = dev.buf(3)
@@ -1652,7 +1670,7 @@ class Train(Simulate):
         b["gnstat"] = dev.buf((self.n, 2))
         b["gnp1"] = dev.buf((self.n, 128))
         b["gnp2"] = dev.buf((self.n, 128))
-        self.step_no = 0
+        self.step_no = 0 if shared is None else int(shared["step"])
 
     # -- buffers ---------------------------------------------------------
     def _bb(self, tag, l, c):
@@ -1661,11 +1679,60 @@ class Train(Simulate):
             self.b[key] = self.dev.buf(self.n * l * c)
         return key
 
+    def shared_buffers(self):
+        """The weight and moment buffers a per-batch rebuild may carry."""
+        return {"w": {k[2:]: v for k, v in self.b.items() if k.startswith("w:")},
+                "t": {k[2:]: v for k, v in self.b.items() if k.startswith("t:")},
+                "m": {k: self.b["m:" + k] for k in self.keys},
+                "v": {k: self.b["v:" + k] for k in self.keys},
+                "step": int(self.step_no)}
+
+    def release(self, keep_buffers=None):
+        """Destroy this model's buffers; ``keep_buffers`` survives.
+
+        Same contract as the autoencoder's: the callers that rebuild a model
+        per batch hand their weight and moment buffers forward and must not
+        have them destroyed with the rest.
+        """
+        keep = set()
+        for tag in ("w", "m", "v", "t"):
+            keep |= {id(x) for x in (keep_buffers or {}).get(tag, {}).values()}
+        if self.shared is not None:
+            keep |= {id(x) for tag in ("w", "m", "v", "t")
+                     for x in self.shared[tag].values()}
+        for b in self.b.values():
+            if id(b) not in keep:
+                b.destroy()
+        self.b.clear()
+
     def grads(self):
         return {k: self.read("g:" + k, self.shape[k]) for k in self.keys}
 
     def params_now(self):
         return {k: self.read("w:" + k, self.shape[k]) for k in self.keys}
+
+    def optimizer_state(self):
+        """AdamW's moments and the global step, for a per-batch rebuild.
+
+        A mini-batch model is constructed over its own nodes, so its
+        ``m:``/``v:`` buffers start at zero. Reading them back and writing
+        them into the next batch's model is what makes the sequence of steps
+        one optimiser's state -- bias correction depends on the step count,
+        not on the number of models built.
+        """
+        return {"m": {k: self.read("m:" + k, self.shape[k])
+                      for k in self.keys},
+                "v": {k: self.read("v:" + k, self.shape[k])
+                      for k in self.keys},
+                "step": int(self.step_no)}
+
+    def set_optimizer(self, state):
+        for k in self.keys:
+            for tag in ("m", "v"):
+                self.dev.queue.write_buffer(
+                    self.b[f"{tag}:{k}"], 0,
+                    np.ascontiguousarray(state[tag][k], np.float32).tobytes())
+        self.step_no = int(state["step"])
 
     def stats(self):
         return self.read("stat", (3,))
@@ -2092,12 +2159,17 @@ class Autoencoder:
     applies ``F.dropout``, and to their gradient on the way back, so the
     forward and the backward use one mask and the optimiser sees the gradient
     of the network it actually ran.
+
+    ``shared`` is the dict :meth:`shared_buffers` returns: when given, the
+    weight, transpose and Adam-moment buffers are bound instead of allocated,
+    and ``step_no`` continues from it. A mini-batch model is per sampled
+    subgraph; these buffers are not.
     """
 
     PLOSS = 512        # loss reduction partials
 
     def __init__(self, dev, n, w, src, dst, H=512, L=32, F=128, drop=0.1,
-                 lr=1e-4, wd=1e-6, max_norm=5.0):
+                 lr=1e-4, wd=1e-6, max_norm=5.0, shared=None):
         attach(dev)
         self.dev = dev
         self.n = int(n)
@@ -2123,7 +2195,8 @@ class Autoencoder:
         self.keys = sorted(self.shape)
         self.tpose = [k for k, v in w.items()
                       if np.asarray(v).ndim == 2]
-        self.step_no = 0
+        self.shared = shared          # params + Adam moments, if carried in
+        self.step_no = 0 if shared is None else int(shared["step"])
         self.gat_in = [None] * 4
         self.block_in = {}
 
@@ -2140,13 +2213,25 @@ class Autoencoder:
         b["lnp1"] = dev.buf((n, cmax))
         b["lnp2"] = dev.buf((n, cmax))
         for k in self.keys:
-            b["w:" + k] = dev.up(np.ascontiguousarray(w[k], np.float32))
+            # A mini-batch model is built per sampled subgraph; the weights and
+            # both Adam moments do not depend on the subgraph, so a carried
+            # ``shared`` dict rebinds them instead of uploading and zero-filling
+            # them again (ADR 0010's resident-parameters fix, same reason).
+            if shared is None:
+                b["w:" + k] = dev.up(np.ascontiguousarray(w[k], np.float32))
+                b["m:" + k] = dev.buf(self.size[k])
+                b["v:" + k] = dev.buf(self.size[k])
+            else:
+                b["w:" + k] = shared["w"][k]
+                b["m:" + k] = shared["m"][k]
+                b["v:" + k] = shared["v"][k]
             b["g:" + k] = dev.buf(self.size[k])
-            b["m:" + k] = dev.buf(self.size[k])
-            b["v:" + k] = dev.buf(self.size[k])
         for k in self.tpose:
-            v = np.asarray(w[k], np.float32)
-            b["t:" + k] = dev.up(np.ascontiguousarray(v.T))
+            if shared is None:
+                v = np.asarray(w[k], np.float32)
+                b["t:" + k] = dev.up(np.ascontiguousarray(v.T))
+            else:
+                b["t:" + k] = shared["t"][k]
         for i, (key, cin, cout) in enumerate(
                 [(k, c, o) for k, c, o, _ in self.gats]):
             b[f"xp{i}"] = dev.buf((n, cout))
@@ -2209,6 +2294,72 @@ class Autoencoder:
 
     def params_now(self):
         return {k: self.read("w:" + k, self.shape[k]) for k in self.keys}
+
+    def optimizer_state(self):
+        """AdamW's moments and the global step, for a per-batch rebuild.
+
+        A mini-batch model is constructed over its own nodes, so its
+        ``m:``/``v:`` buffers start at zero. Reading them back and writing
+        them into the next batch's model is what makes the sequence of steps
+        one optimiser's state -- bias correction depends on the step count,
+        not on the number of models built.
+        """
+        return {"m": {k: self.read("m:" + k, self.shape[k])
+                      for k in self.keys},
+                "v": {k: self.read("v:" + k, self.shape[k])
+                      for k in self.keys},
+                "step": int(self.step_no)}
+
+    def set_optimizer(self, state):
+        for k in self.keys:
+            for tag in ("m", "v"):
+                self.dev.queue.write_buffer(
+                    self.b[f"{tag}:{k}"], 0,
+                    np.ascontiguousarray(state[tag][k], np.float32).tobytes())
+        self.step_no = int(state["step"])
+
+    def shared_buffers(self):
+        """The weight and Adam-moment buffers a per-batch rebuild may carry.
+
+        Shapes depend on the feature width, not on the sampled subgraph, so
+        the next batch's model binds these instead of uploading weights and
+        zero-filling the moments. ``step`` travels with them because the
+        AdamW bias correction is a function of the global step, not of the
+        number of models built.
+        """
+        return {"w": {k: self.b["w:" + k] for k in self.keys},
+                "m": {k: self.b["m:" + k] for k in self.keys},
+                "v": {k: self.b["v:" + k] for k in self.keys},
+                "t": {k: self.b["t:" + k] for k in self.tpose},
+                "step": int(self.step_no)}
+
+    def release(self, keep_buffers=None):
+        """Destroy this model's buffers, graph included.
+
+        The graph's buffers are registered under their names on the device;
+        they are removed from that table first, and only when the table still
+        points at this graph's buffer (a later graph rebinds the name).
+        wgpu-native keeps a buffer alive through the pipeline's bind-group
+        cache until the buffer itself is destroyed -- measured 2026-12-03:
+        122 MiB per 600-node model, 24 GB after 200 build-and-drop cycles.
+
+        ``keep_buffers`` is the dict this model's owner carried out with
+        :meth:`shared_buffers`; those weight and moment buffers belong to the
+        chain, not to this model, and are left alone.
+        """
+        keep = set()
+        for tag in ("w", "m", "v", "t"):
+            keep |= {id(x) for x in (keep_buffers or {}).get(tag, {}).values()}
+        if self.shared is not None:
+            keep |= {id(x) for tag in ("w", "m", "v", "t")
+                     for x in self.shared[tag].values()}
+        for name, b in self.graph.b.items():
+            if self.dev.names.get(name) is b:
+                del self.dev.names[name]
+        for b in self.b.values():
+            if id(b) not in keep:
+                b.destroy()
+        self.b.clear()
 
     def stats(self):
         return self.read("stat", (3,))

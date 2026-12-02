@@ -15,6 +15,9 @@ from statools.errors import ToolError
 from statools.prep import normalise
 from statools.stadiffuser import (
     _build_graph,
+    _incoming_csr,
+    _neighbor_batches,
+    _neighbor_subgraph,
     _params_record,
     _pearson_cols,
     _prepare,
@@ -264,7 +267,7 @@ def _record_args(**over):
         "recon_pearson": {"median": 0.005}, "n_denoise_steps": 100,
         "denoise_losses": [1.3336, 0.2793], "predict_zero": 1.003,
         "n_sampling_steps": 1000, "n_hvg": 3000, "hvg_flavor": "seurat",
-        "selected_hvgs": 3000, "seed": 1234,
+        "selected_hvgs": 3000, "seed": 1234, "batch_size": None,
     }
     args.update(over)
     return args
@@ -312,3 +315,92 @@ def test_params_record_says_caller_when_a_value_was_changed():
     assert rec["n_sampling_steps"]["rule"] == "caller"
     assert rec["division"]["rule"] == "caller"
     assert rec["seed"]["rule"] == "caller"
+
+
+
+# ----------------------------------------------------------------- loader
+# The graph from the PyG probe: 10 spots in a path with chords, every
+# in-degree <= 5, so `num_neighbors=[5, 3]` truncates nothing and
+# NeighborLoader's batches are deterministic. Recorded with
+# torch_geometric 2.7.0 (+ torch_sparse 0.6.18), shuffle=False.
+_LOADER_EDGES = np.array([
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 2, 4, 6],
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 2, 4, 6, 8],
+], np.int64)
+# n_id and edge_index (local ids) for batch_size=4, in loader order.
+_LOADER_BATCHES = [
+    ([0, 1, 2, 3, 9, 8], [[4, 0], [0, 1], [1, 2], [0, 2], [2, 3], [5, 4]]),
+    ([4, 5, 6, 7, 3, 2, 1, 0],
+     [[4, 0], [5, 0], [0, 1], [1, 2], [0, 2], [2, 3], [5, 4], [6, 5],
+      [7, 5]]),
+    ([8, 9, 7, 6, 5, 4], [[2, 0], [3, 0], [0, 1], [3, 2], [4, 3], [5, 3]]),
+]
+
+
+class _IdentOrder:
+    """``rng`` whose seed permutation is the identity, as shuffle=False."""
+
+    def permutation(self, n):
+        return np.arange(int(n))
+
+
+def test_incoming_csr_groups_by_destination_in_edge_order():
+    src, dst = _LOADER_EDGES
+    indptr, rows = _incoming_csr(src, dst, 10)
+    for v in range(10):
+        assert list(rows[indptr[v]:indptr[v + 1]]) == list(src[dst == v])
+
+
+def test_neighbor_batches_match_the_recorded_loader_batches():
+    src, dst = _LOADER_EDGES
+    batches = _neighbor_batches(src, dst, 10, 4, _IdentOrder())
+    assert len(batches) == len(_LOADER_BATCHES)
+    for (want_nodes, want_edges), (nodes, gs, gd) in zip(
+            _LOADER_BATCHES, batches, strict=True):
+        assert nodes.tolist() == want_nodes
+        assert list(zip(gs.tolist(), gd.tolist())) == [
+            tuple(e) for e in want_edges]
+
+
+def test_a_high_degree_node_is_capped_at_the_fanout():
+    # node 0 has eight in-neighbours; 0 -> 1 -> 2 adds a second hop.
+    src = np.array([1, 2, 3, 4, 5, 6, 7, 8, 0, 1], np.int64)
+    dst = np.array([0, 0, 0, 0, 0, 0, 0, 0, 1, 2], np.int64)
+    indptr, rows = _incoming_csr(src, dst, 9)
+    rng = np.random.RandomState(7)
+    nodes, gs, gd = _neighbor_subgraph(indptr, rows, np.array([0]), rng, 9)
+    assert nodes[0] == 0
+    sources = {int(rows[j]) for j in range(indptr[0], indptr[1])}
+    # the seed's hop-1 draw is exactly five of its eight in-neighbours, and
+    # those five are the batch's first five added nodes
+    first_hop = nodes[1:6].tolist()
+    assert len(set(first_hop)) == 5
+    assert set(first_hop) <= sources
+    # every edge ends at a node in the batch, no edge repeats, and each edge
+    # source is a true in-neighbour of its destination
+    local = {int(v): i for i, v in enumerate(nodes)}
+    assert len(gd) == len(set(zip(gs.tolist(), gd.tolist())))
+    for s, d in zip(gs.tolist(), gd.tolist()):
+        u, v = int(nodes[s]), int(nodes[d])
+        assert u in local and v in local
+        assert u in set(src[dst == v])
+    # hop 2 visits the seed again, so node 0's edges are the union of the two
+    # draws and can exceed five, but never cover more than all eight
+    into_seed = [int(nodes[s]) for s, d in zip(gs.tolist(), gd.tolist())
+                 if int(nodes[d]) == 0]
+    assert 5 <= len(set(into_seed)) <= 8
+
+
+def test_the_same_seed_repeats_and_another_seed_redraws():
+    src, dst = _LOADER_EDGES
+    one = _neighbor_batches(src, dst, 10, 4, np.random.RandomState(3))
+    two = _neighbor_batches(src, dst, 10, 4, np.random.RandomState(3))
+    for (a_n, a_s, a_d), (b_n, b_s, b_d) in zip(one, two, strict=True):
+        assert a_n.tolist() == b_n.tolist()
+        assert a_s.tolist() == b_s.tolist()
+        assert a_d.tolist() == b_d.tolist()
+    # Another seed draws another seed permutation, so at least one batch's
+    # node list differs.
+    three = _neighbor_batches(src, dst, 10, 4, np.random.RandomState(4))
+    assert any(a.tolist() != b.tolist()
+               for (a, _, _), (b, _, _) in zip(one, three, strict=True))
