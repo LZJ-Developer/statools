@@ -21,7 +21,8 @@ import anndata as ad
 import numpy as np
 from _data import data
 
-from statools.stagate import _graph, _prepare
+from statools.stagate import _prepare
+from statools.stagate import _radius_graph as _graph
 
 H5 = "tutorial/stadiffuser/adata_raw.h5ad"
 

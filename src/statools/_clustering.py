@@ -37,6 +37,44 @@ AMBIGUOUS_BELOW = 0.8
 MIN_BIC_MARGIN = 10.0
 
 
+def ari(a, b):
+    """Adjusted Rand index, 1.0 for two identical one-class partitions.
+
+    The formula is sklearn's; kept here so a truth column -- or two tools'
+    partitions -- can be scored without making the package depend on an
+    optional dependency. It is checked against sklearn in the host tests.
+
+    One definition: ``stax`` and ``stamarker`` each carried a verbatim copy and
+    ``stamo`` reached into ``stamarker`` for it, which made one tool depend on
+    another. How well two partitions agree is this module's fact.
+    """
+    a = np.asarray(a)
+    b = np.asarray(b)
+    if a.shape != b.shape or a.ndim != 1 or a.size < 2:
+        raise ValueError("ARI needs two equally long 1-D labellings")
+    _, ai = np.unique(a, return_inverse=True)
+    _, bi = np.unique(b, return_inverse=True)
+    table = np.zeros((int(ai.max()) + 1, int(bi.max()) + 1), np.int64)
+    np.add.at(table, (ai, bi), 1)
+
+    def comb(x):
+        x = np.asarray(x, np.float64)
+        return float((x * (x - 1.0) / 2.0).sum())
+
+    cells = comb(table)
+    rows = comb(table.sum(axis=1))
+    cols = comb(table.sum(axis=0))
+    total = comb(np.array([a.size]))
+    expected = rows * cols / total
+    maximum = 0.5 * (rows + cols)
+    denom = maximum - expected
+    if denom == 0:
+        # Both partitions are one class, so they agree completely; sklearn
+        # returns 1.0 for this case rather than an undefined ratio.
+        return 1.0
+    return float((cells - expected) / denom)
+
+
 def mclust_labels(z, n_domains=None):
     """Fit mclust's EEE model at ``n_domains``, or let BIC choose in ``SWEEP``.
 

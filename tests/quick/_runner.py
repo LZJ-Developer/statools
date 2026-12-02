@@ -30,6 +30,7 @@ MODULES = (
     "test_stamo_entry_host",
     "test_stagate_host",
     "test_seareg_host",
+    "test_seareg_regulatory",
     "test_stalocator_host",
     "test_stamarker_host",
     "test_stamapper_host",
@@ -48,6 +49,7 @@ MODULES = (
     "test_events",
     "test_run_cli",
     "test_dependency_surface",
+    "test_layering",
     "test_import_invariant",   # last: it reads sys.modules after everything ran
 )
 

@@ -10,9 +10,9 @@ inside the training functions, never here.
 """
 import numpy as np
 
+from statools._clustering import ari as _ari
 from statools.errors import ToolError
 from statools.stamarker import (
-    _ari,
     _build_graph,
     _consensus,
     _params_record,

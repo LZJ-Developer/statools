@@ -1153,6 +1153,15 @@ class LightGCN:
         self._copy("sr_x2", "sr_uout", ns * d)
         self._copy("sr_x2", "sr_pout", npx * d, src_off=ns * d)
 
+    def peak_embedding(self):
+        """The propagated peak table (``pout``), ``(n_peak, dim)``.
+
+        ``forward``/``propagate`` writes it beside ``uout`` and it is export-only
+        there; the downstream regional contrast reads it the way the motif table
+        is read, from the state the last ``propagate`` left.
+        """
+        return self.dev.read("sr_pout", (self.n_peak, self.dim)).copy()
+
     def motif_embedding(self):
         """``kout = k1 + k2``: upstream's propagated motif table.
 

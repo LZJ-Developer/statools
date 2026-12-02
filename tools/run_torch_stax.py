@@ -108,7 +108,8 @@ def ari(argv):
     """The statools side: cluster an upstream latent with the port's engine."""
     from sklearn.metrics import adjusted_rand_score
 
-    from statools.stagate import DEFAULT_ENGINE, _cluster
+    from statools._clustering import DEFAULT_ENGINE
+    from statools._clustering import cluster as _cluster
 
     z = np.load(argv[argv.index("--ari") + 1])
     mu = z["mu"].astype(np.float64)

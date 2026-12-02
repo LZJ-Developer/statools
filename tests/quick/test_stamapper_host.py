@@ -16,6 +16,7 @@ from statools._runrecord import build as build_record
 from statools.errors import ToolError
 from statools.stamapper import (
     _align_genes,
+    _ami,
     _assemble_edges,
     _class_weights,
     _epoch_batches,
@@ -70,19 +71,20 @@ def test_dict_form_returns_arrays_names_and_labels():
     got = _read_input({"x": x, "coords": coords,
                        "genes": [f"g{i}" for i in range(30)],
                        "labels": labels}, "spatial", None)
-    xo, co, target, n_vars, names, labels_out = got
+    xo, co, target, n_vars, names, labels_out, clusters = got
     assert target is None and xo.shape == (120, 30) and co.shape == (120, 2)
     assert n_vars == 30 and names[0] == "g0"
-    assert np.array_equal(labels_out, labels)
+    assert np.array_equal(labels_out, labels) and clusters is None
 
 
 def test_anndata_like_form_reads_its_celltype_column_by_convention():
     x, coords = _arrays()
     ad = _FakeAnnData(x, coords, obs={"celltype": np.array(["A", "B"] * 60)})
-    xo, co, target, n_vars, names, labels = _read_input(ad, "spatial", None)
+    xo, co, target, n_vars, names, labels, clusters = _read_input(
+        ad, "spatial", None)
     assert target is ad and xo.shape == (120, 30) and co.shape == (120, 2)
     assert n_vars == 30 and names[0] == "g0"
-    assert labels.tolist() == ["A", "B"] * 60
+    assert labels.tolist() == ["A", "B"] * 60 and clusters is None
 
 
 def test_a_missing_spatial_key_names_the_keys_that_exist():
@@ -516,6 +518,7 @@ def _params(**over):
         "train_info": {"steps": 100, "loss_rows": 120,
                        "steps_per_epoch": 1, "best_step": None,
                        "best_epoch": None, "best_accuracy": None,
+                       "best_ami": None, "selector": "last step",
                        "stopped_early": False},
         "hidden": 256, "max_reference": None, "seed": 1234,
         "n_reference": 0, "n_target": 120, "selected": 120,
@@ -607,6 +610,48 @@ def test_scalar_settings_no_device_can_rescue_are_refused_first():
             raise AssertionError(f"{name} was accepted")
 
 
+# ---------------------------------------------------------------- ami
+def test_ami_is_one_for_the_same_partition_however_it_is_labelled():
+    a = np.array([0, 0, 1, 1, 2, 2, 2])
+    assert _ami(a, a) == 1.0
+    assert _ami(a, np.array([7, 7, 3, 3, 9, 9, 9])) == 1.0
+
+
+def test_ami_is_zero_when_one_side_carries_no_split():
+    assert _ami(np.zeros(5, int), np.array([0, 1, 0, 1, 2])) == 0.0
+    # both constant: two labellings that agree on the only fact they state
+    assert _ami(np.zeros(5, int), np.ones(5, int)) == 1.0
+
+
+def test_ami_matches_the_published_score_on_a_balanced_two_by_two():
+    # [[2,2],[2,2]]: no mutual information, but the hypergeometric null does
+    # expect some, so the adjusted score is negative. sklearn 1.9.1's
+    # adjusted_mutual_info_score gives -0.12974472642510546 for this table.
+    p = np.array([0, 0, 0, 0, 1, 1, 1, 1])
+    q = np.array([0, 0, 1, 1, 0, 0, 1, 1])
+    assert abs(_ami(p, q) - (-0.12974472642510546)) < 1e-12
+
+
+def test_ami_prefers_the_correlated_labelling_and_is_symmetric():
+    rng = np.random.RandomState(0)
+    truth = rng.randint(0, 4, 300)
+    near = truth.copy()
+    flip = rng.rand(300) < 0.2
+    near[flip] = rng.randint(0, 4, int(flip.sum()))
+    far = rng.randint(0, 4, 300)
+    assert _ami(truth, near) > _ami(truth, far)
+    assert abs(_ami(truth, far) - _ami(far, truth)) < 1e-12
+
+
+def test_ami_refuses_two_different_lengths():
+    try:
+        _ami([0, 1], [0, 1, 2])
+    except ValueError as exc:
+        assert "labels vs" in str(exc)
+    else:
+        raise AssertionError("mismatched lengths were accepted")
+
+
 # ---------------------------------------------------------------- schema
 def test_the_entry_point_is_registered_with_the_l2_defaults():
     from statools._registry import TOOLS, schema
@@ -618,6 +663,7 @@ def test_the_entry_point_is_registered_with_the_l2_defaults():
     assert params["reference"]["default"] is None
     assert params["reference_key"]["default"] == "celltype"
     assert params["labels_key"]["default"] is None
+    assert params["cluster_key"]["default"] is None
     assert params["n_genes"]["default"] is None
     assert "radius" not in params       # the graph is expression kNN now
     assert params["per_cell"]["default"] is None

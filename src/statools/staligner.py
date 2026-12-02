@@ -851,7 +851,7 @@ def _build_graph(coords, radius):
 
     The retry value is measured on this section by building graphs at candidate
     radii, not copied from a constant. Self-loops are appended, as the L2
-    driver's ``stagate._graph`` does; the degree statistics are computed before
+    driver's ``stagate._radius_graph`` does; the degree statistics are computed before
     the loops so they describe real neighbours.
     """
     n = coords.shape[0]

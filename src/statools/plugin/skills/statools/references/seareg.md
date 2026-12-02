@@ -4,7 +4,9 @@
 - The input is a spot x peak count matrix with coordinates (spatial
   ATAC-seq or CUT&Tag) and the user wants a partition of the section.
 - The user wants the two-layer spot/peak embedding SEAREG propagates,
-  which later questions about a region's open peaks can be read against.
+  which later questions about a region's open peaks can be read against:
+  the propagated peak table and each peak's contrast to every domain
+  are written on every run.
 - The user supplies a peak x motif annotation and wants the motif term
   included in training, and each motif's contrast to the domains.
 
@@ -20,12 +22,19 @@
 ## Writes
 - `data.obs['seareg_domain']`: 0-based domain id per spot.
 - `data.obsm['SEAREG']`: the (n, dim) propagated spot embedding.
+- `data.uns['seareg_peaks']`: the propagated peak table (one row per
+  kept peak) and each peak's cosine contrast to every domain
+  (`domain`/`mean_in`/`mean_out`/`delta`). Ranking a domain's
+  peaks on `delta` is the distal / regulatory readout's first step;
+  :mod:`statools.seareg_regulatory` does the selection and the
+  interval gate over the annotation's own flags.
 - `data.uns['seareg_motif']` (only when motifs are supplied): the
   propagated motif table `kout`, the trained motif table, and the
   per-domain cosine contrast (`domain`/`mean_in`/`mean_out`/
   `delta`), each motif a row.
-  The array form returns the same in a `Result` (the motif block
-  as `Result.motif_activity`).
+  The array form returns the same in a `Result` (the peak block
+  as `Result.peak_activity`; the motif block as
+  `Result.motif_activity`).
 
 The clustering engine is part of the result. `cluster` names it
 (`"mclust_eee"`, the tutorials' engine, is the default) and

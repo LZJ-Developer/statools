@@ -44,7 +44,8 @@ from sklearn.metrics import adjusted_rand_score
 from statools.kernels.mnn import aligner_triplets
 from statools.kernels.stagate_epoch import Epoch
 from statools.kernels.staligner import Triplets
-from statools.stagate import _graph, _prepare
+from statools.stagate import _prepare
+from statools.stagate import _radius_graph as _graph
 
 ROOT = str(root())
 SLICES_T1 = ["151673", "151674", "151675", "151676"]
@@ -196,7 +197,8 @@ def main(argv):
     # a driver makes when it scores its own clustering instead of the tutorial's.
     from sklearn.cluster import KMeans
 
-    from statools.stagate import DEFAULT_ENGINE, _cluster
+    from statools._clustering import DEFAULT_ENGINE
+    from statools._clustering import cluster as _cluster
 
     z = np.asarray(z, np.float64)
     out = f"/tmp/staligner_z_{data}_{epochs}_{pretrain}_{prep}.npz"

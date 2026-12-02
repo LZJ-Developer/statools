@@ -20,8 +20,9 @@
 ## 现状（2026-11-29）
 
 14 条算法各有一个公开入口，全部可以从 `import statools` 调到；其中 10 条通过了 L2，3 条跑通
-但没有作者数值可对（教程本身不印数字），STAMO 只有一步与 host 循环的对拍、L2 未跑（它的一次
-教程级运行跑的是上游包，不是端口）。每一次调用都写出输入摘要、参数规则和确定性类别，不写判决。
+但没有作者数值可对（教程本身不印数字），STAMO 的教程级运行 2026-11-30 由端口自己跑通，但对手
+是上游 2026-11-29 的同输入运行、两边的口径有四处不同，只对形状与跨模态 ARI。每一次调用都写出
+输入摘要、参数规则和确定性类别，不写判决。
 
 下表 L2 一栏除非注明，都是 ARI（聚类与作者标注的一致度，1 为完全一致）；151673 / 151676 是
 DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印数字，只能核对形状与规模。
@@ -35,7 +36,7 @@ DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印�
 | STACAME | `stacame` | MMD/判别器（`check_stacame`），联合步 vs float64（`check_stacame_step`） | 教程 0.644（mouse）/ 0.423（human）→ 三 seed：mouse **0.7335**、human **0.4766**（均值） | 已复现（差在 seed 波动内） |
 | STAMapper | `stamapper` | 有监督模块一步，含 minibatch 掩码（`check_stamapper`） | 教程 0.869 / 0.596；上游同数据 0.86495 / 0.59467（500 epochs）→ 端口 seed 1234（准确率 / macro F1）：整图 500 步 **0.8642 / 0.6153**；minibatch 8192 500 步（125 epochs）0.8589 / 0.5374；2,000 minibatch 步 × h_dim 512（4 步/epoch，即 500 epochs）**0.8765 / 0.6096**，seed 1/2/3 为 0.8756/0.6518、0.8757/0.5757、0.8742/0.6034 | 已复现：2,000 步四 seed 准确率均高于作者实测；macro F1 三高一低 |
 | STALocator | `stalocator` | 对抗核心（`check_stalocator`）、localization 半（`check_stalocator_site`）、GW 对 POT（`check_gw`） | 教程不印数字：两半各 5,000 步跑通，输出是到最近 spot 的映射与距离表 | 已测·无对照 |
-| STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 循环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字；端口自身只有一步与 host 循环的对拍。2026-11-29 的教程级运行跑的是**上游 torch 包**（`omics-stamo-1.0.0`，9,370 spot、4,527 RNA / 17,391 CUT&Tag 特征、7 个域、两模态 latent ARI 0.5029、训练 1,371 s，早停在 91/300），是上游基线，不是端口证据 | 已对拍·教程级 L2 未跑 |
+| STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 循环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字。端口 2026-11-30 教程级实跑（同输入、300 epoch 上限）：**7 个域**、两模态 latent ARI **0.7057**、早停在 **225/300**（best 194）、训练 3,871.9 s。上游 2026-11-29 同输入跑的是**上游 torch 包**（`omics-stamo-1.0.0`）：7 个域、ARI 0.5029、91/300、1,371 s。两边口径四处不同（一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM、225 vs 91 epoch），ARI 不作高下比较 | 已对拍·教程级已跑（口径不同） |
 | STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch，读数是逐基因 Pearson：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现 |
 | STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`） | 作者模型同矩阵，逐基因重建 Pearson 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
@@ -43,11 +44,13 @@ DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印�
 | STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，两路各 78 / 67 个 DVG，去重后 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
 | SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 是 Bayesian Personalized Ranking 损失，越低越好；T1–T6 是教程里的任务编号）；motif 传播与逐域对比已导出 | 已复现 |
 
-**10 条已复现，3 条有测量但没有作者数值可对，1 条教程级 L2 尚未跑（STAMO）。**
+**10 条已复现，3 条有测量但没有作者数值可对，STAMO 教程级已跑但口径与上游不同。**
 
-STAMapper 的 scRNA 参考已在本机自己的环境里跑通，剩下的差异是模型结构（dropout、集成）而不是
-流程。STAMO 的教程级运行跑的是上游 torch 包，端口的教程级 L2 还没跑；端口目前只有一步与 host
-环的对拍。
+STAMapper 的 scRNA 参考已在本机自己的环境里跑通，剩下的差异是模型结构与选轮判据，不是流程
+（逐项见下表）。STAMO 的教程级运行 2026-11-30 由端口自己跑通；上游那一行是 2026-11-29 用
+`omics-stamo-1.0.0` 跑的同输入结果。两边差在四处：一次拟合 vs 预训练→FGW→微调、peak 用
+log1p 计数 vs 教程的 LSI、域用 mclust EEE vs tied GMM、早停落在 225 vs 91 epoch。所以可比的是
+形状（9,370 spot、两模态各 4,527 / 17,391 列、7 个域）与跨模态 ARI 的量级，不是高下。
 
 运行命令、数据来源和每个数的复算口径在 [验收记录](docs/acceptance.md)。
 
@@ -62,7 +65,7 @@ torch 实现**（`tools/run_torch_*.py`），不是作者机器上的原版—�
 | SEAREG T1–T5，每优化步 | 1 | 3.9–4.1× | 端口快 3.9–4.1× |
 | SEAREG T6，500 epochs | 2 046.0 s（5090，2026-11-29 复跑） | 2 659.8 s（RTX 3090） | 跨卡，不作结论 |
 | STAMapper（18 586 × 30 370） | 2 000 minibatch 步（500 epochs）**140.6–142.6 s**；整图 500 步 **31.9 s**；minibatch 500 步（125 epochs）**33.3 s** | 未测 | — |
-| STAMO 教程级（9 370 spots） | 不参与 | 1 371 s（torch 环境跑的是上游代码） | — |
+| STAMO 教程级（9 370 spots，4 527 RNA / 17 391 CUT&Tag，73 步/epoch） | 实跑 **3 871.9 s / 225 epoch ≈ 17.2 s/epoch**（2026-11-30，含约 290 s 的一次性聚类尾巴；单 epoch profile **15.1 s**，206 ms/步） | 1 371 s / 91 epoch ≈ 15.1 s/epoch（torch 环境跑的是上游代码） | 每 epoch 相当；端到端不可直接比——端口跑到 225 epoch 才早停 |
 
 端口自己的墙钟（无配对，仅供估预算）：STAMarker 5 成员 × 400 epochs **95.5 s**；STASCAN
 200 epochs **273 s**；STAVAG Case I **17.6 s**；STAVelo 1 000 epochs 的 epoch 循环 **9.4 s**；
@@ -81,9 +84,9 @@ STAGATE 不进这张表：验收记录里 151673 的"每 epoch 是上游 CPU 的
 
 | 项 | 现状 | 缺什么 | 谁在等 |
 | --- | --- | --- | --- |
-| STAMapper 训练协议（评审 issue #1 的 F1/F2） | 2026-11-29 已修：有参考时切片行不再进入 loss（去掉哨兵类，改为设备端行掩码，C = 参考类数）；minibatch 改为上游的 epoch 遍历——每个 epoch 对训练行做一次排列、按 `batch_size` 逐批消费、尾批较短（`DataLoader(shuffle=True, drop_last=False)`），不再每步独立抽样。2,000 步 × 8192 在 30,370 行上是 4 步/epoch，即 500 epochs；`patience=100` 与 epoch-500 下限在该预算内不触发（最优 epoch 162–364） | 剩余差异是结构性的、不是流程：h_dim 256 默认 vs 512（`hidden=512` 可配）、无 dropout（上游隐藏层 0.2）、无 `num>1` 集成、读最优 epoch 的标准是切片准确率而不是 AMI（上游还要求 `train_acc > 0.9`）；特征归一化已是上游的 `normalize_total(target_sum=None)`（各 block 中位数后 log1p，再逐基因 z-score），但 1e4 的消融是在旧哨兵协议下测的，未在新协议下复测。上游的邻居采样 fanout=50 大于本图平均度，整图传播与采样子图数值一致 | 论文里 STAMapper 那一栏 |
-| STAMO 教程级 L2 | 教程级运行已在本机跑通，但 `run_l2_stamo.py` 执行的是上游 torch 包（`omics-stamo-1.0.0`），是上游基线；端口自身仍只有一步与 host 循环的对拍（`check_stamo_loop`） | 端口在教程输入与参数上跑一遍，并与这次上游运行对形状与跨模态 ARI | 论文里 STAMO 那一栏 |
-| SEAREG 调控读数 | 已导出 `kout = k1 + k2` 与逐域余弦对比（`motif_activity` / `uns['seareg_motif']`）；DNA 图的 `rd` 改回上游语义（只缩放 peak 分支，motif 分支与 motif 表梯度不缩放） | 上游下游分析里 motif 对比之外的部分（distal 选择、network gate）未移植 | 论文里 SEAREG 调控那一栏 |
+| STAMapper 训练协议（评审 issue #1 的 F1/F2） | 2026-11-29 已修：有参考时切片行不再进入 loss（去掉哨兵类，改为设备端行掩码，C = 参考类数）；minibatch 改为上游的 epoch 遍历——每个 epoch 对训练行做一次排列、按 `batch_size` 逐批消费、尾批较短（`DataLoader(shuffle=True, drop_last=False)`），不再每步独立抽样。2,000 步 × 8192 在 30,370 行上是 4 步/epoch，即 500 epochs；`patience=100` 与 epoch-500 下限在该预算内不触发（最优 epoch 162–364）。选最优 epoch：`cluster_key=` 给出切片自身聚类的 obs 列时按 AMI 选、从第 100 轮起算（`train_minibatch` 的规则，无 `train_acc>0.9` 那道门；AMI 由本包实现，含超几何零假设的期望，与 sklearn 逐例差 <1e-14），没有该列时退回切片准确率，两者都没有时取最后一步，`training.selector` 写明跑的是哪一条 | 剩余差异是结构性的、不是流程：h_dim 256 默认 vs 512（`hidden=512` 可配）；dropout 已按上游实现并默认开启——0.2 加在每层激活之后（embed 层同样，`CGGCNet` 把自己的 `dropout` 传进 `_build_embed_layer`），0.6 加在注意力系数上，每次前向按计数器哈希重新抽掩码；`dropout_hidden=0, dropout_attn=0` 回到 eval 路径，也是 `check_stamapper` 的 float64 参考所对的口径。上表数字（0.8642 等四 seed 与整图、125-epoch 三条）都是在 dropout 关闭时测的，尚未用默认配置复测；`num>1` 不算缺口——上游对多个成员没有聚合代码，各自落盘、返回最后一个，默认就是 1；特征归一化已是上游的 `normalize_total(target_sum=None)`（各 block 中位数后 log1p，再逐基因 z-score），但 1e4 的消融是在旧哨兵协议下测的，未在新协议下复测。上游的邻居采样 fanout=50 大于本图平均度，整图传播与采样子图数值一致 | 论文里 STAMapper 那一栏 |
+| STAMO 教程级 L2 | 2026-11-30 端口自己跑通（`tools/run_l2_stamo_port.py 300`）：7 个域、跨模态 ARI 0.7057、早停 225/300、3,871.9 s。上游对照是 2026-11-29 的 `omics-stamo-1.0.0` 同输入运行（7 个域、ARI 0.5029、91/300、1,371 s）。guidance 图本端口 21,918 节点 / 36,016 边，上游 21,918 / 57,018 | 同口径对照：一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM 三处差异都还在，ARI 差值不能读成优劣；guidance 边数为何少两万未查 | 论文里 STAMO 那一栏（可写形状与量级，不写"优于"） |
+| SEAREG 调控读数 | 2026-11-29 补齐：每次运行都导出传播后的 peak 表与逐域余弦对比（`peak_activity` / `uns['seareg_peaks']`），`uns['seareg_motif']` 仍是 motif 那一栏；`seareg_regulatory` 提供 distal 选择（`take_distal`，按对比取可用峰的前 10%，可用性来自注释文件）与区间门（`interval_support`，≥50 bp 且 ≥10% 长度）。DNA 图的 `rd` 按上游语义只缩放 peak 分支 | P2G → motif→TF → PWM → RNA 证据链没有移植：它吃外部的 TF 结合与 PWM 表，本包不带这些表，也不该假装有 | 论文里 SEAREG 调控那一栏（distal 部分已可做） |
 | 轻量 CI 契约 | `./scripts/ci_local.sh` 只列 3 个 `check_*_api.py` | 14 个 API 契约只在 `--full`（`tests.check_all` 的 glob）下跑 | 无阻塞 |
 
 14 条入口现在都构造 `uns['statools']['record']`（`seareg` / `stacame` / `stalocator`

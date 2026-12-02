@@ -19,7 +19,8 @@ working tree only deletes dead code):
   PARAMETERS.py:38 has no second entry, so the optional ``self_loop_cell`` GCN
   branch does not exist in a real run and is not built here.  Head parameters:
   ``n_heads=12``, ``feat_drop=0``, ``attn_drop=0.6`` (train mode only; this
-  port has no dropout), ``negative_slope=0.2``, ``residual=False``,
+  port's ``GATHead`` takes it as ``attn_dropout`` and draws a mask per
+  forward), ``negative_slope=0.2``, ``residual=False``,
   ``activation=None``, ``attn_type='add'``, ``heads_fuse='mean'``,
   ``h_dim=self.out_dim`` so ``in_dim=out_dim=C``.
 * ``GraphAttentionLayer`` (base_layers.py:467-635).  ``in_dim`` is a tuple, so
@@ -966,6 +967,34 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 """
 
+# Dropout mask, upstream's ``F.dropout(x, p, training)`` in eval-free form:
+# M[i] = 1/keep where the draw is below ``keep`` and 0 elsewhere, so the mask
+# is applied by two multiplies and read back by the backward of the same step.
+# The draw is a counter-based hash of (seed, index): the seed is the step, so
+# no stream has to be carried between a forward and its backward.
+SM_DM = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;   // a=count b=seed c=stride d=ff(keep)
+@group(0) @binding(1) var<storage, read_write> M: array<f32>;
+
+// PCG's output permutation over a counter: three multiply-xors, no state.
+fn sm_pcg(v: u32) -> u32 {
+  let state = v * 747796405u + 2891336453u;
+  let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+  return (word >> 22u) ^ word;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  var i: u32 = g.x;
+  loop {
+    if (i >= p.a) { break; }
+    let u = f32(sm_pcg(p.b ^ (i * 2654435761u))) / 4294967296.0;
+    M[i] = select(0.0, 1.0 / ff(p.d), u < ff(p.d));
+    i = i + p.c;
+  }
+}
+"""
+
 # d/dx leaky: DX = DY * (pre > 0 ? 1 : slope)
 SM_LKYB = HDR + r"""
 @group(0) @binding(0) var<uniform> p: P;      // a=elements b=ff(slope) c=stride
@@ -991,7 +1020,7 @@ SHADERS = {
     "sm_sumd": SM_SUMD, "sm_du": SM_DU, "sm_dotb": SM_DOTB,
     "sm_rsum": SM_RSUM, "sm_rsum_v": SM_RSUM_V,
     "sm_axpyr": SM_AXPYR, "sm_csum": SM_CSUM,
-    "sm_lky": SM_LKY, "sm_lkyb": SM_LKYB,
+    "sm_lky": SM_LKY, "sm_lkyb": SM_LKYB, "sm_dm": SM_DM,
     "sm_dabs": SM_DABS, "sm_des": SM_DES, "sm_dxfs": SM_DXFS,
 }
 
@@ -1005,7 +1034,7 @@ STRIDE_SLOT = {"sm_dot": 3, "sm_score": 2, "sm_mx": 2, "sm_ex": 2,
                "sm_lsce": 4, "sm_datt": 4, "sm_sumd": 2, "sm_du": 2,
                "sm_dotb": 3, "sm_dabs": 3, "sm_des": 2, "sm_dxfs": 3,
                "sm_rsum": 2, "sm_rsum_v": 2,
-               "sm_axpyr": 2, "sm_lky": 2, "sm_lkyb": 2,
+               "sm_axpyr": 2, "sm_lky": 2, "sm_lkyb": 2, "sm_dm": 2,
                # the core kernel this module drives with a stride of its own
                "mul": 1}
 
@@ -1205,7 +1234,8 @@ class GATHead:
     """
 
     def __init__(self, dev: Device, n_cell, n_gene, h, heads, n_class,
-                 src, dst, seed=0, eps=0.1, lr=3e-4, wd=1e-2):
+                 src, dst, seed=0, eps=0.1, lr=3e-4, wd=1e-2,
+                 attn_dropout=0.0):
         attach(dev)
         self.dev = dev
         self.n_cell, self.n_gene = int(n_cell), int(n_gene)
@@ -1213,6 +1243,11 @@ class GATHead:
         self.HC = self.NH * self.C
         self.eps = float(eps)
         self.e = int(np.asarray(src).size)
+        # `attn_drop=0.6` in train mode (base_layers.py, GraphAttentionLayer):
+        # applied to the softmax'd coefficients, 0 is eval
+        self.attn_dropout = float(attn_dropout)
+        self.seed = int(seed)
+        self.draws = 0
         src = np.asarray(src, np.int64)
         dst = np.asarray(dst, np.int64)
         assert src.min() >= 0 and src.max() < self.n_gene
@@ -1260,6 +1295,9 @@ class GATHead:
             "S": dev.buf((e, NH)), "MX": dev.buf((nc, NH)),
             "EX": dev.buf((e, NH)), "DEN": dev.buf((nc, NH)),
             "AT": dev.buf((e, NH)),
+            # the attention after dropout (aliases AT when it is off)
+            "ATm": dev.buf((e, NH)), "ATM": dev.buf((e, NH)),
+            "DATTm": dev.buf((e, NH)),
             "O": dev.buf((nc, C)), "XH": dev.buf((nc, C)),
             "Z": dev.buf((nc, C)), "Y": dev.buf((nc, C)),
             "RSTD": dev.buf(nc),
@@ -1286,6 +1324,11 @@ class GATHead:
         self._wsum = 0.0
         self.lr, self.wd, self.t = float(lr), float(wd), 0
         self.xg, self.xc = "hg", "hc"
+
+    def _dm_seed(self):
+        """This step's attention-mask seed; see ``HiddenBlock._dm_seed``."""
+        return ((0x9E3779B1 * self.draws + 0x27D4EB2F + self.seed)
+                & 0xFFFFFFFF)
 
     # ---- inputs --------------------------------------------------------
     def set_labels(self, labels, weights):
@@ -1357,6 +1400,7 @@ class GATHead:
         H, NH, C, HC = self.H, self.NH, self.C, self.HC
         gh = fbits(1.0 / NH)
         ge = fbits(self.eps)
+        self.draws += 1
         enc = dev.create_command_encoder()
         cp = dev.pass_(enc)
 
@@ -1384,7 +1428,18 @@ class GATHead:
         dev.dispatch(cp, "sm_att", ["EX", "DEN", "DST", "AT"],
                      U(e, NH, dev.grid(e * NH)[1]), dev.grid(e * NH)[0],
                      scope=b)
-        dev.dispatch(cp, "sm_msg", ["AT", "FG", "SRC", "SD", "ED", "O"],
+        # attn_drop: applied to the softmax'd coefficients, as upstream's
+        # GraphAttentionLayer does before the message pass
+        att = "AT"
+        if self.attn_dropout > 0.0:
+            gr, st = dev.grid(e * NH)
+            dev.dispatch(cp, "sm_dm", ["ATM"],
+                         U(e * NH, self._dm_seed(), st,
+                           fbits(1.0 - self.attn_dropout)), gr, scope=b)
+            dev.dispatch(cp, "mul", ["AT", "ATM", "ATm"], U(e * NH, st), gr,
+                         scope=b)
+            att = "ATm"
+        dev.dispatch(cp, "sm_msg", [att, "FG", "SRC", "SD", "ED", "O"],
                      U(nc, NH, C, gh, dev.grid(nc * C)[1]),
                      dev.grid(nc * C)[0], scope=b)
         if stop == "msg":
@@ -1415,10 +1470,16 @@ class GATHead:
         dev.dispatch(cp, "sm_datt", ["DO", "FG", "SRC", "DST", "DATT"],
                      U(e, NH, C, gh, dev.grid(e * NH)[1]),
                      dev.grid(e * NH)[0], scope=b)
-        dev.dispatch(cp, "sm_sumd", ["DATT", "AT", "SD", "ED", "DSD"],
+        datt = "DATT"
+        if self.attn_dropout > 0.0:
+            gr, st = dev.grid(e * NH)
+            dev.dispatch(cp, "mul", ["DATT", "ATM", "DATTm"],
+                         U(e * NH, st), gr, scope=b)
+            datt = "DATTm"
+        dev.dispatch(cp, "sm_sumd", [datt, att, "SD", "ED", "DSD"],
                      U(nc, NH, dev.grid(nc * NH)[1]), dev.grid(nc * NH)[0],
                      scope=b)
-        dev.dispatch(cp, "sm_du", ["DATT", "DSD", "DEN", "EX", "S", "DST",
+        dev.dispatch(cp, "sm_du", [datt, "DSD", "DEN", "EX", "S", "DST",
                                    "DU"],
                      U(e, NH, dev.grid(e * NH)[1]), dev.grid(e * NH)[0],
                      scope=b)
@@ -1438,7 +1499,7 @@ class GATHead:
         s_dxf = self._splits(self.max_g)
         ndf = ng * HC
         part = _split_part(dev, "DFG", ndf, s_dxf)
-        dev.dispatch(cp, "sm_dxfs", ["AT", "DO", "IDX", "DSTG", "SG", "EG",
+        dev.dispatch(cp, "sm_dxfs", [att, "DO", "IDX", "DSTG", "SG", "EG",
                                      part],
                      U(ng, NH, C, s_dxf, gh), ((ndf + 63) // 64 * s_dxf,),
                      scope=b)
@@ -1545,12 +1606,19 @@ class EmbedLayer:
     """
 
     def __init__(self, dev, n_cell, n_gene, n_feat, H, express, self_loop,
-                 seed=0, slope=0.05, lr=3e-4, wd=1e-2):
+                 seed=0, slope=0.05, lr=3e-4, wd=1e-2, dropout=0.0):
         attach(dev)
         self.dev = dev
         self.Nc, self.Ng = int(n_cell), int(n_gene)
         self.F, self.H = int(n_feat), int(H)
         self.slope = float(slope)
+        # CGGCNet passes the model's ``dropout`` down to this layer too
+        # (cggc.py:148-150 overrides _build_embed_layer's own default of 0),
+        # and GeneralRGCLayer's ``_apply`` ends on it (base_layers.py:454).
+        # ``dropout_feat``, the one on the input features, stays 0.
+        self.dropout = float(dropout)
+        self.seed = int(seed)
+        self.draws = 0
         self.lr, self.wd, self.t = float(lr), float(wd), 0
         # GraphConvLayer's two arithmetic paths (base_layers.py:881-897)
         self.pre = self.F > self.H
@@ -1604,6 +1672,8 @@ class EmbedLayer:
             for nm in ("y", "xh", "z", "pre", "dp", "dy", "tmp"):
                 b[f"e_{nm}_{t}"] = dev.buf((n, H))
             b[f"e_rstd_{t}"] = dev.buf(n)
+            if self.dropout > 0.0:
+                b[f"e_dm_{t}"] = dev.buf((n, H))
         # The two outputs the next layer reads, named by node type: the hidden
         # block addresses its input by ("cell", "gene"), not by this module's
         # short "c"/"g" tags.
@@ -1614,6 +1684,13 @@ class EmbedLayer:
         b["e_dx"] = dev.buf((Nc, F))
         self.b = b
         dev.register(self.b)
+
+    def _dm_seed(self, ntype):
+        """The mask seed for one node type and draw; see
+        ``HiddenBlock._dm_seed``."""
+        gene = 1 if ntype == "g" else 0
+        return ((0x9E3779B1 * self.draws + 0x85EBCA6B * (gene + 1)
+                 + self.seed) & 0xFFFFFFFF)
 
     # ---- inputs --------------------------------------------------------
     def set_input(self, X):
@@ -1652,16 +1729,25 @@ class EmbedLayer:
         dev.dispatch(cp, "sm_axpyr", ["e_aw_sc", "e_sc_INV", "e_y_c"],
                      U(Nc * H, H, st, 0), gr, scope=b)
         slope = fbits(self.slope)
+        self.draws += 1
         for n, t, gam, bet, bias in ((Ng, "g", "e_gamG", "e_betG", "e_bG"),
                                      (Nc, "c", "e_gamC", "e_betC", "e_bC")):
             _ln(dev, cp, [f"e_y_{t}", gam, bet, bias, f"e_xh_{t}",
                            f"e_z_{t}", f"e_pre_{t}", f"e_rstd_{t}"],
                     n, H, 1e-5, b)
-            dev.dispatch(cp, "sm_lky",
-                         [f"e_pre_{t}",
-                          "e_out_gene" if t == "g" else "e_out_cell"],
-                         U(n * H, slope, dev.grid(n * H)[1]),
-                         dev.grid(n * H)[0], scope=b)
+            gr, st = dev.grid(n * H)
+            out = "e_out_gene" if t == "g" else "e_out_cell"
+            if self.dropout == 0.0:
+                dev.dispatch(cp, "sm_lky", [f"e_pre_{t}", out],
+                             U(n * H, slope, st), gr, scope=b)
+            else:
+                dev.dispatch(cp, "sm_lky", [f"e_pre_{t}", f"e_tmp_{t}"],
+                             U(n * H, slope, st), gr, scope=b)
+                dev.dispatch(cp, "sm_dm", [f"e_dm_{t}"],
+                             U(n * H, self._dm_seed(t), st,
+                               fbits(1.0 - self.dropout)), gr, scope=b)
+                dev.dispatch(cp, "mul", [f"e_tmp_{t}", f"e_dm_{t}", out],
+                             U(n * H, st), gr, scope=b)
         cp.end()
         dev.submit(enc)
 
@@ -1675,7 +1761,13 @@ class EmbedLayer:
         for n, t, out, gam, bias in ((Ng, "g", dout_gene, "e_gamG", "e_bG"),
                                      (Nc, "c", dout_cell, "e_gamC", "e_bC")):
             gr, st = dev.grid(n * H)
-            dev.dispatch(cp, "sm_lkyb", [f"e_pre_{t}", out, f"e_dp_{t}"],
+            din = out
+            if self.dropout > 0.0:
+                # the forward's own mask, ahead of the activation's derivative
+                dev.dispatch(cp, "mul", [out, f"e_dm_{t}", f"e_tmp_{t}"],
+                             U(n * H, st), gr, scope=b)
+                din = f"e_tmp_{t}"
+            dev.dispatch(cp, "sm_lkyb", [f"e_pre_{t}", din, f"e_dp_{t}"],
                          U(n * H, slope, st), gr, scope=b)
             dev.dispatch(cp, "sm_csum", [f"e_dp_{t}", "g" + bias],
                          U(n, H, 0), H, scope=b)
@@ -1784,12 +1876,20 @@ class HiddenBlock:
     """
 
     def __init__(self, dev, n_cell, n_gene, H, rels, apps=2, seed=0,
-                 slope=0.05, lr=3e-4, wd=1e-2):
+                 slope=0.05, lr=3e-4, wd=1e-2, dropout=0.0):
         attach(dev)
         self.dev = dev
         self.Nc, self.Ng, self.H = int(n_cell), int(n_gene), int(H)
         self.apps = int(apps)
         self.slope = float(slope)
+        # `dropout=0.2` per application in train mode (hidden.py:191-198 is
+        # commented out upstream, so this is BaseMixConvLayer.apply_out's), 0
+        # is eval and is what the float64 reference is written against.
+        self.dropout = float(dropout)
+        self.seed = int(seed)
+        # one mask draw per forward; the Adam clock (``t``) is not the same
+        # thing and must not move when a caller runs a forward without update
+        self.draws = 0
         self.lr, self.wd, self.t = float(lr), float(wd), 0
         self.n = {"cell": self.Nc, "gene": self.Ng}
         self.rel = []          # (name, tag, src type, dst type)
@@ -1835,6 +1935,9 @@ class HiddenBlock:
                     b[f"h{a}_{nm}_{t}"] = dev.buf((n, self.H))
                 b[f"h{a}_din_{t}"] = dev.buf((n, self.H))
                 b[f"h{a}_rstd_{t}"] = dev.buf(n)
+                if self.dropout > 0.0:
+                    # the mask this application draws for this node type
+                    b[f"h{a}_dm_{t}"] = dev.buf((n, self.H))
         for t, n in self.n.items():
             b[f"h_tmp_{t}"] = dev.buf((n, self.H))
         self.b = b
@@ -1846,10 +1949,23 @@ class HiddenBlock:
         self.din_gene = "h0_din_gene"
         dev.register(self.b)
 
+    def _dm_seed(self, app, ntype):
+        """The mask seed for one application, node type and draw.
+
+        ``draws`` counts forwards, not optimiser steps: consecutive forwards
+        get different masks whether or not they update, and a rerun of the
+        same script replays the same sequence. The mixers are the usual
+        32-bit odd constants; the point is that the three axes do not collide.
+        """
+        cell = 0 if ntype == "cell" else 1
+        return ((0x9E3779B1 * self.draws + 0x85EBCA6B * (app + 1)
+                 + 0xC2B2AE35 * (cell + 1) + self.seed) & 0xFFFFFFFF)
+
     # ---- forward -------------------------------------------------------
     def forward(self):
         dev, b = self.dev, self.b
         H = self.H
+        self.draws += 1
         enc = dev.create_command_encoder()
         for a in range(self.apps):
             for t in self.n:
@@ -1877,10 +1993,25 @@ class HiddenBlock:
                                    f"h{a}_xh_{t}", f"h{a}_z_{t}",
                                    f"h{a}_pre_{t}", f"h{a}_rstd_{t}"],
                          n, H, 1e-5, b)
-                dev.dispatch(cp, "sm_lky",
-                             [f"h{a}_pre_{t}", f"h{a}_out_{t}"],
-                             U(n * H, fbits(self.slope), stride), gr,
-                             scope=b)
+                out = f"h{a}_out_{t}"
+                if self.dropout == 0.0:
+                    dev.dispatch(cp, "sm_lky", [f"h{a}_pre_{t}", out],
+                                 U(n * H, fbits(self.slope), stride), gr,
+                                 scope=b)
+                else:
+                    # apply_out ends on the mask (base_layers.py:165-174:
+                    # layernorm, bias, activation, dropout). The unmasked
+                    # activation lands in the scratch the backward also uses;
+                    # the head reads only the masked one.
+                    dev.dispatch(cp, "sm_lky", [f"h{a}_pre_{t}", f"h_tmp_{t}"],
+                                 U(n * H, fbits(self.slope), stride), gr,
+                                 scope=b)
+                    dev.dispatch(cp, "sm_dm", [f"h{a}_dm_{t}"],
+                                 U(n * H, self._dm_seed(a, t), stride,
+                                   fbits(1.0 - self.dropout)), gr, scope=b)
+                    dev.dispatch(cp, "mul",
+                                 [f"h_tmp_{t}", f"h{a}_dm_{t}", out],
+                                 U(n * H, stride), gr, scope=b)
         cp.end()
         dev.submit(enc)
 
@@ -1898,8 +2029,16 @@ class HiddenBlock:
             acc = 0 if first else 1
             for t, n in self.n.items():
                 gr, stride = dev.grid(n * H)
-                dev.dispatch(cp, "sm_lkyb",
-                             [f"h{a}_pre_{t}", dout[t], f"h{a}_dp_{t}"],
+                din = dout[t]
+                if self.dropout > 0.0:
+                    # the same mask, on the way in only: the leaky
+                    # derivative is still taken at the unmasked pre-activation
+                    dev.dispatch(cp, "mul",
+                                 [dout[t], f"h{a}_dm_{t}", f"h_tmp_{t}"],
+                                 U(n * H, stride), gr, scope=b)
+                    din = f"h_tmp_{t}"
+                dev.dispatch(cp, "sm_lkyb", [f"h{a}_pre_{t}", din,
+                                             f"h{a}_dp_{t}"],
                              U(n * H, slope, stride), gr, scope=b)
                 dev.dispatch(cp, "sm_csum",
                              [f"h{a}_dp_{t}", "gh_b" + NTYPE[t]],
@@ -2000,17 +2139,20 @@ class CGGC:
     """
 
     def __init__(self, dev, n_cell, n_gene, n_feat, H, heads, n_class, edges,
-                 seed=0, eps=0.1, slope=0.05, lr=3e-4, wd=1e-2):
+                 seed=0, eps=0.1, slope=0.05, lr=3e-4, wd=1e-2,
+                 dropout_hidden=0.0, dropout_attn=0.0):
         self.dev = dev
         ex, sl, eb = edges["express"], edges["self_loop_cell"], \
             edges["expressed_by"]
         self.embed = EmbedLayer(dev, n_cell, n_gene, n_feat, H, ex[2:],
-                                sl[2:], seed=seed, slope=slope, lr=lr, wd=wd)
+                                sl[2:], seed=seed, slope=slope, lr=lr, wd=wd,
+                                dropout=dropout_hidden)
         self.hidden = HiddenBlock(dev, n_cell, n_gene, H, edges,
-                                  seed=seed + 1, slope=slope, lr=lr, wd=wd)
+                                  seed=seed + 1, slope=slope, lr=lr, wd=wd,
+                                  dropout=dropout_hidden)
         self.head = GATHead(dev, n_cell, n_gene, H, heads, n_class,
                             eb[2], eb[3], seed=seed + 2, eps=eps,
-                            lr=lr, wd=wd)
+                            lr=lr, wd=wd, attn_dropout=dropout_attn)
         self.head.xg, self.head.xc = self.hidden.out_gene, self.hidden.out_cell
         # the head's input gradients, for the hidden block's backward
         dev.register({"sm_dh_gene": self.head.b["DHG"],

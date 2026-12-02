@@ -5,8 +5,20 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Added
 
+- `seareg_regulatory`：上游下游调控读数的 host 部分——`region_contrast`（逐域余弦对比）、
+  `take_distal`（按对比取可用峰的前 10%，`ceil`）、`interval_support`（≥50 bp 且 ≥候选
+  长度 10% 的区间门）。P2G → motif→TF → PWM 证据链仍不移植：它吃外部证据表。
+- `seareg` 每次运行都导出传播后的 peak 表与逐域对比：`Result.peak_activity` /
+  `uns['seareg_peaks']`（`embedding` / `domain` / `mean_in` / `mean_out` / `delta`）。
+  motif 那一栏（`motif_activity` / `uns['seareg_motif']`）不变；两者的对比算术同一份代码。
+- `stamapper(..., cluster_key=...)`：给出切片自身聚类的 obs 列（字典形式为 `clusters` 键）时，
+  最优 epoch 按 AMI 选，从第 100 轮起算——`train_minibatch` 的规则，没有 `train_acc>0.9`
+  那道门。AMI 由本包实现（超几何零假设 + 算术归一化），与 sklearn 1.9.1 逐例差 <1e-14；
+  `training.selector` 与记录的 `cluster_key` 参数写明跑的是哪一条选择规则。
 - `tools/ablate_stamapper_norm.py`：复算旧哨兵协议下被取代的 1e4 归一化配置（见下条）。
 - `docs/provenance.md`：上游来源、commit、patch 与许可。
 - `_cards.py`：每个入口一张卡，回答签名回答不了的三件事——输入要什么（`requires`）、
@@ -30,6 +42,39 @@
 
 ### Changed
 
+- 依赖方向收成单向（ADR 0011）：`stamo` 不再从 `stamarker` 取 `_ari`（该函数在 `stax` 与
+  `stamarker` 各有一份逐字相同的副本），改由 `_clustering.ari` 一处提供；`stacame` /
+  `stalocator` 不再经 `stagate` 转发共享函数，改直接取 `_clustering` / `_graph` / `prep`；
+  `stagate` 删除 `_cluster`、`_nn_spacing`、`_radius_edges`、`_mclust_labels`、`_scanpy_hvg`
+  五个转发别名；`stagate` 内名为 `_graph` 的函数改名为 `_radius_graph`（它遮蔽了同名模块）。
+  `_graph` 新增 `require_radius`：规则与「退化间距即报错」的策略各在一处，`stagate` /
+  `stacame` / `stamarker` 与 `stamo` 的推导分支都用它。新增
+  `tests/quick/test_layering.py`：AST 断言工具不互相 import、共享模块不指向工具、kernels
+  只指向 `kernels.*` 与 `errors`、`errors` 为叶子；往三处各放一条违规边都能让它变红。
+- STAMO 的教程级 L2 改由端口自己跑通（`tools/run_l2_stamo_port.py 300`，2026-11-30）：同输入
+  9,370 spot、4,527 RNA / 17,391 CUT&Tag 列，早停 **225/300**（best 194，16,425 步），
+  3,871.9 s（含约 290 s 聚类尾巴），**7 个域**、两模态 latent ARI **0.7057**。上游
+  `omics-stamo-1.0.0` 同输入是 7 个域、0.5029、91/300、1,371 s。三处口径不同（一次拟合 vs
+  预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM）且早停轮数不同，ARI 只作量级，
+  不作优劣。guidance 图 21,918 节点 / 36,016 边，上游是 21,918 / 57,018——少两万条边的
+  原因未查。
+- STAMO 的训练步按分阶段 profile 改了三处（2026-11-29，教程宽度 4,527 RNA + 17,391
+  CUT&Tag / 9,370 spots，73 步/epoch）：**419 → 206 ms/步**（2.0×），epoch 由 30.6 s
+  降到 15.1 s，与上游 torch 包的 15 s/epoch 相当。`check_stamo_loop` 仍是 256 项、worst
+  0.07×（优化前记 0.11×）。同一 seed 下第 1 个 epoch 的 `vae_loss_first` 由 2.5659 变成
+  2.5868：逐项回退这三处改动都不改这个数，来源在 ADR 0010 里写明为未定因。
+  1. `Device.buf` 改用 `create_buffer`（WebGPU 要求新缓冲零初始化），不再
+     `create_buffer_with_data(np.zeros(...))` 走上传路径做第二次清零：每步 287 个缓冲区
+     从 193 ms 降到 5 ms。
+  2. 参数与 RMSprop 二阶矩常驻显存：`Trainer` 不再每步 `params()` /
+     `optimizer_state()` 读回 host 再上传，而是把上一步的 buffer 交给下一步
+     （`Step(resident=..., resident_shapes=...)`）；`trainer.params` / `trainer.optimizer`
+     改为按需从设备读（`snapshot()`、读回那一步），每步省 43 ms 读回。
+  3. `Step._mk_params` 的初始值改为惰性：参数由 `init` 给出或已常驻时不抽随机数
+     （`W0` 单个模态就是 `R*H` = 4.5M 次抽样），48 → 2.4 ms。
+  未改、已量出大小并留作候选（换实现会改随机流或数据流，需单独验收）：`_spatial_edges`
+  的拒绝采样 34 ms/步、guidance 图每步重建 36 ms/步、`x`/`xT`/`rep` 的上传 54 ms/步。
+  短跑的墙钟另由聚类尾巴主导：三次 mclust EEE 约 290 s，与步数无关。
 - STAMapper 训练协议按评审（GitHub issue #1）F1/F2 修正：有参考时切片行由设备端行掩码排除（去掉哨兵类，
   C = 参考类数）；minibatch 改为上游的 epoch 遍历（每个 epoch 一次训练行排列、
   `drop_last=False`、尾批较短），2,000 步 × 8192 在 30,370 行上是 4 步/epoch = 500 epochs。
@@ -37,6 +82,12 @@
   （125 epochs）0.8589 / 0.5374；2,000 步 × h_dim 512 **0.8765 / 0.6096**，seed 1/2/3 为
   0.8756/0.6518、0.8757/0.5757、0.8742/0.6034；上游实测 0.86495 / 0.59467。transductive
   驱动的 0.7277 / 0.6056 没有重测。
+- STAMapper 默认开启上游的训练期 dropout：`dropout_hidden=0.2` 加在每层
+  `apply_out` 的最后一步（LayerNorm → bias → activation 之后，embed 层同样——`CGGCNet`
+  把自己的 `dropout` 传进 `_build_embed_layer`），`dropout_attn=0.6` 加在 head 的
+  softmax 系数上；掩码按（seed, forward 计数, 层, 节点类型）的计数器哈希现抽，
+  backward 复用同一张。`0` 是 eval 路径，也是 `check_stamapper` 的 float64 参考口径。
+  本节 STAMapper 的数字都是 dropout 关闭时测的，默认配置下尚未复测。
 - STAMapper 特征归一化保持上游 `normalize_default(target_sum=None)`（各 block 中位数后
   log1p，再逐基因 z-score）。1e4 的消融（整图 0.4362、2,000 步 0.8316）是在旧哨兵协议下
   测的，未在新协议下重测，不再当作当前差距。
@@ -52,6 +103,11 @@
 
 ### Fixed
 
+- `Device.forget()`：`_bind` 的槽池会强引用每个 bind group 所绑的 buffer（有意为之，见那里的地址复用说明），
+  而 STAMO 的 trainer 每一步都重建一个 `Step`（含两模态稠密 `(M, F)` 表示）。教程宽度下几步就耗尽显存
+  （实测在 4,527 RNA + 17,391 CUT&Tag 上第三次分配即 `Not enough memory left`）。`Trainer.train_step`
+  在读完这一步的参数与优化器状态后调用它；`check_stamo_loop` 增加 `portstep.pool_bounded`。
+
 - 评审代码修复（GitHub issue #1 的 F1–F8；F4 是上条的文档更正）：F1 哨兵类、F2 minibatch 逐 epoch 遍历、
   F3 `check_stamapper` 对 NaN 静默通过（非有限即失败，新增 `test_check_stamapper_nan`）、
   F5 `statools run` 对 AnnData 结果不写盘（写 `results.h5ad` / `run.manifest.json` /
@@ -62,6 +118,11 @@
   （改为严格多数/不同距离，新增 2-2 平票用例）。
 - SEAREG：`r_dna` 只缩放每次 `D` 应用的 peak 半，motif 半与 motif 表梯度不再被缩放；
   导出 `kout = k1 + k2` 与逐域 motif 对比。
+- STAMO 的 `gath` 内核改为按行跨步（`p.a` 总行数、`p.c` 行步长 = 工作组数，不是
+  `grid()` 的元素步长）：教程规模的 2 × 边数行数（冒烟运行时 111,648）超过 WebGPU
+  单次 dispatch 的 65,535 个工作组上限，此前在第一个 epoch 就报错退出。行步长若误用元素
+  步长，第一行以后的行全部不写、仍是 0——`check_dispatch` 现在在 1.7 倍上限的行数上
+  比对 `O == S[IDX]`，`gath` 也登记进 `STRIDE_AT`，零步长会被拒绝而不是挂住队列。
 - 受跟踪文件里不再出现本机绝对路径（`docs/acceptance.md`、`docs/datasets/manifest.json`、
   `tests/check_lsi.py`）。
 

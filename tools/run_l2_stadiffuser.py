@@ -30,7 +30,8 @@ from _data import data
 
 from statools.kernels.core import Device
 from statools.kernels.stadiffuser import Autoencoder, Train, init_ae_weights, init_weights
-from statools.stagate import _graph, _prepare
+from statools.stagate import _prepare
+from statools.stagate import _radius_graph as _graph
 
 H5 = (data("tutorial/stadiffuser/adata_raw.h5ad"))
 RAD = 150.0

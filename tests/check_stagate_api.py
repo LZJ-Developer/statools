@@ -23,10 +23,11 @@ import numpy as np
 
 import statools
 from statools import describe, stagate
+from statools._clustering import mclust_labels as _mclust_labels
 from statools._registry import schema
 from statools._schema import Param, _type_name
 from statools.errors import ToolError
-from statools.stagate import Result, _mclust_labels
+from statools.stagate import Result
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests import SKIP

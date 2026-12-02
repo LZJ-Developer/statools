@@ -44,7 +44,7 @@ training step -- every loss term, every forward tensor, every parameter
 gradient and one update's parameter deltas -- against a float64 transcription
 of the upstream source. ``tests/check_stamo_loop.py`` holds the host side
 against **upstream's own functions and classes**: the guidance graph, both
-datasets, the schedule and the epoch loop; 255 quantities, worst 0.11x its
+datasets, the schedule and the epoch loop; 256 quantities, worst 0.07x its
 bar, and five deliberate mutations each turn a named row red. Those are the
 evidence for the pieces this entry composes; they are not evidence that this
 entry reproduces the tutorial.
@@ -119,10 +119,6 @@ from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
-from statools.stamarker import _ari
-
-# The ARI formula is one fact and it already lives once, in stamarker; a shared
-# `statools/_metrics.py` is the right home (reported rather than edited here).
 
 # Upstream `STAMOTrainer.compile`'s defaults (stamo.py 224-254), which the
 # workbench runner does not override: hidden 256, discriminator hidden 256,
@@ -534,8 +530,8 @@ def stamo(
     both sections and one cross-predicted marker -- so this entry has no L2
     number to reproduce and does not claim one. What is measured is the port:
     one step against a float64 transcription (``check_stamo``) and the host
-    side against upstream's own classes (``check_stamo_loop``, 255 quantities,
-    worst 0.11x its bar). The defaults are the L2 driver's protocol, with the
+    side against upstream's own classes (``check_stamo_loop``, 256 quantities,
+    worst 0.07x its bar). The defaults are the L2 driver's protocol, with the
     deviations and their consequences in the module docstring; the one
     default that is only the product card's choice is ``n_domains=7``, because
     the tutorial's leiden@1.3 names no count. The spatial graph is the shared
@@ -1318,19 +1314,15 @@ def _radius_value(radius, name):
 
 
 def _resolve_radius(coords, radius):
-    """``(radius, nn_p50_or_None)``; None derives it from the measured spacing."""
+    """``(radius, nn_p50_or_None)``; None derives it from the measured spacing.
+
+    STAMO's radii are fractional -- the tutorial's ``rad_cutoff`` is 1.3 -- so a
+    caller-supplied radius keeps its float; everything else, including the
+    refusal when the spacing is degenerate, is `_graph`'s one rule.
+    """
     if radius is not None:
         return max(1e-9, float(radius)), None
-    p50 = _graph.nn_spacing(coords)
-    if not np.isfinite(p50) or p50 <= 0:
-        raise ToolError(
-            "implausible_radius",
-            f"nearest-neighbour spacing is {p50!r}; no radius can be derived "
-            "because the spots coincide or the coordinates are degenerate",
-            fix="supply coordinates in the slice's own unit, or pass radius "
-                "explicitly if the spots really sit on one point",
-        )
-    return max(1, min(1000, round(2.0 * p50))), p50
+    return _graph.require_radius(coords, None)
 
 
 def _build_graph(coords, radius):
@@ -1530,6 +1522,10 @@ def _encode(trainer, mods, bundle, latent_dim, seed, n_epochs):
     step.forward()
     latents = [step.dev.read(f"k{k}_loc", (n, int(latent_dim))).astype(np.float32)
                for k in range(len(names))]
+    # the latents are the only thing this pass produces; its two dense (M, F)
+    # representations would otherwise stay pinned by the dispatch pool for the
+    # life of the device
+    step.dev.forget(step.named.values())
     for name, latent in zip(names, latents):
         if not np.isfinite(latent).all():
             raise ToolError(
@@ -1557,7 +1553,7 @@ def _between_modalities(own_labels, names):
     for i in range(len(names)):
         for j in range(i + 1, len(names)):
             key = f"{names[i]}|{names[j]}"
-            value = float(_ari(own_labels[names[i]], own_labels[names[j]]))
+            value = float(_clustering.ari(own_labels[names[i]], own_labels[names[j]]))
             pairs[key] = value
             values.append(value)
     return {"pairs": pairs, "mean": float(np.mean(values)) if values else None,

@@ -37,9 +37,13 @@ measured 0.86495 / 0.59467. Without a reference, the transductive driver
 (18,586 spots x 161 genes, 100 whole-graph steps, seed 1234) scores
 **0.7277 / 0.6056** against the section's own `celltype` column -- a fit
 on labels the model saw, not a held-out estimate. The remaining
-differences from the authors' pipeline are structural (no dropout, no
-`num>1` ensemble, best step chosen by section accuracy rather than AMI);
-these are the port's own runs, not upstream's.
+differences from the authors' pipeline are structural (no `num>1`
+ensemble, and the best step is chosen by section accuracy unless
+`cluster_key` supplies a clustering to choose it by AMI); these are the
+port's own runs, not upstream's. `dropout_hidden`/`dropout_attn`
+default to PARAMETERS.py's 0.2/0.6, which train_minibatch keeps on while
+it scores, so a default run now matches the authors' mode; the checkpoint
+numbers quoted above were measured with both at 0.
 
 The label vocabulary is the reference's (or, with no reference, the
 section's own labels). The loss is over the training rows only -- the
@@ -86,12 +90,15 @@ vocabulary lacks can never be predicted.
 | `reference` | Any | None |  | Optional labelled scRNA reference: an AnnData-like object with counts in X and a label column, or a dict with 'x', 'labels' and optionally 'genes'. When given, the model trains on the reference's cells and the section's spots are predicted; when absent, the section's own label column is the training signal (the L2 driver's transductive fit). |
 | `reference_key` | str | `celltype` |  | reference.obs column (or dict key 'labels') with one cell-type label per reference cell. These are the only classes the tool can predict. |
 | `labels_key` | str | None | None |  | obs column (or dict key) with one label per section spot. Required when there is no reference (the fit trains on it); with a reference it is used only to score the transfer. None reads 'celltype' when present, else 'labels'/'truth' in the dict form. |
+| `cluster_key` | str | None | None |  | obs column (or dict key 'clusters') holding an existing clustering of the section -- upstream's ``key_clust``. When given, the best epoch is chosen by adjusted mutual information against it, as ``train_minibatch`` does from epoch 100 on, and the section labels only report a score. None chooses by held-out accuracy when section labels exist, else keeps the last step. |
 | `n_genes` | int | None | None | 2 .. 20000 | Gene panel size. None keeps every gene shared by the reference and the section (the tutorial's pair shares 154, and its own branch for a panel under 2,000 genes is the whole shared panel); a value selects that many by seurat variance on the concatenated matrix. Clamped to the shared panel. |
 | `per_cell` | int | None | None | 1 .. 1000 | Expressed genes kept as 'express' edges per cell, sampled without replacement from that cell's positive entries. None keeps every non-zero entry, which is upstream's ov_adj (the count matrix itself: 1,451,057 edges on the tutorial pair); an int bounds the graph instead and is a deviation. |
 | `n_epochs` | int | `100` | 10 .. 5000 | Optimizer steps. This is the model's whole budget: one step is the whole training set at batch_size=None, else one minibatch. The tutorial's pipeline.training takes 1000 epochs at minibatch 8192; the L2 drivers run whole-graph at 100 (transductive) and 500 (the cross-platform driver, the budget upstream's own measurement used). |
 | `batch_size` | int | None | None | 1 .. 100000 | Training rows per optimizer step. None is one whole-graph step per epoch; an int is upstream's minibatch protocol (pipeline.training's batch_size=8192): one permutation of the training rows per epoch, consumed batch by batch with a shorter tail batch (DataLoader(shuffle=True, drop_last=False)), and both loss normalisers taken over each batch. Propagation stays whole-graph, which is what upstream's fanout-50 sampler computes on this graph: its average degree is far below 50. |
 | `patience` | int | None | None | 1 .. 5000 | With a scored transfer: stop after this many epochs without a new best held-out accuracy (one epoch is ``steps_per_epoch`` optimizer steps). None runs every step. No stop happens before epoch 500, which is upstream's own floor (``cur_stable_epoch > 100`` and ``_cur_epoch > 500``), so a run shorter than 500 epochs never stops early. The result always carries the logits of the best epoch, which is what _decide_checkpoint_backup keeps. |
 | `hidden` | int | `256` | 16 .. 2048 | Cell/gene hidden width. The L2 driver's 256; PARAMETERS.py's h_dim is 512, so a caller reproducing the authors' configuration passes 512. |
+| `dropout_hidden` | float | `0.2` | 0.0 .. 0.9 | Train-mode dropout on each layer's activated output (embed layer and both hidden applications, as BaseMixConvLayer.apply_out and GeneralRGCLayer._apply order it). PARAMETERS.py's dropout=0.2; 0 is the eval path, which is what the float64 reference is written against and what the earlier numbers in PORTING.md were measured with. |
+| `dropout_attn` | float | `0.6` | 0.0 .. 0.9 | Train-mode dropout on the head's softmax'd attention coefficients, ahead of the message pass. PARAMETERS.py's attn_drop=0.6; 0 is eval. |
 | `max_reference` | int | None | None | 2 .. 100000 | Cap on reference cells, sampled stratified by class so every class survives. None keeps the whole reference (the tutorial's protocol); the product card subsamples to 1000 for runtime. |
 | `seed` | int | `1234` |  | Seeds the graph's edge sampling and the model's weight draw (module weights at seed, seed+1, seed+2). The L2 driver's 1234; the product card and the tutorial use 42. |
 
@@ -121,7 +128,7 @@ The call sequence of the authors' tutorial (`stamapper/Tutorials/Tutorial1_cell-
 5. `gather_came_results(dpair, trainer, classes=classes, keys=keys, checkpoint='best')` -- *Readout*
    predict every section spot's class from the reference's label vocabulary.
 
-The port's single `stamapper(section, reference=..., labels_key="celltype", n_epochs=500, batch_size=8192)` entry runs those four stages as one wgpu step but has no dropout (upstream's 0.2), no `num>1` ensemble, and picks its best step by the section's accuracy where upstream picks by AMI behind a `train_acc > 0.9` gate.
+The port's single `stamapper(section, reference=..., labels_key="celltype", n_epochs=500, batch_size=8192)` entry runs those four stages as one wgpu step. It keeps upstream's train-mode dropout on by default (`dropout_hidden=0.2` on each layer's activated output, embed layer included, and `dropout_attn=0.6` on the head's coefficients; 0 is the eval path the float64 reference is written against). It has no `num>1` ensemble. Given `cluster_key=`, a section clustering column, it picks the best epoch by AMI from epoch 100 on, which is `train_minibatch`'s rule without the `train_acc > 0.9` gate; without the column it falls back to the section's accuracy, and the provenance names which rule ran.
 
 ## Returns
 

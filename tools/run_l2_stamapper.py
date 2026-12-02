@@ -34,7 +34,8 @@ from sklearn.metrics import accuracy_score, f1_score
 
 from statools.kernels.core import Device
 from statools.kernels.stamapper import CGGC
-from statools.stagate import _graph, _prepare
+from statools.stagate import _prepare
+from statools.stagate import _radius_graph as _graph
 
 H5 = (data("tutorial/stamapper/MERFISH_hypothalamic_15.h5ad"))
 TUTORIAL = ("Accuracy 0.869 / Macro F1 0.596 (cross-platform transfer; "

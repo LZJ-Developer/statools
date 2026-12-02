@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from statools.errors import ToolError
+
 # One chunk of the pairwise-distance pass is at most this large. The radius
 # graph is O(n^2) work but must stay O(n) memory.
 CHUNK_BYTES = 64 << 20
@@ -116,3 +118,23 @@ def resolve_radius(coords, radius):
     # ~2x the median spacing: the card's measured window is 1.1-3x, with 2x in
     # the aim [1.5, 2.5]; the truncation matches the product's int cast.
     return max(1, min(1000, round(2.0 * p50))), p50
+
+
+def require_radius(coords, radius):
+    """``resolve_radius``, but a degenerate spacing is an error rather than 0.
+
+    A caller that cannot fall back reads this: ``stagate`` and ``stacame``
+    both drew a radius from the slice, and both must refuse the same way. The
+    rule (2x the median spacing, clamped) stays in one place; only the
+    policy differs, so the policy is the second function, not a second copy.
+    """
+    r, p50 = resolve_radius(coords, radius)
+    if r:
+        return r, p50
+    raise ToolError(
+        "implausible_radius",
+        f"nearest-neighbour spacing is {p50!r}; no radius can be derived "
+        "because the spots coincide or the coordinates are degenerate",
+        fix="supply coordinates in the slice's own unit, or pass radius "
+            "explicitly if the spots really sit on one point",
+    )

@@ -201,6 +201,15 @@ def check_end_to_end(V):
             and summary["positives"] > 0, summary.get("peaks_filtered"))
     V.claim("runtime_s is measured", prov.get("runtime_s", 0) > 0,
             prov.get("runtime_s"))
+    pa, n_peak = res.peak_activity, summary["n_peak"]
+    V.claim("the propagated peak table and its per-domain contrast ride on "
+            "every run",
+            pa is not None and pa["embedding"].shape == (n_peak, 32)
+            and pa["delta"].shape == (3, n_peak)
+            and np.isfinite(pa["embedding"]).all()
+            and np.isfinite(pa["delta"]).all(),
+            None if pa is None else {k: v.shape for k, v in pa.items()
+                                     if hasattr(v, "shape")})
 
 
 def check_motifs(V):
@@ -258,6 +267,12 @@ def check_in_place(V):
             and fake.uns["statools"]["tool"] == "seareg"
             and fake.uns["seareg"]["domains"]["n"] == 3,
             (fake.obsm["SEAREG"].shape, fake.uns.get("statools", {}).get("tool")))
+    V.claim("the object form writes the peak table and its contrast",
+            fake.uns["seareg_peaks"]["embedding"].shape
+            == (fake.uns["seareg"]["n_peak"], 32)
+            and fake.uns["seareg_peaks"]["delta"].shape
+            == (3, fake.uns["seareg"]["n_peak"]),
+            {k: np.shape(v) for k, v in fake.uns["seareg_peaks"].items()})
     V.claim("the record is the run manifest, and the object keeps it",
             fake.uns["statools"]["record"]["schema"] == "statools.run/1"
             and fake.uns["statools"]["record"]["tool"] == "seareg"

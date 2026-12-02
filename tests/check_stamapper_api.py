@@ -34,12 +34,14 @@ RANGES = {"n_genes": (2, 20000), "per_cell": (1, 1000),
           "patience": (1, 5000), "hidden": (16, 2048),
           "max_reference": (2, 100000)}
 TYPES = {"spatial_key": "str", "reference": "Any", "reference_key": "str",
-         "labels_key": "str | None", "n_genes": "int | None",
+         "labels_key": "str | None", "cluster_key": "str | None",
+         "n_genes": "int | None",
          "per_cell": "int | None", "n_epochs": "int",
          "batch_size": "int | None", "patience": "int | None",
          "hidden": "int", "max_reference": "int | None", "seed": "int"}
 DEFAULTS = {"spatial_key": "spatial", "reference": None,
-            "reference_key": "celltype", "labels_key": None, "n_genes": None,
+            "reference_key": "celltype", "labels_key": None,
+            "cluster_key": None, "n_genes": None,
             "per_cell": None, "n_epochs": 100, "batch_size": None,
             "patience": None, "hidden": 256,
             "max_reference": None, "seed": 1234}
@@ -468,6 +470,47 @@ def check_minibatch(V):
             and stop_epoch > 500 and q["best_epoch"] < stop_epoch, q)
 
 
+def check_cluster_selection(V):
+    """``cluster_key`` is upstream's ``key_clust``: the best epoch by AMI.
+
+    With a reference and no section labels there is nothing to score, so
+    without this path the run would keep its last step; ``train_minibatch``
+    keeps the best step from epoch 100 on, measured by AMI against the
+    section's own clustering.
+    """
+    data, truth, _labels = fixture()
+    data = {k: v for k, v in data.items() if k != "labels"}
+    data["clusters"] = np.array(["c0", "c1", "c2"])[truth]
+    reference = reference_fixture()
+    t0 = time.perf_counter()
+    res = stamapper(data, reference=reference, cluster_key="clusters",
+                    n_epochs=112, per_cell=10)
+    secs = time.perf_counter() - t0
+    info = res.summary["training"]
+    print(f"  selector: 112 steps, AMI-chosen best epoch {info['best_epoch']}"
+          f" in {secs:.2f} s")
+    V.claim("cluster_key selects the best epoch by AMI, from epoch 100 on",
+            info["selector"] == "ami" and info["best_epoch"] >= 100
+            and info["best_ami"] is not None
+            and info["best_step"] <= info["steps"],
+            {k: info[k] for k in ("selector", "best_epoch", "best_step",
+                                  "best_ami")})
+    V.claim("the section labels are not needed for that choice: no score",
+            res.summary["score"] is None, res.summary["score"])
+    record = res.provenance["record"]["params"]["cluster_key"]
+    V.claim("the record names the clustering and the AMI it reached",
+            record["value"] == "clusters"
+            and record["evidence"]["selector"] == "ami"
+            and record["evidence"]["best_ami"] == info["best_ami"],
+            record)
+    plain = stamapper(data, reference=reference, n_epochs=10, per_cell=10)
+    V.claim("without cluster_key a run with no section labels keeps the last "
+            "step, and says so",
+            plain.summary["training"]["selector"] == "last step"
+            and plain.summary["training"]["best_step"] is None,
+            plain.summary["training"]["selector"])
+
+
 def check_in_place(V):
     class Fake:
         """Only the attributes the contract names; no anndata import."""
@@ -514,6 +557,8 @@ def main():
     check_reference(V)
     print("minibatch transfer")
     check_minibatch(V)
+    print("cluster_key selection")
+    check_cluster_selection(V)
     print("end to end (object form)")
     check_in_place(V)
     passed = V.n - V.failed

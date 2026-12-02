@@ -44,7 +44,9 @@ def cmd_data(argv):
     """One DLPFC slice prepared as run_l2_stax.py prepares it."""
     import anndata as ad
 
-    from statools.stagate import _graph, _prepare, _resolve_radius
+    from statools._graph import require_radius as _resolve_radius
+    from statools.stagate import _prepare
+    from statools.stagate import _radius_graph as _graph
     from tools.run_l2_stax import truth_labels
 
     section = argv[argv.index("--section") + 1] if "--section" in argv else "151507"

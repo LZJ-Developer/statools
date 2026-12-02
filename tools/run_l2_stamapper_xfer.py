@@ -22,8 +22,11 @@ early stop: N epochs without a new best, and only after epoch 500
 the flag the driver runs whole-graph at the
 500 steps of the tracer's upstream measurement, the port's original path. The
 remaining structural differences are listed in ``statools.stamapper``'s module
-docstring; the short list is h_dim 256 vs 512, no dropout, no ``num>1``
-ensemble, and a best-step readout by the section's accuracy rather than AMI.
+docstring; the short list is h_dim 256 vs 512, no ``num>1`` ensemble, and a
+best-step readout by the section's accuracy unless ``cluster_key`` supplies the
+AMI rule. Dropout is upstream's by default -- 0.2 on each layer's activation,
+0.6 on the head's coefficients -- and the numbers recorded in
+``docs/acceptance.md`` were measured before it existed, at 0.
 
     python tools/run_l2_stamapper_xfer.py [steps] [--batch-size=8192]
                                           [--patience=100] [--hidden=512]--hidden=512]

@@ -21,8 +21,9 @@ Two layers of check:
   gradients are compared where they are produced.
 
 Still not covered: the graph builder's edge set, the minibatch sampler,
-dropout (0.2 on both hidden applications, 0.6 in the head's attention; the
-reference is the zero-dropout model), and the training schedule.
+dropout (0.2 on the embed layer's output and 0.6 in the head's attention --
+the hidden block's dropout is disabled upstream too, `hidden.py:191-198`;
+the reference is the zero-dropout model), and the training schedule.
 
 Witnesses:
 
@@ -763,6 +764,91 @@ def witness_model(rows, par, dat, grads, seed=17):
               f"{'ok' if ok else 'FAIL'}   (dL/dp {an:+.8e} fd {fd2:+.8e})")
 
 
+def dropout_case(rows, dev, case, seed=41):
+    """The train-mode dropout upstream keeps on while it scores.
+
+    Four things are checked, none of which the float64 reference can
+    express: the mask path with an all-but-one keep probability reproduces
+    the zero-dropout step exactly (so the mask, the multiply and its backward
+    are wired the same way); the mask's zero share matches the requested
+    probability and its kept value is the 1/keep rescale; a layer's output is
+    the mask times its *activation*, not the pre-activation, which is where
+    ``apply_out`` puts it; and consecutive steps draw different masks.
+    """
+    nc, ng, F = case["n_cell"], case["n_gene"], case["X"].shape[1]
+    H, C = case["H"], case["w"].size
+
+    def one(drop_hidden, drop_attn, steps=1):
+        m = CGGC(dev, nc, ng, F, H, case["heads"], C, case["edges"],
+                 seed=seed, eps=case["eps"], slope=case["slope"],
+                 lr=case["lr"], wd=case["wd"],
+                 dropout_hidden=drop_hidden, dropout_attn=drop_attn)
+        m.set_inputs(case["X"], case["y"], case["w"])
+        for _ in range(steps):
+            m.run(update=False)
+        out = (m.tensors(), m.grads(), m.loss())
+        masks = {}
+        if drop_hidden or drop_attn:
+            masks = {
+                "hidden": dev.read("h0_dm_cell", (nc, H), m.hidden.b).copy(),
+                "embed": dev.read("e_dm_c", (nc, H), m.embed.b).copy(),
+                "attn": dev.read("ATM", (m.head.e, m.head.NH),
+                                 m.head.b).copy(),
+            }
+        return out, masks
+
+    base, _ = one(0.0, 0.0)
+    # 1e-9 keeps nothing -- f32 rounds 1/(1-1e-9) to exactly 1.0 -- but it
+    # sends the step through the mask path
+    near, _ = one(1e-9, 1e-9)
+    print("\ndropout")
+    for k in sorted(base[0]):
+        rows.add("dm0 t " + k, near[0][k], base[0][k], base[0][k])
+    for k in sorted(base[1]):
+        rows.add("dm0 g " + k, near[1][k], base[1][k], base[1][k])
+    rows.add("dm0 loss", near[2], base[2], base[2])
+
+    first, mask1 = one(0.4, 0.6)
+    _, mask2 = one(0.4, 0.6, steps=2)
+    for name, mask, want_zero in (("hidden", mask1["hidden"], 0.4),
+                                  ("embed", mask1["embed"], 0.4),
+                                  ("attn", mask1["attn"], 0.6)):
+        zero = float((mask == 0.0).mean())
+        kept = mask[mask > 0.0]
+        want_keep = 1.0 / (1.0 - want_zero)
+        # a few hundred entries: the zero share's standard error is ~0.02
+        assert abs(zero - want_zero) < 0.05, (name, zero, want_zero)
+        assert kept.size > 0 and np.array_equal(
+            kept, np.full_like(kept, want_keep)), (name, kept[:4], want_keep)
+    assert not np.array_equal(mask1["hidden"], mask2["hidden"]), \
+        "two steps drew the same hidden mask"
+    assert not np.array_equal(mask1["embed"], mask1["hidden"]), \
+        "the embed layer and the hidden block drew the same mask"
+
+    # where the mask sits: out = mask * leaky(pre), so an entry the mask
+    # dropped is 0 and a kept one is the rescaled activation
+    def leaky(pre):
+        return np.where(pre > 0.0, pre, case["slope"] * pre).astype(np.float32)
+
+    for name, pre, out, mask in (
+            ("embed cell", first[0]["e_pre_c"], first[0]["e_out_c"],
+             mask1["embed"]),
+            ("hidden cell", first[0]["h_a0_pre_cell"],
+             first[0]["h_a0_out_cell"], mask1["hidden"])):
+        want = (leaky(pre.reshape(mask.shape)) * mask).reshape(out.shape)
+        got = out.reshape(want.shape)
+        assert np.array_equal(got[mask == 0.0],
+                              np.zeros_like(got[mask == 0.0])), name
+        scale = float(np.abs(want).max())
+        err = float(np.abs(got - want).max()) / max(scale, 1e-30)
+        assert err < 2e-6, (name, err)
+    print(f"  hidden mask: {float((mask1['hidden'] == 0.0).mean()):.3f} "
+          f"zeros (asked 0.400); embed: "
+          f"{float((mask1['embed'] == 0.0).mean()):.3f}; attention: "
+          f"{float((mask1['attn'] == 0.0).mean()):.3f} (asked 0.600); "
+          f"outputs are mask x activation")
+
+
 def main():
     t_start = time.perf_counter()
     dev = Device()
@@ -806,8 +892,13 @@ def main():
                                           per=7, n_feat=28, H=64, C=9,
                                           sim=2), seed=32)
 
+    dropout_case(rows, dev, make_model_case(seed=51, n_cell=120, n_gene=90,
+                                            per=6, n_feat=64, H=32, C=5,
+                                            sim=4))
+
     # the strided kernels this module drives must all have run
     need = {"sm_score", "sm_ex", "sm_att", "sm_msg", "sm_ln", "sm_lsce",
+            "sm_dm",
             "sm_datt", "sm_du", "sm_dxfs", "sm_des", "sm_dotb", "sm_dabs",
             "sm_dot", "sm_mx", "sm_den", "sm_sumd", "sm_lnb", "mul",
             "sm_rsum", "sm_axpyr", "sm_lky", "sm_lkyb"}

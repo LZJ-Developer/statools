@@ -370,3 +370,54 @@ def test_graph_dataset_len_ceils_for_a_partial_batch():
     assert len(gd) == 1             # ceil(4 / 4)
     gd.size = 5
     assert len(gd) == 2             # ceil(5 / 4), unlike AnnDataset's floor
+
+
+def _spatial_edges_one_at_a_time(adj, seed):
+    """The loop ``_spatial_edges`` used before 2026-11-29, kept as its oracle.
+
+    Note the second comprehension: ``{(b, a) for b, a in known}`` unpacks the
+    pair in the order it is written, so it re-adds the same tuples and a
+    reversed pair stays a legal negative. The vectorised version reproduces
+    that, quirk included.
+    """
+    m = adj.shape[0]
+    i, j = np.nonzero(adj > 0)
+    keep = i <= j
+    pos = np.stack([i[keep], j[keep]], 1).astype(np.int64)
+    known = {(int(a), int(b)) for a, b in pos}
+    known |= {(b, a) for b, a in known}
+    rng = np.random.RandomState(seed)
+    neg = []
+    while len(neg) < pos.shape[0]:
+        a, b = rng.randint(0, m, 2)
+        if a == b or (int(a), int(b)) in known:
+            continue
+        neg.append((a, b))
+    return pos, np.asarray(neg, np.int64).reshape(-1, 2)
+
+
+def test_the_spatial_negatives_match_the_one_at_a_time_loop():
+    rng = np.random.RandomState(5)
+    # the last two are dense enough that ~half the draws are rejected,
+    # so the block-and-queue path has to extend past its first block
+    for m, deg, seed in ((20, 2, 3), (60, 8, 9), (200, 4, 7), (300, 30, 5),
+                         (60, 60, 1), (120, 120, 2)):
+        adj = np.zeros((m, m), np.float32)
+        adj[rng.randint(0, m, m * deg), rng.randint(0, m, m * deg)] = 1.0
+        p_ref, n_ref = _spatial_edges_one_at_a_time(adj, seed)
+        p, n = S._spatial_edges(adj, seed)
+        assert np.array_equal(p, p_ref)
+        assert np.array_equal(n, n_ref), (m, deg, n.shape, n_ref.shape)
+        # no self-loop, no positive pair, in that order
+        assert not np.any(n[:, 0] == n[:, 1])
+        assert n.shape == (p.shape[0], 2)
+
+
+def test_the_spatial_negatives_draw_down_from_the_same_seed():
+    adj = np.zeros((40, 40), np.float32)
+    adj[np.arange(40), (np.arange(40) + 1) % 40] = 1.0
+    _, a = S._spatial_edges(adj, 11)
+    _, b = S._spatial_edges(adj, 12)
+    assert not np.array_equal(a, b)
+    _, again = S._spatial_edges(adj, 11)
+    assert np.array_equal(a, again)

@@ -2552,7 +2552,10 @@ STRIDE_AT = {"sd_tr": 3, "sd_upb": 3, "sd_downb": 3,
              "dw_reduce": 3,
              # tri's stride counts workgroups (one group per triplet) and has
              # to live in p.e: a-d carry T, the latent width and the two floats
-             "tri": 4}
+             "tri": 4,
+             # stamo's gather is one row per workgroup: a = rows, b = columns,
+             # c = the row stride in workgroups (not grid()'s element stride)
+             "gath": 2}
 
 
 def _wgpu():
@@ -2579,6 +2582,13 @@ class Device:
         On a box with several identical cards the preferred adapter is the
         first, which may be running someone else's job; naming an index keeps
         a timing run on a quiet card.
+
+        The device asks for the adapter's full storage-binding and buffer-size
+        limits rather than wgpu's defaults (128 MiB / 256 MiB). An array that
+        outgrows the default does not raise: the binding is rejected and the
+        dispatch dropped, so the readback is zeros -- the silent failure this
+        package exists to avoid. Every tool but STAMO at tutorial scale fits in
+        the default anyway, so the higher ceiling costs them nothing.
         """
         wgpu = _wgpu()
         if index is None:
@@ -2587,7 +2597,12 @@ class Device:
         else:
             self.adapter = [a for a in wgpu.gpu.enumerate_adapters_sync()
                             if a.info.get("adapter_type") == "DiscreteGPU"][index]
-        self.dev = self.adapter.request_device_sync()
+        top = self.adapter.limits
+        self.dev = self.adapter.request_device_sync(required_limits={
+            "max-storage-buffer-binding-size":
+                int(top["max-storage-buffer-binding-size"]),
+            "max-buffer-size": int(top["max-buffer-size"]),
+        })
         self.pipe = {k: self.dev.create_compute_pipeline(
             layout="auto",
             compute={"module": self.dev.create_shader_module(code=v),
@@ -2607,9 +2622,18 @@ class Device:
 
     # ---- buffers ------------------------------------------------------
     def buf(self, shape, dtype=np.float32):
+        """A zeroed storage buffer.
+
+        ``create_buffer`` is zero-filled by the driver, which WebGPU requires
+        of every new buffer (so the ``create_buffer_with_data`` staging write
+        this used to do was a second zero-fill through the upload path).
+        STAMO's trainer builds 287 of these per optimizer step at tutorial
+        width; that write was 193 ms of a 419 ms step (2026-11-29, ``/tmp``
+        phase profile).
+        """
         wgpu = _wgpu()
-        return self.dev.create_buffer_with_data(
-            data=np.zeros(shape, dtype).tobytes(),
+        return self.dev.create_buffer(
+            size=int(np.prod(shape)) * np.dtype(dtype).itemsize,
             usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC
             | wgpu.BufferUsage.COPY_DST)
 
@@ -3047,6 +3071,24 @@ class Device:
         if name not in self.names:
             self.names[name] = self.buf((int(n),))
         return name
+
+    def forget(self, buffers):
+        """Drop the cached bind groups that pin ``buffers``.
+
+        The slot pool (``_bind``) keeps a strong reference to the buffers its
+        bind group was built from -- deliberately, see the address-reuse note
+        there -- so a caller that builds a fresh buffer set per step pins every
+        set it ever made. The pool's docstring assumes "a model's buffer set is
+        fixed"; STAMO's trainer rebuilds its ``Step``, and with it both
+        modalities' dense ``(M, F)`` representations, on every optimizer step,
+        so at the tutorial's widths a few steps exhaust the device. Call it
+        once those buffers are finished with; a caller that reuses its buffers
+        never needs it.
+        """
+        ids = {id(b) for b in buffers}
+        for k in [k for k, pool in self._slot.items()
+                  if any(id(b) in ids for _, _, _, keep in pool for b in keep)]:
+            del self._slot[k]
 
     def pass_(self, enc):
         # A new pass starts the uniform pools over; see ``_bind``.

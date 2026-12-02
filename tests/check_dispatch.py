@@ -104,6 +104,34 @@ def main():
         print(f"\nWORST OVERALL {worst:.2e}  FAIL")
         return 1
 
+    # 5b. stamo's gather is one workgroup per row, so its row stride is the
+    #     workgroup count -- not `grid()`'s element stride. Both get past the
+    #     cap check; only one fills every row. The first attempt at the
+    #     striding change used the element stride and left every row past the
+    #     first zero, which no cap guard can see: the values are the check.
+    import numpy as np
+
+    from statools.kernels import stamo as stamo_kernels
+
+    stamo_kernels.attach(dev)
+    rows, cols, n_src = 111_648, 2, 64       # 1.7x the cap in rows
+    src = np.random.RandomState(1).randn(n_src, cols).astype(np.float32)
+    idx = (np.arange(rows) % n_src).astype(np.uint32)
+    dev.register({"ga": dev.up(idx), "gs": dev.up(src),
+                  "go": dev.buf((rows, cols))})
+    groups, _ = dev.grid(rows)
+    enc = dev.create_command_encoder()
+    cp = dev.pass_(enc)
+    dev.dispatch(cp, "gath", ["ga", "gs", "go"], U(rows, cols, groups), groups)
+    cp.end()
+    dev.submit(enc)
+    worst = float(np.abs(dev.read("go", (rows, cols)) - src[idx]).max())
+    print(f"  gath swept {rows} rows ({rows / CAP:.1f}x the cap) over "
+          f"{groups} groups: |O - S[IDX]| {worst:.2e}")
+    if worst > 0:
+        print(f"\nWORST OVERALL {worst:.2e}  FAIL")
+        return 1
+
     # 6. one bind group, two uniforms, one pass. `queue.write_buffer` is a
     #    queue operation, so every uniform written while an encoder is open
     #    lands before that encoder runs; a key dispatched twice with different

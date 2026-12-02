@@ -48,9 +48,9 @@ def synthetic(seed=11, n=900, G=800, H=256, L=16):
 
 
 def graph(coords, radius=1.5):
-    from statools.stagate import _graph
+    from statools.stagate import _radius_graph
 
-    src, dst, _degree, _median = _graph(coords, radius)
+    src, dst, _degree, _median = _radius_graph(coords, radius)
     return src.astype(np.int64), dst.astype(np.int64)
 
 

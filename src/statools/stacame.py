@@ -26,7 +26,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _state
+from statools import _clustering, _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -273,12 +273,11 @@ def stacame(
         step.step(update=True)
     z = np.asarray(step.latent("A"), np.float64)
 
-    from statools.stagate import _cluster
-
     out_z, out_l, out_k = {}, {}, {}
     for i, s in enumerate(order):
         rows = labels == i
-        lab, part = _cluster(z[rows], n_domains, cluster, name=cluster_name)
+        lab, part = _clustering.cluster(z[rows], n_domains, cluster,
+                                        name=cluster_name)
         out_z[s], out_l[s], out_k[s] = z[rows], lab, part
     # Each section may end on a different count when the engine chose: the
     # sections are different tissues, and one number for both would be the
@@ -474,14 +473,10 @@ def _spatial_graph(section, radius):
     ``add_self_loops=False``, so without these a node with in-degree 0 has a
     latent of exactly zero and no gradient.
     """
-    from statools.stagate import _radius_edges
-
     coords = section["coords"]
     if radius is None:
-        from statools.stagate import _resolve_radius
-
-        radius, _p50 = _resolve_radius(coords, None)
-    src, dst, _median = _radius_edges(coords, float(radius))
+        radius, _p50 = _graph.require_radius(coords, None)
+    src, dst, _median = _graph.radius_edges(coords, float(radius))
     loop = np.arange(coords.shape[0], dtype=np.uint32)
     section["state"]["radius"] = float(radius)
     section["state"]["radius_edges"] = int(src.size)

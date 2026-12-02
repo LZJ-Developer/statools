@@ -96,6 +96,7 @@ Deviations from the authors' configuration that the defaults carry:
 from __future__ import annotations
 
 import inspect
+import math
 import time
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -122,6 +123,12 @@ UPSTREAM_COMMIT = "28e06050e18340235dbd46929f8155411c2982a6"
 # optimiser are PARAMETERS.py / utils/train.py's own values, unchanged by the
 # driver.
 HIDDEN = 256
+# Upstream's train-mode dropout (PARAMETERS.py: feat_drop=0, dropout=0.2 on the
+# hidden applications, attn_drop=0.6 on the attention coefficients). They are
+# active in `train_minibatch`, which never calls `model.eval()`, so a faithful
+# run keeps them on for training *and* for the scored logits.
+DROPOUT_HIDDEN = 0.2
+DROPOUT_ATTN = 0.6
 HEADS = 12
 LABEL_SMOOTHING = 0.1          # PARAMETERS.py _params_lossfunc smooth_eps
 SLOPE = 0.05                   # PARAMETERS.py negative_slope
@@ -131,6 +138,9 @@ WEIGHT_DECAY = 1e-2            # utils/train.py:313
 # (self._cur_epoch > 500): break``. Before epoch 500 the loop always runs on,
 # however long the best epoch has stood.
 STOP_FLOOR_EPOCH = 500
+# train_minibatch only starts saving a checkpoint once ``_cur_epoch >=
+# n_pass - 1``, and ``pipeline.training`` passes ``n_pass=100``.
+AMI_FLOOR_EPOCH = 100
 # ``similar_to``'s construction: ``preprocess_aligned(use_scnets=True,
 # n_pcs=30, nneigh_scnet=5)`` -> ``quick_preprocess``' PCA(30) ->
 # ``sc.pp.neighbors(n_pcs=30, n_neighbors=5)`` -> ``get_scnet``'s
@@ -182,7 +192,10 @@ def _params_record(spatial_key, reference_key, labels_key, n_genes, per_cell,
                    n_epochs, batch_size, patience, first_loss, last_loss,
                    train_info, hidden, max_reference, seed,
                    n_reference, n_target, selected, classes, counts,
-                   sim_counts, classes_rule) -> dict:
+                   sim_counts, classes_rule, cluster_key=None,
+                   best_rule=("held-out section accuracy; the last step when "
+                              "the section has no labels (upstream: AMI "
+                              "against a section clustering)")) -> dict:
     """The params half of the record: every value next to its rule and evidence.
 
     A default that the L2 driver's protocol sets says so; the evidence is this
@@ -196,6 +209,10 @@ def _params_record(spatial_key, reference_key, labels_key, n_genes, per_cell,
                                        _rule("reference_key", reference_key)),
         "labels_key": _record.param(labels_key,
                                     _rule("labels_key", labels_key)),
+        "cluster_key": _record.param(
+            cluster_key, best_rule,
+            {"best_ami": train_info["best_ami"],
+             "selector": train_info["selector"]}),
         "n_genes": _record.param(
             None if n_genes is None else int(n_genes),
             ("the shared panel: every gene both inputs carry, which is the "
@@ -306,6 +323,14 @@ def stamapper(
                     "it); with a reference it is used only to score the "
                     "transfer. None reads 'celltype' when present, else "
                     "'labels'/'truth' in the dict form.")] = None,
+    cluster_key: Annotated[str | None, Param(
+        description="obs column (or dict key 'clusters') holding an existing "
+                    "clustering of the section -- upstream's ``key_clust``. "
+                    "When given, the best epoch is chosen by adjusted mutual "
+                    "information against it, as ``train_minibatch`` does from "
+                    "epoch 100 on, and the section labels only report a score. "
+                    "None chooses by held-out accuracy when section labels "
+                    "exist, else keeps the last step.")] = None,
     n_genes: Annotated[int | None, Param(
         description="Gene panel size. None keeps every gene shared by the "
                     "reference and the section (the tutorial's pair shares "
@@ -383,6 +408,20 @@ def stamapper(
         basis={"kind": "claim", "evidence": [
             ("tools/run_l2_stamapper.py: CGGC(..., 256, 12, ...)"),
             "upstream PARAMETERS.py _params_model: h_dim=512"]})] = HIDDEN,
+    dropout_hidden: Annotated[float, Param(
+        description="Train-mode dropout on each layer's activated output "
+                    "(embed layer and both hidden applications, as "
+                    "BaseMixConvLayer.apply_out and GeneralRGCLayer._apply "
+                    "order it). PARAMETERS.py's dropout=0.2; 0 is the eval "
+                    "path, which is what the float64 reference is written "
+                    "against and what the earlier numbers in PORTING.md were "
+                    "measured with.",
+        ge=0.0, le=0.9)] = DROPOUT_HIDDEN,
+    dropout_attn: Annotated[float, Param(
+        description="Train-mode dropout on the head's softmax'd attention "
+                    "coefficients, ahead of the message pass. PARAMETERS.py's "
+                    "attn_drop=0.6; 0 is eval.",
+        ge=0.0, le=0.9)] = DROPOUT_ATTN,
     max_reference: Annotated[int | None, Param(
         description="Cap on reference cells, sampled stratified by class so "
                     "every class survives. None keeps the whole reference (the "
@@ -434,9 +473,13 @@ def stamapper(
     (18,586 spots x 161 genes, 100 whole-graph steps, seed 1234) scores
     **0.7277 / 0.6056** against the section's own ``celltype`` column -- a fit
     on labels the model saw, not a held-out estimate. The remaining
-    differences from the authors' pipeline are structural (no dropout, no
-    ``num>1`` ensemble, best step chosen by section accuracy rather than AMI);
-    these are the port's own runs, not upstream's.
+    differences from the authors' pipeline are structural (no ``num>1``
+    ensemble, and the best step is chosen by section accuracy unless
+    ``cluster_key`` supplies a clustering to choose it by AMI); these are the
+    port's own runs, not upstream's. ``dropout_hidden``/``dropout_attn``
+    default to PARAMETERS.py's 0.2/0.6, which train_minibatch keeps on while
+    it scores, so a default run now matches the authors' mode; the checkpoint
+    numbers quoted above were measured with both at 0.
 
     The label vocabulary is the reference's (or, with no reference, the
     section's own labels). The loss is over the training rows only -- the
@@ -463,8 +506,8 @@ def stamapper(
     _validate_scalars(per_cell, n_epochs, hidden, max_reference,
                       batch_size, patience)
 
-    x_t, coords, target, _n_vars, names_t, y_t = _read_input(
-        data, spatial_key, labels_key)
+    x_t, coords, target, _n_vars, names_t, y_t, clusters = _read_input(
+        data, spatial_key, labels_key, cluster_key)
     x_r, y_r, names_r = _read_reference(reference, reference_key)
     x_t_al, x_r_al = _align_genes(x_t, names_t, x_r, names_r)
 
@@ -506,10 +549,19 @@ def stamapper(
             score_mask if score_mask is not None
             else np.ones(n_target, bool))
         eval_rows = eval_truth = None
+    # The AMI selector scores every section spot, whatever its label; the rows
+    # are the section's block of the feature matrix, which starts after the
+    # reference's.
+    ami_rows = ami_truth = None
+    if clusters is not None:
+        ami_rows = np.arange(n_target, dtype=np.int64) + n_ref
+        ami_truth = clusters
     logits, first_loss, last_loss, device, train_info = _train(
         feat, edges, y_all, weights, n_class, int(hidden), int(n_epochs),
         int(seed), batch_size=batch_size, patience=patience,
-        train_rows=train_rows, eval_rows=eval_rows, eval_truth=eval_truth)
+        train_rows=train_rows, eval_rows=eval_rows, eval_truth=eval_truth,
+        ami_rows=ami_rows, ami_truth=ami_truth,
+        dropout_hidden=dropout_hidden, dropout_attn=dropout_attn)
 
     _target_logits, probabilities, predicted_idx = _predict(logits, n_ref)
     predicted = _predict_names(predicted_idx, classes)
@@ -527,6 +579,12 @@ def stamapper(
     graph_stats["n_cells"] = int(n_ref + n_target)
     graph_stats["n_genes"] = int(k)
     max_prob = probabilities.max(axis=1)
+    best_rule = (
+        f"AMI against the section's own clustering (cluster_key), from epoch "
+        f"{AMI_FLOOR_EPOCH} on, as train_minibatch"
+        if clusters is not None else
+        "held-out section accuracy; the last step when the section has no "
+        "labels (upstream: AMI against a section clustering)")
     summary = {
         "classes": [str(c) for c in classes],
         "reference": {
@@ -535,7 +593,8 @@ def stamapper(
             "labels_key": reference_key if reference is not None else None,
             "subsampled": bool(subsampled),
         },
-        "target": {"spots": n_target, "labels_key": labels_key},
+        "target": {"spots": n_target, "labels_key": labels_key,
+                   "cluster_key": cluster_key},
         "genes": {"selected": k, "input_named": names_t is not None},
         "graph": graph_stats,
         "training": {
@@ -594,8 +653,8 @@ def stamapper(
             "the authors' 0.869 / 0.596 as this port's score",
             ("a held-out estimate, an embedding, unknown detection or gene "
              "modules"),
-            ("upstream's dropout, its ensemble of heads per cell type, or its "
-             "approximate kNN above 4,096 points"),
+            ("upstream's ensemble of heads per cell type, or its approximate "
+             "kNN above 4,096 points"),
         ],
     }
     provenance = {
@@ -607,6 +666,9 @@ def stamapper(
             "reference": reference is not None,
             "reference_key": reference_key,
             "labels_key": labels_key,
+            "cluster_key": cluster_key,
+            "dropout_hidden": float(dropout_hidden),
+            "dropout_attn": float(dropout_attn),
             "n_genes": None if n_genes is None else int(n_genes),
             "selected_genes": k,
             "per_cell": None if per_cell is None else int(per_cell),
@@ -623,7 +685,14 @@ def stamapper(
                   "label_smoothing": LABEL_SMOOTHING,
                   "negative_slope": SLOPE, "lr": LR,
                   "weight_decay": WEIGHT_DECAY,
-                  "dropout": "none (upstream 0.2 hidden / 0.6 attention)"},
+                  "best_epoch_rule": best_rule,
+                  "dropout": {"hidden": float(dropout_hidden),
+                              "attention": float(dropout_attn),
+                              "mode": ("train mode, as train_minibatch: the "
+                                       "scored logits are drawn with it on"
+                                       if dropout_hidden or dropout_attn else
+                                       "off (eval); upstream trains with "
+                                       "0.2 / 0.6")}},
         "device": device,
         "upstream_commit": UPSTREAM_COMMIT,
         "graph": graph_stats,
@@ -638,7 +707,8 @@ def stamapper(
         spatial_key, reference_key, labels_key, n_genes, per_cell,
         n_epochs, batch_size, patience, first_loss, last_loss, train_info,
         hidden, max_reference, seed,
-        n_ref, n_target, k, classes, counts, sim_counts, classes_rule)
+        n_ref, n_target, k, classes, counts, sim_counts, classes_rule,
+        cluster_key, best_rule)
     provenance["record"] = _record.build(
         tool="stamapper",
         params=record_params,
@@ -731,12 +801,14 @@ def _validate_scalars(per_cell, n_epochs, hidden, max_reference,
 
 
 # ---------------------------------------------------------------- input
-def _read_input(data, spatial_key, labels_key):
-    """``(x, coords, object_or_None, n_vars, gene_names, labels)``.
+def _read_input(data, spatial_key, labels_key, cluster_key=None):
+    """``(x, coords, object_or_None, n_vars, gene_names, labels, clusters)``.
 
     Duck typing rather than an anndata import, as in stagate. The section's
     labels are optional: without a reference they are the training signal, and
-    with one they only score the transfer.
+    with one they only score the transfer. ``clusters`` -- an existing
+    clustering of the section -- is what upstream's ``key_clust`` selects the
+    best epoch against; it is never supervision.
     """
     if all(hasattr(data, a) for a in ("obs", "obsm", "layers")):
         if spatial_key not in data.obsm:
@@ -755,6 +827,17 @@ def _read_input(data, spatial_key, labels_key):
         var_names = getattr(data, "var_names", None)
         gene_names = None if var_names is None else np.asarray(var_names, str)
         labels = _target_labels_object(data, labels_key)
+        clusters = None
+        if cluster_key is not None:
+            if cluster_key not in data.obs:
+                raise ToolError(
+                    "missing_labels_key",
+                    f"obs has no {cluster_key!r}; it has {sorted(data.obs)}",
+                    fix="pass cluster_key= with the column holding the "
+                        "clustering, or leave it out and the best epoch is "
+                        "chosen by held-out accuracy",
+                )
+            clusters = _as_labels(data.obs[cluster_key])
         target = data
     else:
         if not isinstance(data, dict):
@@ -785,6 +868,15 @@ def _read_input(data, spatial_key, labels_key):
         names = data.get("genes")
         gene_names = None if names is None else np.asarray(names, str)
         labels = _target_labels_dict(data, labels_key)
+        clusters = None if cluster_key is None else data.get(cluster_key)
+        if cluster_key is not None and clusters is None:
+            raise ToolError(
+                "missing_labels_key",
+                f"the dict has no {cluster_key!r}; it has {sorted(data)}",
+                fix="pass cluster_key= with the key holding the clustering, or "
+                    "leave it out and the best epoch is chosen by held-out "
+                    "accuracy",
+            )
         target = None
 
     x = np.asarray(x, np.float32)
@@ -859,7 +951,17 @@ def _read_input(data, spatial_key, labels_key):
                 "expected (n_spots,)",
                 fix="pass one label per spot, or leave labels_key out",
             )
-    return x, coords, target, n_vars or int(x.shape[1]), gene_names, labels
+    if clusters is not None:
+        clusters = np.asarray(getattr(clusters, "values", clusters)).astype(str)
+        if clusters.ndim != 1 or clusters.shape[0] != x.shape[0]:
+            raise ToolError(
+                "invalid_data_type",
+                f"the clustering has shape {clusters.shape} for {x.shape[0]} "
+                "spots; expected (n_spots,)",
+                fix="pass one cluster id per spot, or leave cluster_key out",
+            )
+    return (x, coords, target, n_vars or int(x.shape[1]), gene_names, labels,
+            clusters)
 
 
 def _target_labels_object(obj, labels_key):
@@ -1405,7 +1507,8 @@ def _epoch_batches(rows, batch, seed):
 
 def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
            *, train_rows, batch_size=None, patience=None, eval_rows=None,
-           eval_truth=None):
+           eval_truth=None, ami_rows=None, ami_truth=None,
+           dropout_hidden=0.0, dropout_attn=0.0):
     """Train and return ``(logits, first_loss, last_loss, device, info)``.
 
     The loss is over ``train_rows`` and only ``train_rows``: a device row mask,
@@ -1426,6 +1529,11 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
     epoch's logits, and the early-stop guard is checked on an epoch boundary,
     so a stop lands on a real epoch.
 
+    Which step is "best" is one of three rules, and ``info['selector']`` names
+    the one that ran: AMI against ``ami_truth`` from epoch ``AMI_FLOOR_EPOCH``
+    on (``train_minibatch``), held-out accuracy on ``eval_rows`` when section
+    labels exist, else the last step.
+
     The kernel import is here, not at module level: importing the entry point
     must not load wgpu (``tests/quick/test_import_invariant.py``). One
     ``RandomState(seed)``-family seeds the module weights (seed, seed+1,
@@ -1439,7 +1547,9 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
     n_gene = int(feat.shape[1])
     model = CGGC(dev, n_cell, n_gene, n_gene, int(hidden), HEADS,
                  int(n_class), edges, seed=int(seed), eps=LABEL_SMOOTHING,
-                 slope=SLOPE, lr=LR, wd=WEIGHT_DECAY)
+                 slope=SLOPE, lr=LR, wd=WEIGHT_DECAY,
+                 dropout_hidden=float(dropout_hidden),
+                 dropout_attn=float(dropout_attn))
     model.set_inputs(feat, y_all, weights)
     rows = np.asarray(train_rows, np.int64)
     if rows.size == 0:
@@ -1457,9 +1567,13 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
     if scoring:
         eval_rows = np.asarray(eval_rows, np.int64)
         eval_truth = np.asarray(eval_truth).astype(np.int64)
+    by_ami = ami_rows is not None and ami_truth is not None
+    if by_ami:
+        ami_rows = np.asarray(ami_rows, np.int64)
+        ami_truth = np.asarray(ami_truth)
     best = None
     best_step = best_epoch = None
-    best_acc = None
+    best_acc = best_ami = None
     stopped_early = False
     first = last = None
     step = 0
@@ -1472,16 +1586,26 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
             if first is None:
                 first = last
         epoch = (step - 1) // per_epoch + 1
-        if scoring:
+        # upstream's guard (``cur_stable_epoch > 100`` and
+        # ``_cur_epoch > 500``) is checked once per epoch: stop only on an
+        # epoch boundary, so the last step is a whole epoch's work
+        boundary = (step % per_epoch == 0) or step == int(n_epochs)
+        if scoring or by_ami:
             here = np.asarray(model.logits(), np.float32)
-            acc = float((here[eval_rows].argmax(1) == eval_truth).mean())
-            if best is None or acc > best_acc:
+            acc = (float((here[eval_rows].argmax(1) == eval_truth).mean())
+                   if scoring else None)
+            if by_ami:
+                # train_minibatch keeps the best-AMI checkpoint from epoch
+                # ``n_pass - 1`` (= 100) on and never checks train accuracy
+                if boundary and epoch >= AMI_FLOOR_EPOCH:
+                    ami = _ami(ami_truth, here[ami_rows].argmax(1))
+                    if best is None or ami > best_ami:
+                        best, best_ami, best_acc = here, ami, acc
+                        best_step, best_epoch = step, epoch
+            elif best is None or acc > best_acc:
                 best, best_acc, best_step, best_epoch = here, acc, step, epoch
-            # upstream's guard (``cur_stable_epoch > 100`` and
-            # ``_cur_epoch > 500``) is checked once per epoch: stop only on an
-            # epoch boundary, so the last step is a whole epoch's work
-            boundary = (step % per_epoch == 0) or step == int(n_epochs)
-            if (boundary and patience is not None and epoch > STOP_FLOOR_EPOCH
+            if (boundary and patience is not None and best_epoch is not None
+                    and epoch > STOP_FLOOR_EPOCH
                     and epoch - best_epoch > int(patience)):
                 stopped_early = True
                 last = float(model.loss())
@@ -1503,6 +1627,8 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
         "best_step": best_step,
         "best_epoch": best_epoch,
         "best_accuracy": best_acc,
+        "best_ami": best_ami,
+        "selector": ("ami" if by_ami else "accuracy" if scoring else "last step"),
         "stopped_early": stopped_early,
     }
     return logits, first, last, _device_name(dev), info
@@ -1592,6 +1718,69 @@ def _score(y_t, idx, classes, score_mask, has_reference):
         out["caveat"] = ("a fit on labels the model saw; every scored spot's "
                          "label entered the loss")
     return out
+
+
+def _ami(a, b) -> float:
+    """Adjusted mutual information of two labellings, arithmetic normaliser.
+
+    Upstream's ``train_minibatch`` picks its best epoch by
+    ``sklearn.metrics.adjusted_mutual_info_score(cluster_labels, preds)``; this
+    is that score without adding scikit-learn, computed the way Vinh, Epps and
+    Bailey (2010) define it: ``(MI - E[MI]) / ((H(a) + H(b)) / 2 - E[MI])``,
+    the expectation over the hypergeometric null of the same contingency table.
+
+    The two special cases are sklearn's: both labellings constant is a perfect
+    match (1.0), one constant is no information (0.0).
+    """
+    a, b = np.asarray(a), np.asarray(b)
+    if a.shape != b.shape:
+        raise ValueError(f"{a.shape} labels vs {b.shape} predictions")
+    n = int(a.size)
+    ua, ca = np.unique(a, return_inverse=True)
+    ub, cb = np.unique(b, return_inverse=True)
+    ka, kb = ua.size, ub.size
+    if ka <= 1 and kb <= 1:
+        return 1.0
+    if ka <= 1 or kb <= 1:
+        return 0.0
+    table = np.zeros((ka, kb), np.int64)
+    np.add.at(table, (ca, cb), 1)
+    ai, bj = table.sum(1), table.sum(0)
+
+    def _entropy(counts):
+        p = counts[counts > 0] / n
+        return float(-(p * np.log(p)).sum())
+
+    ha, hb = _entropy(ai), _entropy(bj)
+    rows, cols = np.nonzero(table)
+    pij = table[rows, cols] / n
+    mi = float((pij * np.log(pij / ((ai[rows] / n) * (bj[cols] / n)))).sum())
+
+    # E[MI] under the hypergeometric null of every cell
+    emi = 0.0
+    for i in range(ka):
+        for j in range(kb):
+            lo = max(1, int(ai[i]) + int(bj[j]) - n)
+            hi = min(int(ai[i]), int(bj[j]))
+            for x in range(lo, hi + 1):
+                log_p = (math.lgamma(ai[i] + 1) + math.lgamma(bj[j] + 1)
+                         + math.lgamma(n - ai[i] + 1)
+                         + math.lgamma(n - bj[j] + 1)
+                         - math.lgamma(n + 1) - math.lgamma(x + 1)
+                         - math.lgamma(ai[i] - x + 1)
+                         - math.lgamma(bj[j] - x + 1)
+                         - math.lgamma(n - ai[i] - bj[j] + x + 1))
+                emi += (x / n) * math.log(n * x / (ai[i] * bj[j])) \
+                    * math.exp(log_p)
+
+    eps = np.finfo("float64").eps
+
+    # sklearn's guard: emi can exceed the normaliser by a float64 ulp, and a
+    # 0/0 at a perfect match must stay a positive ratio
+    def _guard(x):
+        return min(x, -eps) if x < 0 else max(x, eps)
+
+    return float(_guard(mi - emi) / _guard((ha + hb) / 2 - emi))
 
 
 def _macro_f1(y_true, y_pred):

@@ -35,16 +35,6 @@ from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
 
-# The radius-graph geometry is shared with SEAREG, which builds the same kind of
-# graph on the same coordinates. The old private names stay bound here because
-# eight L2 drivers and a quick test import them from this module.
-_pairwise_chunk = _graph.pairwise_chunk
-_chunk_rows = _graph.chunk_rows
-_nn_spacing = _graph.nn_spacing
-_radius_edges = _graph.radius_edges
-CHUNK_BYTES = _graph.CHUNK_BYTES
-EDGE_LIMIT = _graph.EDGE_LIMIT
-
 # The vendored Trainer's shape (STAGATE/Train_STAGATE.py, upstream ae1158c):
 # hidden_dims=[512, 30], Adam lr 1e-3 / weight_decay 1e-4, grad clip 5.
 HIDDEN = 512
@@ -290,14 +280,14 @@ def stagate(
     xs, gene_idx = _prepare(x, int(n_hvg), hvg_flavor)
     k = gene_idx.size
 
-    radius_used, p50 = _resolve_radius(coords, radius)
-    src, dst, degree, median_degree = _graph(coords, radius_used)
+    radius_used, p50 = _graph.require_radius(coords, radius)
+    src, dst, degree, median_degree = _radius_graph(coords, radius_used)
 
     z, rec, device = _train(xs, src, dst, int(n_epochs), int(seed))
     denoised = _denoise(rec, n)
 
-    labels, clustering = _cluster(z, n_domains, cluster,
-                                  name=cluster_name)
+    labels, clustering = _clustering.cluster(z, n_domains, cluster,
+                                             name=cluster_name)
     # Whether the count was asked for or chosen is the whole point of the
     # record, so the caller's value is kept before the resolved one replaces it.
     n_domains_requested = n_domains
@@ -498,38 +488,15 @@ def _prepare(x, n_hvg, flavor):
     return np.ascontiguousarray(matrix), idx
 
 
-def _scanpy_hvg(x, k):
-    """Top-``k`` genes by scanpy's seurat_v3 fit; the only LOESS dependency."""
-    return _prep._seurat_v3(np.asarray(x, np.float32), int(k))
-
-
 # ---------------------------------------------------------------- graph
-def _resolve_radius(coords, radius):
-    """``(radius, nn_p50_or_None)``; None derives it from the measured spacing."""
-    if radius is not None:
-        return max(1, int(radius)), None
-    p50 = _nn_spacing(coords)
-    if not np.isfinite(p50) or p50 <= 0:
-        raise ToolError(
-            "implausible_radius",
-            f"nearest-neighbour spacing is {p50!r}; no radius can be derived "
-            "because the spots coincide or the coordinates are degenerate",
-            fix="supply coordinates in the slice's own unit, or pass radius "
-                "explicitly if the spots really sit on one point",
-        )
-    # ~2x the median spacing: the card's measured window is 1.1-3x, with 2x in
-    # the aim [1.5, 2.5]; the truncation matches the product's int cast.
-    return max(1, min(1000, round(2.0 * p50))), p50
-
-
-def _graph(coords, radius):
+def _radius_graph(coords, radius):
     """Build and validate the graph, or raise ``empty_graph`` with a radius.
 
     The retry value is the point of the error: it is measured on this slice by
     actually building the graph at candidate radii, not copied from a constant.
     """
     n = coords.shape[0]
-    src, dst, total = _radius_edges(coords, radius)
+    src, dst, total = _graph.radius_edges(coords, radius)
     if src is None:
         overflow = total
         return _refuse_graph(coords, radius, float(overflow) / n, True, overflow)
@@ -548,7 +515,7 @@ def _graph(coords, radius):
 
 
 def _refuse_graph(coords, radius, median_degree, overflow, total):
-    p50 = _nn_spacing(coords)
+    p50 = _graph.nn_spacing(coords)
     if not np.isfinite(p50) or p50 <= 0:
         raise ToolError(
             "empty_graph",
@@ -585,9 +552,9 @@ def _landed_radius(coords, radius, median_degree, p50):
                        lo, hi))
     measured = median_degree
     for _ in range(4):
-        src, _, _ = _radius_edges(coords, cand)
+        src, _, _ = _graph.radius_edges(coords, cand)
         if src is None:  # still far too dense
-            measured = float(EDGE_LIMIT)
+            measured = float(_graph.EDGE_LIMIT)
             nxt = int(np.clip(round(cand * np.sqrt(target / measured)), lo, hi))
         else:
             measured = float(np.median(np.bincount(src, minlength=n)))
@@ -638,15 +605,6 @@ def _denoise(rec, n):
             fix="this is an engine shape mismatch, not an input problem",
         )
     return out
-
-
-# ------------------------------------------------------------- clustering
-# The engine is shared with SEAREG; the old names stay bound here because the
-# L2 drivers import them from this module, and `DEFAULT_ENGINE` keeps those
-# drivers from spelling the engine name a second time.
-_cluster = _clustering.cluster
-_mclust_labels = _clustering.mclust_labels
-DEFAULT_ENGINE = _clustering.DEFAULT_ENGINE
 
 
 # ---------------------------------------------------------------- write

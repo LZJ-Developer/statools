@@ -13,8 +13,11 @@ own report.
 """
 import numpy as np
 
+from statools._graph import nn_spacing as _nn_spacing
+from statools._graph import radius_edges as _radius_edges
+from statools._graph import require_radius as _resolve_radius
 from statools.errors import ToolError
-from statools.stagate import _graph, _nn_spacing, _radius_edges, _resolve_radius
+from statools.stagate import _radius_graph as _graph
 
 # The 3x3 unit grid, row-major: (0,0), (0,1), ... (2,2).
 GRID = np.array([[i, j] for i in range(3) for j in range(3)], np.float64)

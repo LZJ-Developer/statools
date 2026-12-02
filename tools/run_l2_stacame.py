@@ -60,8 +60,9 @@ from sklearn.decomposition import PCA
 from sklearn.metrics import adjusted_rand_score
 from sklearn.neighbors import NearestNeighbors
 
+from statools._clustering import mclust_labels as _mclust_labels
+from statools._graph import radius_edges as _radius_edges
 from statools.kernels.stacame_step import JointStep
-from statools.stagate import _mclust_labels, _radius_edges
 
 ROOT = data("tutorial/stacame")
 FILES = {
@@ -281,12 +282,12 @@ def main(argv):
         merged[:, start:start + spec[s].shape[1]] = spec[s]
         blocks[s] = merged
         rad = T4["rad_cutoff"][s]
-        # `_radius_edges`, not `_graph`: the tutorial's own radii give a graph
-        # of 0.16 neighbours per cell (mouse) and 0.11 (human) -- it prints
-        # "540 edges, 3354 cells" and "108 edges, 986 cells" -- and `_graph`
-        # refuses a median degree outside [2, 30]. The guard is right for a
-        # tool call and wrong for reproducing a tutorial that ships a sparse
-        # graph.
+        # `radius_edges`, not the tool's graph builder: the tutorial's own radii
+        # give a graph of 0.16 neighbours per cell (mouse) and 0.11 (human) --
+        # it prints "540 edges, 3354 cells" and "108 edges, 986 cells" -- and
+        # the builder refuses a median degree outside [2, 30]. The guard is
+        # right for a tool call and wrong for reproducing a tutorial that ships
+        # a sparse graph.
         src, dst, _t = _radius_edges(coords, rad)
         # The tutorial's printed count is the graph *before* self-loops:
         # `Cal_Spatial_Net` prints `Spatial_Net.shape[0]`, then builds

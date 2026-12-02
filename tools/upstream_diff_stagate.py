@@ -77,7 +77,7 @@ def port(xn, coords):
     """The model only: both sides get the same normalised matrix, so the
     comparison is not confounded by two different preprocessing orders."""
     from statools.kernels.stagate_epoch import Epoch
-    from statools.stagate import _graph   # the same builder the entry uses
+    from statools.stagate import _radius_graph as _graph  # the entry's builder
 
     # Reuse it rather than rebuild: the port's graph is G + I (a spot attends to
     # itself, exactly as the upstream Data object is), and a hand-built radius

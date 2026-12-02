@@ -737,21 +737,9 @@ def _prepare(x, n_hvg, flavor):
 
 
 # ---------------------------------------------------------------- graph
-def _resolve_radius(coords, radius):
-    """``(radius, nn_p50_or_None)``; None derives it from the measured spacing."""
-    if radius is not None:
-        return max(1, int(radius)), None
-    p50 = _graph.nn_spacing(coords)
-    if not np.isfinite(p50) or p50 <= 0:
-        raise ToolError(
-            "implausible_radius",
-            f"nearest-neighbour spacing is {p50!r}; no radius can be derived "
-            "because the spots coincide or the coordinates are degenerate",
-            fix="supply coordinates in the slice's own unit, or pass radius "
-                "explicitly if the spots really sit on one point",
-        )
-    # ~2x the median spacing, the same scale stagate and SEAREG use.
-    return max(1, min(1000, round(2.0 * p50))), p50
+# The rule (2x the median spacing, clamped) and the refusal are both `_graph`'s;
+# this name is kept because callers and the host test import it from here.
+_resolve_radius = _graph.require_radius
 
 
 def _build_graph(coords, radius):
@@ -1013,40 +1001,6 @@ def _select_markers(saliency, labels, n_domains, gene_idx, alpha):
 
 
 # ---------------------------------------------------------------- scoring
-def _ari(a, b):
-    """Adjusted Rand index, 1.0 for two identical one-class partitions.
-
-    The formula is sklearn's; kept here so a truth column can be scored without
-    making the package's result depend on an optional dependency. It is checked
-    against sklearn in the host tests.
-    """
-    a = np.asarray(a)
-    b = np.asarray(b)
-    if a.shape != b.shape or a.ndim != 1 or a.size < 2:
-        raise ValueError("ARI needs two equally long 1-D labellings")
-    _, ai = np.unique(a, return_inverse=True)
-    _, bi = np.unique(b, return_inverse=True)
-    table = np.zeros((int(ai.max()) + 1, int(bi.max()) + 1), np.int64)
-    np.add.at(table, (ai, bi), 1)
-
-    def comb(x):
-        x = np.asarray(x, np.float64)
-        return float((x * (x - 1.0) / 2.0).sum())
-
-    cells = comb(table)
-    rows = comb(table.sum(axis=1))
-    cols = comb(table.sum(axis=0))
-    total = comb(np.array([a.size]))
-    expected = rows * cols / total
-    maximum = 0.5 * (rows + cols)
-    denom = maximum - expected
-    if denom == 0:
-        # Both partitions are one class, so they agree completely; sklearn
-        # returns 1.0 for this case rather than an undefined ratio.
-        return 1.0
-    return float((cells - expected) / denom)
-
-
 def _truth_mask(truth):
     """Spots whose truth label is present; a blank label is not a class."""
     t = np.asarray(getattr(truth, "values", truth))
@@ -1073,7 +1027,7 @@ def _score_labels(member_labels, consensus, truth, seeds):
         return {"truth": "supplied", "n_scored": n_scored,
                 "members": None, "consensus": None,
                 "note": "fewer than two labelled classes; an ARI is undefined"}
-    member_aris = [_ari(np.asarray(lab)[keep], t[keep])
+    member_aris = [_clustering.ari(np.asarray(lab)[keep], t[keep])
                    for lab in member_labels]
     return {
         "truth": "supplied",
@@ -1084,7 +1038,7 @@ def _score_labels(member_labels, consensus, truth, seeds):
         "member_mean": float(np.mean(member_aris)),
         "member_min": float(np.min(member_aris)),
         "member_max": float(np.max(member_aris)),
-        "consensus": float(_ari(np.asarray(consensus)[keep], t[keep])),
+        "consensus": float(_clustering.ari(np.asarray(consensus)[keep], t[keep])),
     }
 
 

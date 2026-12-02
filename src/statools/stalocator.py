@@ -39,8 +39,9 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _graph, _state
 from statools import _runrecord as _record
-from statools import _state
+from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
 from statools.errors import ToolError
@@ -575,11 +576,7 @@ def _positions(names, wanted):
 def _hvg(x, k):
     """Column indices of the top-``k`` genes, ranked on *raw counts*."""
     try:
-        from statools.stagate import _scanpy_hvg
-    except ImportError as exc:  # pragma: no cover - cannot happen in-package
-        raise ToolError("hvg_failed", str(exc)) from exc
-    try:
-        return _scanpy_hvg(x, k)
+        return _prep._seurat_v3(np.asarray(x, np.float32), int(k))
     except ToolError as exc:
         raise ToolError(
             "hvg_failed",
@@ -645,9 +642,7 @@ def _pca(x, n_components):
 # ---------------------------------------------------------------- geometry
 def _resolve_geometry(coords, sf_coord, rad_cutoff):
     """``(sf, rad, nn_p50)``: the two unit-carrying numbers, measured if unset."""
-    from statools.stagate import _nn_spacing
-
-    p50 = _nn_spacing(coords)
+    p50 = _graph.nn_spacing(coords)
     span = float(np.max(np.ptp(coords, axis=0)))
     if not np.isfinite(span) or span <= 0:
         raise ToolError(

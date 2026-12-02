@@ -377,18 +377,23 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
 
 # O[r, :] = S[IDX[r], :]
 GATH = HDR + r"""
-@group(0) @binding(0) var<uniform> p: P;   // a = rows, b = cols
+@group(0) @binding(0) var<uniform> p: P;   // a = rows, b = cols, c = row stride
 @group(0) @binding(1) var<storage, read> IDX: array<u32>;
 @group(0) @binding(2) var<storage, read> S: array<f32>;
 @group(0) @binding(3) var<storage, read_write> O: array<f32>;
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) wg: vec3<u32>,
         @builtin(local_invocation_id) li: vec3<u32>) {
-  var c: u32 = li.x;
+  var r: u32 = wg.x;
   loop {
-    if (c >= p.b) { break; }
-    O[wg.x * p.b + c] = S[IDX[wg.x] * p.b + c];
-    c = c + 64u;
+    if (r >= p.a) { break; }
+    var c: u32 = li.x;
+    loop {
+      if (c >= p.b) { break; }
+      O[r * p.b + c] = S[IDX[r] * p.b + c];
+      c = c + 64u;
+    }
+    r = r + p.c;
   }
 }
 """
@@ -638,21 +643,59 @@ def _spatial_edges(adj, seed):
     as many negatives as positives, no self-loop, no existing edge.  That
     sampler is host-side work; this draws it from ``seed`` so a step is
     reproducible, and a caller with its own negatives can pass them in.
+
+    The draws are the ones the one-at-a-time loop made, in the same order:
+    ``randint(0, m, (k, 2))`` fills an array element by element, so it is ``k``
+    calls of ``randint(0, m, 2)`` with the same values, and the accepted pairs
+    are a prefix of the same filtered candidate sequence.  A block that runs
+    out before the count is reached keeps its unexamined tail for the next
+    round (``queued``): dropping it would start the next block further along
+    the stream than the loop got, and on a dense subgraph -- where roughly half
+    the draws are rejected -- that happens at once and changes the negatives.
+    Only the local generator's final state differs (a block may draw past the
+    last pair it needs), and nothing reads it again.
+
+    At tutorial width the loop cost 25 ms of a 32 ms call -- 1,883 accepted
+    draws at ~13 us each, almost all of it per-call overhead in ``randint``
+    (2026-11-29); the two agree pair for pair in
+    ``test_the_spatial_negatives_match_the_one_at_a_time_loop``.
     """
-    m = adj.shape[0]
+    m = int(adj.shape[0])
     i, j = np.nonzero(adj > 0)
     keep = i <= j
     pos = np.stack([i[keep], j[keep]], 1).astype(np.int64)
-    known = {(int(a), int(b)) for a, b in pos}
-    known |= {(b, a) for a, b in known}
+    want = int(pos.shape[0])
+    if want == 0:
+        return pos, np.zeros((0, 2), np.int64)
+    # Membership in `known`, without a Python set: the positive pairs, sorted,
+    # searched once per block. One direction only -- the loop this replaces
+    # wrote `{(b, a) for b, a in known}`, whose variables are already in the
+    # tuple's order, so it re-added the same pairs and a reversed pair is a
+    # legal negative here. That is the behaviour to keep, not to fix.
+    fwd = np.sort(pos[:, 0] * m + pos[:, 1])
+
+    def is_known(flat):
+        return fwd[np.clip(np.searchsorted(fwd, flat), 0, fwd.size - 1)] == flat
+
     rng = np.random.RandomState(seed)
-    neg = []
-    while len(neg) < pos.shape[0]:
-        a, b = rng.randint(0, m, 2)
-        if a == b or (int(a), int(b)) in known:
-            continue
-        neg.append((a, b))
-    return pos, np.asarray(neg, np.int64).reshape(-1, 2)
+    out, got, queued = [], 0, None
+    while got < want:
+        block = rng.randint(0, m, (2 * (want - got) + 64, 2))
+        if queued is not None and queued.size:
+            # candidates a previous block drew but the loop never reached:
+            # they come first, or the second block would start further along
+            # the stream than the one-at-a-time loop got
+            block = np.concatenate([queued, block])
+        flat = block[:, 0] * m + block[:, 1]
+        acc = np.flatnonzero((block[:, 0] != block[:, 1]) & ~is_known(flat))
+        take = min(want - got, int(acc.size))
+        if take:
+            out.append(block[acc[:take]])
+            queued = block[acc[take - 1] + 1:]
+            got += take
+        else:
+            queued = block[:0]
+    return pos, np.concatenate(out, 0).astype(np.int64)
 
 
 class Step:
@@ -683,6 +726,13 @@ class Step:
     initialisers are used.  ``opt_state`` seeds the RMSprop second moments
     (``{parameter name: sq}``) so a freshly built step continues the previous
     one's optimiser; ``optimizer_state()`` reads them back.
+
+    ``resident`` (``{buffer name: buffer}``, with ``resident_shapes`` giving
+    each one's element shape) is the trainer's path: the previous step's
+    parameter and ``sq_`` buffers already hold the values this step starts
+    from, so they are bound in place -- nothing is read back to the host or
+    uploaded again.  A name in ``resident`` wins over both ``init`` and
+    ``opt_state``, and its initialiser is never drawn.
     """
 
     def __init__(self, x, rep, adj, pmsk, guidance, idx, H=256, L=50, hd=256,
@@ -691,7 +741,7 @@ class Step:
                  lam_gate_rec=0.001, modality_weight=None, lr=2e-3,
                  rms_alpha=0.99, rms_eps=1e-8, anneal=0.0, noise=None,
                  sp_edges=None, init=None, loss_edges=None, opt_state=None,
-                 dev=None):
+                 resident=None, resident_shapes=None, dev=None):
         self.dev = Device() if dev is None else dev
         attach(self.dev)
         self.K = len(x)
@@ -734,6 +784,12 @@ class Step:
         self.dim = {}
         self.bshape = {}         # buffer name -> element shape
         self.loss_edges = None
+        # buffer name -> buffer this step starts from, for the parameters and
+        # their RMSprop moments (see `_tensor`), and those buffers' shapes, so
+        # a resident parameter is neither drawn nor uploaded
+        self.resident = {} if resident is None else dict(resident)
+        self.resident_shapes = {} if resident_shapes is None else \
+            dict(resident_shapes)
         self.EL, self.lnpos, self.lnneg, self.lng = 0, 0, 0, 1
         self._mk_params(H, L, hd, init)
         self._mk_modalities(x, rep, adj, seed, dropout, sp_edges)
@@ -752,16 +808,30 @@ class Step:
 
     # ---- construction --------------------------------------------------
     def _tensor(self, name, arr, param=False):
-        a = np.ascontiguousarray(arr, np.float32)
-        buf = self.dev.up(a)
+        # a resident parameter's buffer already holds the value this step
+        # starts from (the previous step's Adam update), and so does its
+        # RMSprop moment: `resident` hands those buffers back instead of
+        # reading them to the host and uploading them again. ``arr`` is then
+        # the parameter's shape, not its values -- nothing is drawn for it.
+        buf = self.resident.get(name) if param else None
+        if buf is None:
+            a = np.ascontiguousarray(arr, np.float32)
+            buf = self.dev.up(a)
+            shape = a.shape
+        else:
+            a = None
+            # `get` hands back the shape tuple itself for a resident name
+            shape = tuple(int(n) for n in arr)
         self.named[name] = buf
-        self.shape[name] = a.shape
-        self.bshape[name] = a.shape
+        self.shape[name] = shape
+        self.bshape[name] = shape
         if param:
             self.p[name] = buf
             self.init[name] = a
             for pre, d in (("g_", self.g), ("sq_", self.sq)):
-                b = self.dev.buf(a.shape)
+                b = self.resident.get(pre + name) if pre == "sq_" else None
+                if b is None:
+                    b = self.dev.buf(shape)
                 d[pre + name] = b
                 self.named[pre + name] = b
         return buf
@@ -792,35 +862,49 @@ class Step:
             b = 1.0 / np.sqrt(max(k, 1))
             return (rng.rand(k, w) * 2 - 1) * b, (rng.rand(w) * 2 - 1) * b
 
-        def get(name, default):
-            return default if name not in d else np.asarray(d[name], np.float32)
+        def get(name, make):
+            """``d``'s value for ``name``, else the initialiser ``make()``.
+
+            ``make`` is a callable, not a value: a step that is handed every
+            parameter by ``init`` (or that finds them resident on the device)
+            must not draw the ones it discards -- ``W0`` alone is ``R*H`` =
+            4.5M randoms per modality (2026-11-29 profile).
+            """
+            if name in d:
+                return np.asarray(d[name], np.float32)
+            if name in self.resident:
+                return self.resident_shapes[name]
+            return make()
 
         for k in range(K):
             p = f"k{k}_"
-            self._tensor(p + "W0", get(p + "W0", xav(R[k], H)), True)
-            self._tensor(p + "a10", get(p + "a10", xav(H, 1)), True)
-            self._tensor(p + "a20", get(p + "a20", xav(H, 1)), True)
-            self._tensor(p + "bng", get(p + "bng", np.ones(H)), True)
-            self._tensor(p + "bnb", get(p + "bnb", np.zeros(H)), True)
-            self._tensor(p + "Wl", get(p + "Wl", xav(H, L)), True)
-            self._tensor(p + "a1l", get(p + "a1l", xav(L, 1)), True)
-            self._tensor(p + "a2l", get(p + "a2l", xav(L, 1)), True)
-            self._tensor(p + "Ws", get(p + "Ws", xav(H, L)), True)
-            self._tensor(p + "a1s", get(p + "a1s", xav(L, 1)), True)
-            self._tensor(p + "a2s", get(p + "a2s", xav(L, 1)), True)
-            self._tensor(p + "scale", get(p + "scale", np.zeros(F[k])), True)
-            self._tensor(p + "bias", get(p + "bias", np.zeros(F[k])), True)
-            self._tensor(p + "lth", get(p + "lth", np.zeros(F[k])), True)
-        self._tensor("vrepr", get("vrepr", np.zeros((self.V, L))), True)
+            self._tensor(p + "W0", get(p + "W0", lambda r=R[k]: xav(r, H)), True)
+            self._tensor(p + "a10", get(p + "a10", lambda: xav(H, 1)), True)
+            self._tensor(p + "a20", get(p + "a20", lambda: xav(H, 1)), True)
+            self._tensor(p + "bng", get(p + "bng", lambda: np.ones(H)), True)
+            self._tensor(p + "bnb", get(p + "bnb", lambda: np.zeros(H)), True)
+            self._tensor(p + "Wl", get(p + "Wl", lambda: xav(H, L)), True)
+            self._tensor(p + "a1l", get(p + "a1l", lambda: xav(L, 1)), True)
+            self._tensor(p + "a2l", get(p + "a2l", lambda: xav(L, 1)), True)
+            self._tensor(p + "Ws", get(p + "Ws", lambda: xav(H, L)), True)
+            self._tensor(p + "a1s", get(p + "a1s", lambda: xav(L, 1)), True)
+            self._tensor(p + "a2s", get(p + "a2s", lambda: xav(L, 1)), True)
+            self._tensor(p + "scale", get(p + "scale",
+                                           lambda f=F[k]: np.zeros(f)), True)
+            self._tensor(p + "bias", get(p + "bias",
+                                         lambda f=F[k]: np.zeros(f)), True)
+            self._tensor(p + "lth", get(p + "lth",
+                                        lambda f=F[k]: np.zeros(f)), True)
+        self._tensor("vrepr", get("vrepr", lambda: np.zeros((self.V, L))), True)
         for name, shp in (("gWl", (L, L)), ("gWs", (L, L))):
-            self._tensor(name, get(name, lin(L, L)[0]), True)
+            self._tensor(name, get(name, lambda: lin(L, L)[0]), True)
         for name in ("gbl", "gbs"):
-            self._tensor(name, get(name, lin(L, L)[1][:L]), True)
+            self._tensor(name, get(name, lambda: lin(L, L)[1][:L]), True)
         for name, shp in (("dW0", (L, hd)), ("dW1", (hd, hd)),
                           ("dW2", (hd, K))):
-            self._tensor(name, get(name, lin(shp[0], shp[1])[0]), True)
+            self._tensor(name, get(name, lambda w=shp: lin(w[0], w[1])[0]), True)
         for name, n in (("db0", hd), ("db1", hd), ("db2", K)):
-            self._tensor(name, get(name, np.zeros(n)), True)
+            self._tensor(name, get(name, lambda m=n: np.zeros(m)), True)
 
     def _mk_modalities(self, x, rep, adj, seed, dropout, sp_edges=None):
         rng = np.random.RandomState(seed + 11)
@@ -1207,8 +1291,9 @@ class Step:
                      U(npairs, L, fbits(1.0 / max(ep, 1)),
                        fbits(1.0 / max(en, 1)), fbits(self.lam_gate), d["ng"]),
                      d["ng"])
+        g, _ = dev.grid(2 * npairs)
         dev.dispatch(cp, "gath", [p + "perm2", p + "sp_dco", p + "sp_att"],
-                     U(2 * npairs, 1), 2 * npairs)
+                     U(2 * npairs, 1, g), g)
         G2 = d["G2"]
         dev.dispatch(cp, "msg", [p + "sp_att", p + "z", G2["src"], G2["sd"],
                                  G2["ed"], p + "egrad"], U(m, L), m)
@@ -1217,7 +1302,10 @@ class Step:
     def _dec_fwd(self, cp, k):
         dev, d, p = self.dev, self.dim[k], f"k{k}_"
         F, nb, L = d["F"], self.batch, d["L"]
-        dev.dispatch(cp, "gath", [p + "idx", "gd_v", p + "vsub"], U(F, L), F)
+        g, _ = dev.grid(F)
+        # one row per workgroup: the row stride is the workgroup count, not
+        # grid()'s element stride (which would skip every row past the first)
+        dev.dispatch(cp, "gath", [p + "idx", "gd_v", p + "vsub"], U(F, L, g), g)
         dev.gemm(cp, p + "vsub", p + "usamp", p + "gT", F, nb, L,
                  A=(L, 1), B=(1, L))
         g, s = dev.grid(F)
@@ -1275,8 +1363,9 @@ class Step:
                      U(ne, L, fbits(1.0 / max(npos, 1)),
                        fbits(1.0 / max(nneg, 1)),
                        fbits(self.lam_graph * self.K / max(avgc, 1)), ng), ng)
+        g, _ = dev.grid(2 * ne)
         dev.dispatch(cp, "gath", [p + "perm2", p + "dco", p + "att2"],
-                     U(2 * ne, 1), 2 * ne)
+                     U(2 * ne, 1, g), g)
         dev.dispatch(cp, "msg", [p + "att2", "gd_v", G["src"], G["sd"],
                                  G["ed"], p + "grad"], U(V, L), V)
         self._scale(cp, p + "grad", "gd_dv", V * L, 1.0, 0.0)
@@ -1293,10 +1382,11 @@ class Step:
             nsel = int(self.sel[k].size)
             if not nsel:
                 continue
+            g, _ = dev.grid(nsel)
             dev.dispatch(cp, "gath", [p + f"sel{k}", f"k{k}_z", p + f"xg{k}"],
-                         U(nsel, L), nsel)
+                         U(nsel, L, g), g)
             dev.dispatch(cp, "gath", [p + f"sel{k}", p + "mean", p + f"yg{k}"],
-                         U(nsel, L), nsel)
+                         U(nsel, L, g), g)
             dev.dispatch(cp, "cosg", [p + f"xg{k}", p + f"yg{k}",
                                       p + f"dxg{k}", p + f"part{k}"],
                          U(nsel, L, fbits(1.0 / nsel)), nsel)
@@ -1449,8 +1539,9 @@ class Step:
         ``dloc``, before the loc attention's backward reads it.
         """
         dev, L, b = self.dev, self.shape["vrepr"][1], self.batch
+        g, _ = dev.grid(b)
         dev.dispatch(cp, "gath", ["du_" + f"blk{k}", "du_dloc", "du_ducat"],
-                     U(b, L), b)
+                     U(b, L, g), g)
 
     def _cos_bwd(self, cp):
         dev, p, L = self.dev, "cs_", self.shape["vrepr"][1]
@@ -2696,9 +2787,12 @@ class Trainer:
         self.modality_weight = modality_weight
         self.lr = float(lr)
         self.rms_alpha, self.rms_eps = float(rms_alpha), float(rms_eps)
+        self.resident = None       # {name: device buffer} of the last step
+        self.resident_params = []  # the names in it that are parameters
+        self._pshape = {}          # name -> element shape, for the reads
         self.params = (None if params is None else
                        {k: np.array(v) for k, v in params.items()})
-        self.optimizer = None      # {name: sq}, from Step.optimizer_state()
+        self.optimizer = None      # {name: sq}, read on demand (see `params`)
         self.dev = Device() if dev is None else dev
         attach(self.dev)
         self.draws = draws
@@ -2755,7 +2849,10 @@ class Trainer:
                   modality_weight=self.modality_weight, lr=self.lr,
                   rms_alpha=self.rms_alpha, rms_eps=self.rms_eps,
                   anneal=anneal, noise=d["noise"], sp_edges=d["sp"],
-                  init=self.params, opt_state=self.optimizer, dev=self.dev)
+                  init=None if self.resident else self.params,
+                  opt_state=None if self.resident else self.optimizer,
+                  resident=self.resident, resident_shapes=self._pshape,
+                  dev=self.dev)
         # the step's resident draws are inputs: replace what the constructor
         # drew with this step's keyed ones
         writes = [("du_dm0", d["dum"][0]), ("du_dm1", d["dum"][1]),
@@ -2769,10 +2866,54 @@ class Trainer:
         st.du_mask = d["dum"]
         st.ginp = {"eps": d["geps"]}
         st.step()
-        self.params = st.params()
-        self.optimizer = st.optimizer_state()
+        terms = st.terms()
+        # The parameters and both RMSprop moments stay on the device: the next
+        # step is built on the same buffers (`resident`) instead of reading
+        # them back and uploading them again -- 96 ms of a 266 ms step at
+        # tutorial width, 2026-11-29. `params`/`optimizer` read them when a
+        # caller asks (snapshot, the readout step).
+        self.resident = dict(st.p)
+        self.resident.update({"sq_" + k: st.sq["sq_" + k] for k in st.p})
+        self.resident_params = list(st.p)
+        self._params = self._optimizer = None
+        self._pshape = dict(st.shape)
+        # Everything else the step allocated is finished with: two dense (M, F)
+        # representations are the largest thing on the device, and leaving them
+        # in the dispatch pool would pin a fresh set every step (Device.forget).
+        keep = {id(b) for b in self.resident.values()}
+        self.dev.forget([b for b in st.named.values() if id(b) not in keep])
         self.steps += 1
-        return st.terms()
+        return terms
+
+    @property
+    def params(self):
+        """The parameters, read off the device the first time they are asked
+        for after a step (the step itself no longer reads them)."""
+        if self._params is None:
+            self._params = {k: self.dev.read(k, self._pshape[k])
+                            for k in self.resident_params}
+        return self._params
+
+    @params.setter
+    def params(self, value):
+        self._params = (None if value is None
+                        else {k: np.array(v) for k, v in value.items()})
+        self.resident = None      # host values: the next step uploads them
+
+    @property
+    def optimizer(self):
+        """The RMSprop second moments, read off the device on first use."""
+        if self._optimizer is None:
+            self._optimizer = {
+                k: self.dev.read("sq_" + k, self._pshape[k])
+                for k in self.resident_params}
+        return self._optimizer
+
+    @optimizer.setter
+    def optimizer(self, value):
+        self._optimizer = (None if value is None
+                           else {k: np.array(v) for k, v in value.items()})
+        self.resident = None
 
     def snapshot(self):
         """The parameters and both optimisers' state, as the checkpoint has."""

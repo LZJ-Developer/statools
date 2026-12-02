@@ -10,10 +10,10 @@ is imported inside ``_train``, never here.
 """
 import numpy as np
 
+from statools._clustering import ari as _ari
 from statools.errors import ToolError
 from statools.prep import normalise
 from statools.stax import (
-    _ari,
     _build_graph,
     _params_record,
     _prepare,

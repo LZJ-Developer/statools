@@ -1289,8 +1289,15 @@ def port_step_section(rows, up, case, g, vertices):
                tr.full_seen is not None
                and np.array_equal(tr.full_seen[1], enorm))
     rows.exact("portstep.graph_cleared", tr.full is None)
+    # The dispatch pool pins the buffers each bind group was built from, and
+    # this trainer builds a fresh Step -- both modalities' dense (M, F)
+    # representations included -- per step. Without Device.forget the pool
+    # holds one set per step and the tutorial-scale run dies of device memory
+    # after a handful of them; here the last step's forget leaves it empty.
+    rows.exact("portstep.pool_bounded", len(tr.dev._slot) <= 4)
     print(f"  the port's fit: {len(hist.epochs)} epochs, {len(runs)} steps, "
-          f"{hist.epochs[0]['steps']} per epoch")
+          f"{hist.epochs[0]['steps']} per epoch, dispatch pool "
+          f"{len(tr.dev._slot)} entries")
 
     # ---- the loss edges really are the fetch's, not the whole graph
     whole = {(int(i), int(j), int(s)) for (i, j), s in zip(eidx.T, esgn)}

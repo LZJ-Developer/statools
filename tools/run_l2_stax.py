@@ -37,9 +37,11 @@ import numpy as np
 from _data import root
 from sklearn.metrics import adjusted_rand_score
 
+from statools._clustering import DEFAULT_ENGINE
+from statools._clustering import cluster as _cluster
 from statools.kernels.stax import Stax
 from statools.prep import prepare
-from statools.stagate import DEFAULT_ENGINE, _cluster, _graph
+from statools.stagate import _radius_graph as _graph
 
 ROOT = str(root())
 TUTORIAL_MEAN = 0.5763                 # stax tutorial 1, twelve-section mean

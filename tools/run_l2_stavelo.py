@@ -26,7 +26,7 @@ from _data import data
 from scipy import sparse
 
 from statools.kernels.stavelo import Veloc
-from statools.stagate import _graph
+from statools.stagate import _radius_graph as _graph
 from statools.stavelo import _prepare
 
 CASE =(data("tutorial/stavelo/DLPFC_151676_velo_in_tissue.h5ad"))

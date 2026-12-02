@@ -19,7 +19,8 @@ import numpy as np
 from sklearn.cluster import KMeans
 from sklearn.metrics import adjusted_rand_score
 
-from statools.stagate import DEFAULT_ENGINE, _cluster
+from statools._clustering import DEFAULT_ENGINE
+from statools._clustering import cluster as _cluster
 
 
 def main(argv):

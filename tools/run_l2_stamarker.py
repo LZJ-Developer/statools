@@ -25,8 +25,12 @@ import numpy as np
 from _data import data
 from sklearn.metrics import adjusted_rand_score
 
+from statools._clustering import DEFAULT_ENGINE
+from statools._clustering import cluster as _cluster
+from statools._graph import require_radius as _resolve_radius
 from statools.kernels.stagate_epoch import Epoch
-from statools.stagate import DEFAULT_ENGINE, _cluster, _graph, _prepare, _resolve_radius
+from statools.stagate import _prepare
+from statools.stagate import _radius_graph as _graph
 
 SPOTS = data("dlpfc/DLPFC_151507.h5ad")
 TRUTH = (data("tutorial/stagate/Data/DLPFC_annotations/151507_truth.txt"))
