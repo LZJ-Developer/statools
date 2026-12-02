@@ -49,8 +49,12 @@ from statools._schema import Param
 from statools.errors import ToolError
 
 # The upstream commit the product's card names. The port's L2 drivers record the
-# same number.
-UPSTREAM_COMMIT = "1da441924384f12a68d04c2e554d7976a64daf10"
+# same number. Since 2026-12-02 this is SEAREG's first public release (1.0.0,
+# xmyjy/SEAREG): the private zhanglabtools mirror the port was transcribed from
+# has been removed. The constants below were re-checked against 1.0.0's
+# ``config.py``/``defaults.py``; the six tutorial inputs match its
+# ``data/manifest.json`` byte for byte.
+UPSTREAM_COMMIT = "ebb3a689f601fb31987421994bea6de6c53358a3"
 
 # Upstream's model and optimiser settings (seareg/train.py, model.py): 64-d
 # tables, Adam at 1e-3, ego L2 1e-3, motif-decay 1e-5 with alpha 0.5, global

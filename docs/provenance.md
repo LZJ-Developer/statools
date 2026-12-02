@@ -9,6 +9,7 @@
 
 | 算法 | 上游 | commit | patch | 上游许可 |
 | --- | --- | --- | --- | --- |
+| SEAREG | https://github.com/xmyjy/SEAREG | `ebb3a689f6` | —（无 vendoring；kernel 逐行对照） | MIT |
 | STACAME | https://github.com/zhanglabtools/STACAME | `6801b6f097` | `stacame.patch` | MIT |
 | STADiffuser | https://github.com/messcode/STADiffuser | `eb591e8c4a` | `stadiffuser.patch` | MIT |
 | STAGATE | https://github.com/QIFEIDKN/STAGATE_pyG | `ae1158ca8c` | `stagate.patch` | MIT |

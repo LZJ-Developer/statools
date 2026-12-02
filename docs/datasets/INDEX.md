@@ -121,9 +121,11 @@ python -c "import h5py,sys; f=h5py.File(sys.argv[1]); X=f['X']; print(X.shape if
   `Simulated_A7.jpg`、`tissue_positions_list.csv`、`Simulated_tissue_positions_list.csv`、`Seurat_prelabelling.txt`、
   `Cell2location_prelabelling.txt`）。
 - SEAREG 的六个输入：上游仓库自带，不在别处。
-  <https://github.com/zhanglabtools/SEAREG.git> @ `1da4419`，`data/<dataset>/counts.h5ad.gz(.partNNN)` 与
-  `motifs.h5.gz`；2026-11-16 按 `data/manifest.json` 逐文件核对解压后的字节数与 SHA-256，六份全对。
-  展开脚本不在本目录，记录在 `tutorial/seareg/README.md`。
+  <https://github.com/xmyjy/SEAREG.git> @ `ebb3a68`（1.0.0，2026-10-29 首发；此前引用的
+  `zhanglabtools/SEAREG` 私有镜像已删除），`data/<dataset>/counts.h5ad.gz(.partNNN)` 与
+  `motifs.h5.gz`；2026-11-16 按当时的 `data/manifest.json` 逐文件核对，2026-12-02 再按 1.0.0 的
+  manifest 复核 11 个文件的字节数与 SHA-256，两次全对。展开脚本不在本目录，记录在
+  `tutorial/seareg/README.md`。
 - 其余为各项目历史上已下载的副本，原始出处见对应项目 README / `spatia/docs/l2-tutorials.md` 的教程链接。
 
 ## 3. 论文案例数据（`c2`–`c8`）

@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- SEAREG 的上游 pin 从已删除的私有镜像 `zhanglabtools/SEAREG@1da4419` 改为
+  **`xmyjy/SEAREG@ebb3a68`（1.0.0，2026-10-29 首发）**。`seareg.py` 的常量与
+  1.0.0 的 `config.py`/`defaults.py` 逐项核对（64-d、lr 1e-3、decay 1e-3、
+  dna_decay 1e-5、alpha 0.5、clip 0.5、motif cap 2、dna_weight 0.1、pn_r 10、
+  spatial_weight 0.5、peak 频率门 `0.01`/`0.005` 按 2,500 spot 切换、每 100 epoch
+  reshard）；六个教程输入按 1.0.0 的 `data/manifest.json` 复核，11 个文件全部一致。
+  单切片算法路径无需改动；多切片 adaptive depth gate 仍只有 L2 驱动，没有公开入口。
+
 ## [0.2.1] - 2026-12-02
 
 ### Fixed

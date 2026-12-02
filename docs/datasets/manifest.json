@@ -174,7 +174,7 @@
    ]
   },
   "seareg": {
-   "source": "https://github.com/zhanglabtools/SEAREG.git @ 1da4419 — data/<dataset>/counts.h5ad.gz + motifs.h5.gz",
+   "source": "https://github.com/xmyjy/SEAREG.git @ ebb3a68 (SEAREG 1.0.0) — data/<dataset>/counts.h5ad.gz + motifs.h5.gz",
    "used_by": [
     "seareg T1–T6"
    ]
