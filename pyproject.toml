@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "statools"
 version = "0.3.0"
-description = "The group's spatial-transcriptomics models reimplemented as GPU kernels: no CUDA, no torch, wgpu on the GPU"
+description = "The group's spatial-transcriptomics models as torch-free GPU kernels: WGSL compiled to SPIR-V on Vulkan (native backends elsewhere), no CUDA, no per-GPU binaries"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

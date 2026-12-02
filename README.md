@@ -4,7 +4,14 @@
 这些方法的研究者，和替他们调方法的 agent。
 
 计算是 numpy（主机）+ WGSL（WebGPU 的着色语言，设备）：前向、反向、优化器都写在 shader 里，
-于是部署里没有 torch、不用装 CUDA runtime 或 nvcc，装 Python 包就是装完。代价是每个梯度都得
+于是部署里没有 torch、不用装 CUDA runtime 或 nvcc，装 Python 包就是装完。
+
+WGSL 在调用时编译成 **SPIR-V**，由 Vulkan 驱动在运行时编译执行：包本身不分发任何按显卡架构
+预编译的二进制，同一份 shader 在 NVIDIA、AMD、Intel 的 Vulkan 驱动上都能跑。这一层由
+`wgpu-py`（当前 0.33.0，PyPI 最新）→ wgpu-native → 驱动完成，不依赖 Vulkan SDK 或 nvcc。
+性能口径说明：第三方基准普遍报告 Vulkan 后端在 NVIDIA 上达到 CUDA 的 ~85–100%，个别模型
+反超；那是外部基准，不是本包测得的数字。本包只承诺**对拍**——同一输入分别喂给上游实现和这里，
+比对前向、每个梯度与一次参数更新——以及 `docs/acceptance.md` 里逐工具的端到端 step 时间。代价是每个梯度都得
 手动验证——没有 autograd 兜底，唯一的保证是「对拍」：同一份输入分别喂给上游实现和这里的实现，
 比对一步的前向、每一个梯度与一次参数更新
 （见[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md) §1）。

@@ -16,8 +16,8 @@
 - Differential accessibility between two regions: that is a comparison
   on the measured counts, not a model fit; use the region comparison.
 - Imputed accessibility at unobserved peaks: no imputation is produced.
-- A multi-section joint model (the adaptive depth gate): the multislice
-  model is not covered by this entry point.
+- A per-section independent model: pass slice_key and every section
+  shares one training run through the adaptive depth gate.
 
 ## Writes
 - `data.obs['seareg_domain']`: 0-based domain id per spot.
@@ -90,6 +90,10 @@ must be named with `cluster_name`.
 | `spatial_weight` | float | `0.5` | 0.0 .. 5.0 | Scale on the spatial propagation term (upstream's T1-T5 values are 0.2-0.5). |
 | `spatial_neighbors` | int | `3` | 1 .. 20 | Spatial radius graph: the radius is this multiple of the slice's smallest nearest-neighbour distance (upstream: 3-4). |
 | `radius` | float | None | None | 1e-09 .. 1000000000.0 | Radius of the spot graph in coordinate units; None derives it from the slice (spatial_neighbors x the smallest nearest-neighbour distance). |
+| `slice_key` | str | None | None |  | obs column naming the section each spot belongs to. Two or more levels run SEAREG's multislice model (one sampler per section, balanced updates, adaptive depth gate); None runs the single-section model. |
+| `updates_per_epoch` | int | `20` | 1 .. 200 | Multislice only: balanced updates per epoch, each visiting every section once (upstream T6: 20). |
+| `gate_permutations` | int | `1000` | 10 .. 5000 | Multislice only: permutations behind the gate's degree null (upstream T6: 1000). |
+| `slice_shards` | list[int] | None | None |  | Multislice only: one shard count per section, in the order the slice levels first appear (upstream T6: [10, 10, 20, 20]). None divides `shards` evenly. |
 | `shards` | int | `10` | 1 .. 200 | One optimizer step per shard. The tutorials use 10 (E13) and 50 (P22); more shards means smaller steps. |
 | `pn_r` | int | `10` | 1 .. 50 | Triplets per sampled (spot, positive peak) group. |
 | `motifs` | typing.Any | None | None |  | Optional binary peak x motif matrix, rows in the input's own peak order (dense or sparse). Supplies the DNA term; None runs without it and says so. |

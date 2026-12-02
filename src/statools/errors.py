@@ -44,6 +44,8 @@ RAISED = frozenset({
     # survived", "the names are not genomic intervals" and "motifs do not sit
     # on this peak axis" are its own failures, not a gene-matrix one.
     "no_open_peaks", "invalid_peak_names", "motif_peak_mismatch",
+    # SEAREG multislice: the section column is the gate's membership input
+    "missing_slice_key", "one_slice", "unsupported_input",
     # optional engines, raised when the extra is not installed
     "knn_unavailable", "lsi_unavailable",
 })

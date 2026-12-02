@@ -7,6 +7,20 @@
 
 ### Added
 
+- `seareg` 的**多切片路径**（上游 T6 的 adaptive depth gate）成为公开参数，不在只是
+  L2 驱动：给 `slice_key`（obs 列，2 个以上水平）即按上游 `multislice/balanced.py`
+  训练——每个切片一个 sampler、每 epoch `updates_per_epoch` 次均衡更新（旋转顺序、
+  每个切片的 BPR 乘 1/切片数）、四次共享 Adam 步，gate 在首个 epoch 与之后每 50
+  个 epoch 从第一层消息刷新。空间图按切片分别建（半径 = `spatial_neighbors` ×
+  该切片最小 NN，切片之间不连边），`slice_shards` 给每切片的分片数（T6 为
+  [10, 10, 20, 20]）。gate 用 `kernels/seareg_gate.py` 的 numpy 转写，CSR 用包内的
+  小适配器，不引入 scipy。motif 项与多切片不混用（上游 T6 没有 motif 表）。
+  `tests/check_seareg_multislice.py` 与 L2 驱动
+  （`tools/run_l2_seareg.py Embryo_multislice --epochs 2`）**对拍**：同一份四切片
+  胎儿计数、同一 seed 与调度，两个实现的 bpr 序列在打印精度上一致
+  （0.680126 / 0.555086），耗时也相当（30.5 s 对 36.4 s；GPU 与 gate 内核相同，
+  循环各自实现）。
+
 - `seareg_regulatory` 补上 Fig. 6 用到的**实测计数读数**，案例分析因此不再依赖
   主机脚本：
   - `peak_contrast`：区域 A 减区域 B 的逐 peak 差异（每 spot 以自身全轴总量做

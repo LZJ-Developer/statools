@@ -113,3 +113,76 @@ def test_readout_is_row_normalised_then_projected():
     out = _readout(z)
     assert out.shape == (30, 20)
     assert np.isfinite(out).all()
+
+
+# ------------------------------------------------------------ multislice
+from statools.errors import ToolError
+from statools.seareg import (
+    _CSR,
+    _multislice_spatial,
+    _selected_shards,
+    _shard_adjacency,
+    _slice_codes,
+    _split_shards,
+)
+
+
+def test_split_shards_is_even_and_exact():
+    assert _split_shards(10, 4) == {0: 3, 1: 3, 2: 2, 3: 2}
+    assert _split_shards(20, 4) == {i: 5 for i in range(4)}
+    assert _split_shards(4, 4) == {i: 1 for i in range(4)}
+
+
+def test_slice_codes_keeps_first_appearance_order_and_refuses_one_level():
+    codes, names = _slice_codes(np.array(["b", "a", "b", "a"]), "slice")
+    assert names == ["b", "a"]
+    assert codes.tolist() == [0, 1, 0, 1]
+    try:
+        _slice_codes(np.array(["a", "a"]), "slice")
+    except ToolError as exc:
+        assert exc.code == "one_slice"
+    else:
+        raise AssertionError("expected one_slice")
+
+
+def test_multislice_spatial_never_bridges_two_sections():
+    # Two 3x3 grids 1000 units apart: a single radius graph would join them.
+    x, y = np.meshgrid(np.arange(3) * 10.0, np.arange(3) * 10.0)
+    first = np.stack([x.ravel(), y.ravel()], 1)
+    second = first + np.array([1000.0, 0.0])
+    coords = np.concatenate([first, second])
+    codes = np.repeat([0, 1], 9)
+    (src, dst, _att), degree, report = _multislice_spatial(coords, codes, 2, 2, None)
+    assert (codes[src] == codes[dst]).all()
+    assert degree.sum() == src.size
+    assert [r["spots"] for r in report] == [9, 9]
+
+
+def test_csr_matches_a_dense_product():
+    dense = np.array([[0.0, 2.0, 0.0], [1.0, 0.0, 3.0]])
+    csr = _CSR(np.array([0, 1, 3]), np.array([1, 0, 2]),
+               np.array([2.0, 1.0, 3.0]), (2, 3))
+    v = np.array([1.0, 2.0, 3.0])
+    assert np.allclose(csr @ v, dense @ v)
+    coo = csr.tocoo()
+    assert coo.row.tolist() == [0, 1, 1]
+    assert coo.col.tolist() == [1, 0, 2]
+
+
+def test_shard_adjacency_uses_global_spot_ids():
+    spots = np.array([5, 7])
+    src, dst, att = _shard_adjacency(np.array([0, 1]),
+                                     np.array([3, 4]), spots, 8, 6)
+    # local user 0 -> global 5; peaks are offset by n_spot
+    assert set(src.tolist()) == {5, 7, 11, 12}
+    assert set(dst.tolist()) == {11, 12, 5, 7}
+    assert att.shape == src.shape
+
+
+def test_selected_shards_is_seeded_and_a_full_pass():
+    a = _selected_shards(3, 5, 10, 7, 1)
+    b = _selected_shards(3, 5, 10, 7, 1)
+    assert a == b and len(a) == 5
+    # a budget larger than the shard count wraps into a second pass
+    long = _selected_shards(0, 12, 10, 7, 0)
+    assert len(long) == 12 and sorted(long[:10]) == list(range(10))
