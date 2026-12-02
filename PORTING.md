@@ -89,6 +89,11 @@ minibatch 500 步 33.3 s；STAligner 14 364 spots × 1 000 epochs **90.0 s**；S
 STASCAN 的读数跨 158.9–249.5 ms（p10–中位），是共享卡上的负载扩散；同一份代码在 ADR 0009
 里已归到卷积 kernel 效率，不是 host 问题。其余五行 p10–p90 的扩散小于 5%。
 
+资源（2026-12-03，同机实测）：设备空载显存 **wgpu 225 MiB / torch 584 MiB**（都是框架
+与驱动上下文，不含数据）；安装体积 **statools venv 777 MB / torch 环境 8.5 GB**，且上游
+每个工具通常还要自己的环境。STADiffuser 全流程稳定在 481 MiB；上游 STAMO 那次运行
+上报的峰值是 0.395 GB（口径以那条 run 为准，未在本机复测）。
+
 逐单元配对目前是 SEAREG T1–T5 一条（`run_torch_seareg.py` 记了逐步时间），加
 `bench_tools.py` 里五个同形状 kernel 的对拍；其余工具的配对脚本（STAGE、STADiffuser、
 STAVelo、STAX）只记了得分或没记时间。上游每个工具要独立环境（torch + DGL/pyG +
