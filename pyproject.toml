@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "statools"
-version = "0.2.1"
+version = "0.3.0"
 description = "The group's spatial-transcriptomics models reimplemented as GPU kernels: no CUDA, no torch, wgpu on the GPU"
 readme = "README.md"
 requires-python = ">=3.11"
