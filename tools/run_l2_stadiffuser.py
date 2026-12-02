@@ -65,8 +65,8 @@ def main(argv):
         # smoke's subsample, not of the entry: derive the radius from the
         # subsample's own spacing (2x its median NN distance, the shared rule).
         rad = float(_require_radius(coords, None)[0])
-        print(f"subsampled to {n_spots} spots (the tutorial's 3,431 exceed "
-              f"the workgroup cap in the conv backward; see the doc); "
+        print(f"subsampled to {n_spots} spots (a speed option: the full "
+              f"3,431-spot tutorial runs, 18.9 s/epoch at 1 epoch); "
               f"radius re-derived for the subsample: {rad:.1f}")
     matrix, _ = _prepare(np.asarray(x, np.float32), 3000, "seurat")
     n, G = matrix.shape
