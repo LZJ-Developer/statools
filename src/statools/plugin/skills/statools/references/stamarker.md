@@ -108,7 +108,7 @@ argmax class counts next to it as the collapse check.
 
 | name | type | default | range | what it is |
 | --- | --- | --- | --- | --- |
-| `data` | Any | required |  | AnnData-like object with obs/obsm/layers and spot coordinates, or a dict with 'x' (n x G float32 counts), 'coords' (n x 2), and optionally 'genes' and 'truth'. |
+| `data` | Any | required |  | AnnData-like object with obs/obsm/layers and spot coordinates, or a dict with 'x' (n x G float32 counts), 'coords' (n x 2 or n x 3), and optionally 'genes' and 'truth'. |
 | `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. |
 | `n_domains` | int | `7` | 2 .. 20 | Number of domains the consensus and every member are cut into. The default is the count the authors' tutorial uses -- every member and the consensus must share one count, so this cannot be swept per member. |
 | `n_members` | int | `5` | 1 .. 50 | Number of autoencoders in the ensemble and classifiers in the marker stage. The tutorial's DLPFC notebook uses 5; the paper used 20. |

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "statools"
-version = "0.2.0"
+version = "0.2.1"
 description = "The group's spatial-transcriptomics models reimplemented as GPU kernels: no CUDA, no torch, wgpu on the GPU"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -49,6 +49,11 @@ prep = ["scanpy>=1.10", "scikit-misc>=0.3"]   # hvg_flavor="seurat_v3": scanpy's
 # sklearn's NearestNeighbors, the same estimator upstream calls. The hand-
 # written search was 28x slower at 3,600 spots and 87x at 8,000 (d=50, k=50).
 knn = ["scikit-learn>=1.3"]
+# The SEAREG reproduction's clusterer-controlled readout
+# (tools/seareg_domains.py): louvain fixes the partition so two embeddings are
+# compared under one engine. The ``seareg`` entry point does not import it; it
+# clusters with the package's own engines.
+seareg = ["louvain>=0.8.2", "setuptools<81"]   # louvain 0.8.2 imports pkg_resources
 # STAVAG is the exception to that rule: its statistic is a LightGBM boost per
 # axis (kernels/stavag.py), so this one is not re-implemented -- a different
 # boost would answer a different question. Imported lazily, so a plain install

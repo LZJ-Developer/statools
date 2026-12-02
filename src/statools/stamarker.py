@@ -193,7 +193,8 @@ def stamarker(
     data: Annotated[Any, Param(
         description="AnnData-like object with obs/obsm/layers and spot "
                     "coordinates, or a dict with 'x' (n x G float32 counts), "
-                    "'coords' (n x 2), and optionally 'genes' and 'truth'.")],
+                    "'coords' (n x 2 or n x 3), and optionally 'genes' and "
+                    "'truth'.")],
     *,
     spatial_key: Annotated[str, Param(
         description="obsm key holding the spot coordinates, in the slice's own "
@@ -637,7 +638,8 @@ def _read_input(data, spatial_key, truth_key):
         if coords is None:
             raise ToolError(
                 "missing_spatial",
-                "the array form needs data['coords'] (n x 2 coordinates)",
+                "the array form needs data['coords'] (n x 2 or n x 3 "
+                "coordinates)",
                 fix="pass the spot coordinates under 'coords'",
             )
         x = _prep.dense(x)

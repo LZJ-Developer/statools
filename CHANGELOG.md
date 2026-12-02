@@ -5,6 +5,33 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
+### Fixed
+
+- STAMapper 的评分 logits 改在 eval 模式读取，与上游 `infer_for_nodes` 的
+  `model.train(False)` 一致。此前跨平台驱动读的是训练前向（dropout 开）的 logits，
+  tutorial 数据上只有 **0.4798 / 0.1638**；0.2 的 hidden dropout 单独把分数降到 0.8554。
+- STAMapper head 的 attention dropout 反向：梯度先乘 mask 是对的，但 softmax 的
+  Jacobian 之前拿了 dropout **之后**的系数。dropout 在 softmax 之后，Jacobian 必须用
+  原概率；用 mask 后的 `ATm` 会让 attn_drop=0.6 的训练退化（0.6 → 0.5183、0.3 → 0.7621、
+  0 → 0.8554）。改用 `AT` 后默认配置回到 **0.8379 / 0.5560**（dropout=0 为
+  0.8642 / 0.6153，上游 0.86495 / 0.59467）。
+- `tools/run_l2_stadiffuser.py` 子采样后按子采样自身的最近邻间距重算半径。此前沿用
+  教程的 150，500 spots 时 median degree 1，图构建报 `empty_graph`；改后半径 276、
+  median degree 2，冒烟跑通。
+
+### Added
+
+- `seareg` extra：`louvain>=0.8.2` + `setuptools<81`。前者供
+  `tools/seareg_domains.py` 的固定聚类器读数；后者因为 louvain 0.8.2 仍 import
+  `pkg_resources`，而 setuptools 81 起不再提供它。
+
+### Changed
+
+- `stamarker` 的坐标说明改为 `(n, 2)` 或 `(n, 3)`；`prep.spatial_coords` 本来就不降维，
+  3D 邻接可用（合成 3D 冒烟 ARI 0.53）。
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

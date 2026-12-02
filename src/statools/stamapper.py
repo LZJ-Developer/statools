@@ -124,9 +124,12 @@ UPSTREAM_COMMIT = "28e06050e18340235dbd46929f8155411c2982a6"
 # driver.
 HIDDEN = 256
 # Upstream's train-mode dropout (PARAMETERS.py: feat_drop=0, dropout=0.2 on the
-# hidden applications, attn_drop=0.6 on the attention coefficients). They are
-# active in `train_minibatch`, which never calls `model.eval()`, so a faithful
-# run keeps them on for training *and* for the scored logits.
+# hidden applications, attn_drop=0.6 on the attention coefficients). It is on
+# during `train_minibatch`'s optimisation steps and off for the scored logits:
+# that loop reads the section's predictions from `infer_for_nodes`, which calls
+# `model.train(False)`. Scoring the training forward's logits drops 60% of the
+# head's attention coefficients and reports ~0.48 instead of ~0.86
+# (measured 2026-12-02 on the tutorial pair).
 DROPOUT_HIDDEN = 0.2
 DROPOUT_ATTN = 0.6
 HEADS = 12
@@ -409,13 +412,13 @@ def stamapper(
             ("tools/run_l2_stamapper.py: CGGC(..., 256, 12, ...)"),
             "upstream PARAMETERS.py _params_model: h_dim=512"]})] = HIDDEN,
     dropout_hidden: Annotated[float, Param(
-        description="Train-mode dropout on each layer's activated output "
-                    "(embed layer and both hidden applications, as "
-                    "BaseMixConvLayer.apply_out and GeneralRGCLayer._apply "
-                    "order it). PARAMETERS.py's dropout=0.2; 0 is the eval "
-                    "path, which is what the float64 reference is written "
-                    "against and what the earlier numbers in PORTING.md were "
-                    "measured with.",
+        description="Dropout on each layer's activated output during the "
+                    "training step (embed layer and both hidden applications, "
+                    "as BaseMixConvLayer.apply_out and GeneralRGCLayer._apply "
+                    "order it). PARAMETERS.py's dropout=0.2. Scoring ignores "
+                    "it: the logits are read in eval mode, as upstream's "
+                    "infer_for_nodes does. 0 is the path the float64 reference "
+                    "and the earlier PORTING.md numbers were measured with.",
         ge=0.0, le=0.9)] = DROPOUT_HIDDEN,
     dropout_attn: Annotated[float, Param(
         description="Train-mode dropout on the head's softmax'd attention "
@@ -688,11 +691,11 @@ def stamapper(
                   "best_epoch_rule": best_rule,
                   "dropout": {"hidden": float(dropout_hidden),
                               "attention": float(dropout_attn),
-                              "mode": ("train mode, as train_minibatch: the "
-                                       "scored logits are drawn with it on"
+                              "mode": ("training steps draw it; the scored "
+                                       "logits are read in eval mode "
+                                       "(infer_for_nodes)"
                                        if dropout_hidden or dropout_attn else
-                                       "off (eval); upstream trains with "
-                                       "0.2 / 0.6")}},
+                                       "off; upstream trains with 0.2 / 0.6")}},
         "device": device,
         "upstream_commit": UPSTREAM_COMMIT,
         "graph": graph_stats,
@@ -1577,6 +1580,21 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
     stopped_early = False
     first = last = None
     step = 0
+
+    def scored_logits():
+        """The logits an inference pass reads: eval mode, no dropout.
+
+        Upstream's ``train_minibatch`` scores the section through
+        ``infer_for_nodes``, which calls ``model.train(False)``. The training
+        forward's logits carry dropout masks and are used for the loss only.
+        """
+        model.set_eval(True)
+        try:
+            model.forward()
+            return np.asarray(model.logits(), np.float32).copy()
+        finally:
+            model.set_eval(False)
+
     for step in range(1, int(n_epochs) + 1):
         batch_rows = next(batches)
         model.set_rows(batch_rows)
@@ -1591,7 +1609,7 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
         # epoch boundary, so the last step is a whole epoch's work
         boundary = (step % per_epoch == 0) or step == int(n_epochs)
         if scoring or by_ami:
-            here = np.asarray(model.logits(), np.float32)
+            here = scored_logits()
             acc = (float((here[eval_rows].argmax(1) == eval_truth).mean())
                    if scoring else None)
             if by_ami:
@@ -1610,7 +1628,7 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
                 stopped_early = True
                 last = float(model.loss())
                 break
-    logits = np.asarray(model.logits(), np.float32) if best is None else best
+    logits = scored_logits() if best is None else best
     _require_finite(logits, "logits", n_epochs)
     if not np.isfinite(last):
         raise ToolError(

@@ -28,6 +28,7 @@ import anndata as ad
 import numpy as np
 from _data import data
 
+from statools._graph import require_radius as _require_radius
 from statools.kernels.core import Device
 from statools.kernels.stadiffuser import Autoencoder, Train, init_ae_weights, init_weights
 from statools.stagate import _prepare
@@ -53,17 +54,25 @@ def main(argv):
     adata = ad.read_h5ad(H5)
     x = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
     coords = np.asarray(adata.obsm["spatial"], np.float64)
+    rad = RAD
     if n_spots and n_spots < coords.shape[0]:
         keep = np.sort(np.random.RandomState(0).choice(
             coords.shape[0], n_spots, replace=False))
         x, coords = x[keep], coords[keep]
+        # The tutorial's 150 is a distance in the full section's spacing; a
+        # subsample is sparser, so the same 150 leaves a median degree of 1
+        # and the graph builder refuses it. That is an artefact of the
+        # smoke's subsample, not of the entry: derive the radius from the
+        # subsample's own spacing (2x its median NN distance, the shared rule).
+        rad = float(_require_radius(coords, None)[0])
         print(f"subsampled to {n_spots} spots (the tutorial's 3,431 exceed "
-              f"the workgroup cap in the conv backward; see the doc)")
+              f"the workgroup cap in the conv backward; see the doc); "
+              f"radius re-derived for the subsample: {rad:.1f}")
     matrix, _ = _prepare(np.asarray(x, np.float32), 3000, "seurat")
     n, G = matrix.shape
-    src, dst, _d, med = _graph(coords, RAD)
-    print(f"{n} spots x {G} genes, graph radius {RAD:.0f}: {src.size} edges "
-          f"(tutorial: 19966), median degree {med}")
+    src, dst, _d, med = _graph(coords, rad)
+    print(f"{n} spots x {G} genes, graph radius {rad:.0f}: {src.size} edges "
+          f"(tutorial: 19966 at radius {RAD:.0f}), median degree {med}")
 
     dev = Device()
     rng = np.random.RandomState(1234)

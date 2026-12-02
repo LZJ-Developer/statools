@@ -1,5 +1,5 @@
 {
   "name": "statools",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Run the lab's spatial methods on a section -- spatial domains, the genes that mark those domains, cross-slice and cross-species correspondence, reference mapping -- through typed, torch-free entry points that need only numpy and wgpu."
 }

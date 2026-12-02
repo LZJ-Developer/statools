@@ -1248,6 +1248,10 @@ class GATHead:
         self.attn_dropout = float(attn_dropout)
         self.seed = int(seed)
         self.draws = 0
+        # upstream's inference path (`infer_for_nodes`) calls
+        # ``model.train(False)`` before scoring, so the scored logits are
+        # eval-mode: no dropout draw and no mask. Training keeps the masks.
+        self.eval_mode = False
         src = np.asarray(src, np.int64)
         dst = np.asarray(dst, np.int64)
         assert src.min() >= 0 and src.max() < self.n_gene
@@ -1400,7 +1404,8 @@ class GATHead:
         H, NH, C, HC = self.H, self.NH, self.C, self.HC
         gh = fbits(1.0 / NH)
         ge = fbits(self.eps)
-        self.draws += 1
+        if not self.eval_mode:
+            self.draws += 1
         enc = dev.create_command_encoder()
         cp = dev.pass_(enc)
 
@@ -1431,7 +1436,7 @@ class GATHead:
         # attn_drop: applied to the softmax'd coefficients, as upstream's
         # GraphAttentionLayer does before the message pass
         att = "AT"
-        if self.attn_dropout > 0.0:
+        if self.attn_dropout > 0.0 and not self.eval_mode:
             gr, st = dev.grid(e * NH)
             dev.dispatch(cp, "sm_dm", ["ATM"],
                          U(e * NH, self._dm_seed(), st,
@@ -1476,7 +1481,12 @@ class GATHead:
             dev.dispatch(cp, "mul", ["DATT", "ATM", "DATTm"],
                          U(e * NH, st), gr, scope=b)
             datt = "DATTm"
-        dev.dispatch(cp, "sm_sumd", [datt, att, "SD", "ED", "DSD"],
+        # the incoming gradient is masked (dropout's backward), but the
+        # softmax Jacobian is taken at the *pre-dropout* coefficients:
+        # dropout sits after the softmax, so its output is not the softmax
+        # probability the Jacobian needs. Passing the masked ``att`` here
+        # corrupts the gradient at attn_drop=0.6 (measured: 0.52 accuracy).
+        dev.dispatch(cp, "sm_sumd", [datt, "AT", "SD", "ED", "DSD"],
                      U(nc, NH, dev.grid(nc * NH)[1]), dev.grid(nc * NH)[0],
                      scope=b)
         dev.dispatch(cp, "sm_du", [datt, "DSD", "DEN", "EX", "S", "DST",
@@ -1619,6 +1629,9 @@ class EmbedLayer:
         self.dropout = float(dropout)
         self.seed = int(seed)
         self.draws = 0
+        # eval-mode forward (upstream's ``model.train(False)`` at inference):
+        # no mask draw, dropout is the identity
+        self.eval_mode = False
         self.lr, self.wd, self.t = float(lr), float(wd), 0
         # GraphConvLayer's two arithmetic paths (base_layers.py:881-897)
         self.pre = self.F > self.H
@@ -1729,7 +1742,8 @@ class EmbedLayer:
         dev.dispatch(cp, "sm_axpyr", ["e_aw_sc", "e_sc_INV", "e_y_c"],
                      U(Nc * H, H, st, 0), gr, scope=b)
         slope = fbits(self.slope)
-        self.draws += 1
+        if not self.eval_mode:
+            self.draws += 1
         for n, t, gam, bet, bias in ((Ng, "g", "e_gamG", "e_betG", "e_bG"),
                                      (Nc, "c", "e_gamC", "e_betC", "e_bC")):
             _ln(dev, cp, [f"e_y_{t}", gam, bet, bias, f"e_xh_{t}",
@@ -1737,7 +1751,7 @@ class EmbedLayer:
                     n, H, 1e-5, b)
             gr, st = dev.grid(n * H)
             out = "e_out_gene" if t == "g" else "e_out_cell"
-            if self.dropout == 0.0:
+            if self.dropout == 0.0 or self.eval_mode:
                 dev.dispatch(cp, "sm_lky", [f"e_pre_{t}", out],
                              U(n * H, slope, st), gr, scope=b)
             else:
@@ -1890,6 +1904,9 @@ class HiddenBlock:
         # one mask draw per forward; the Adam clock (``t``) is not the same
         # thing and must not move when a caller runs a forward without update
         self.draws = 0
+        # eval-mode forward (upstream's ``model.train(False)`` at inference):
+        # no mask draw, dropout is the identity
+        self.eval_mode = False
         self.lr, self.wd, self.t = float(lr), float(wd), 0
         self.n = {"cell": self.Nc, "gene": self.Ng}
         self.rel = []          # (name, tag, src type, dst type)
@@ -1965,7 +1982,8 @@ class HiddenBlock:
     def forward(self):
         dev, b = self.dev, self.b
         H = self.H
-        self.draws += 1
+        if not self.eval_mode:
+            self.draws += 1
         enc = dev.create_command_encoder()
         for a in range(self.apps):
             for t in self.n:
@@ -1994,7 +2012,7 @@ class HiddenBlock:
                                    f"h{a}_pre_{t}", f"h{a}_rstd_{t}"],
                          n, H, 1e-5, b)
                 out = f"h{a}_out_{t}"
-                if self.dropout == 0.0:
+                if self.dropout == 0.0 or self.eval_mode:
                     dev.dispatch(cp, "sm_lky", [f"h{a}_pre_{t}", out],
                                  U(n * H, fbits(self.slope), stride), gr,
                                  scope=b)
@@ -2154,6 +2172,10 @@ class CGGC:
                             eb[2], eb[3], seed=seed + 2, eps=eps,
                             lr=lr, wd=wd, attn_dropout=dropout_attn)
         self.head.xg, self.head.xc = self.hidden.out_gene, self.hidden.out_cell
+        # eval-mode forward: upstream's scoring calls ``model.train(False)``
+        # (infer_for_nodes), so the scored logits drop no unit; training keeps
+        # the masks. ``set_eval`` is the one switch; ``forward`` reads it.
+        self.eval_mode = False
         # the head's input gradients, for the hidden block's backward
         dev.register({"sm_dh_gene": self.head.b["DHG"],
                       "sm_dh_cell": self.head.b["DHC"]})
@@ -2168,9 +2190,21 @@ class CGGC:
         self.head.set_rows(rows)
 
     # ---- the step ------------------------------------------------------
+    def set_eval(self, flag=True):
+        """Put all three layers in eval mode (dropout off), or back in train
+        mode. Upstream scores in eval mode: ``infer_for_nodes`` calls
+        ``model.train(False)`` before reading the logits."""
+        self.eval_mode = bool(flag)
+        self.embed.eval_mode = self.eval_mode
+        self.hidden.eval_mode = self.eval_mode
+        self.head.eval_mode = self.eval_mode
+
     def forward(self):
         """Forward through all three layers; the logits and the loss are the
         head's.  The head's backward is not run here."""
+        self.embed.eval_mode = self.eval_mode
+        self.hidden.eval_mode = self.eval_mode
+        self.head.eval_mode = self.eval_mode
         self.embed.forward()
         self.hidden.forward()
         self.head.run(stop="forward")
