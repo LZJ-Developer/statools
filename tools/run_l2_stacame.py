@@ -186,6 +186,10 @@ def main(argv):
     # without editing the constant (the acceptance row quotes both).
     if "--seed" in argv:
         T4["seed"] = int(argv[argv.index("--seed") + 1])
+    # 0 = pair on the raw homolog block (pre-2026-12-03); 50 = upstream's
+    # `pca_dim_before_mnn`.
+    mnn_pca = int(argv[argv.index("--mnn-pca") + 1]) if "--mnn-pca" in argv \
+        else 50
 
     homo = pd.read_csv(f"{ROOT}/Mouse_Human.tsv", sep="\t")
     pairs = [(m, h) for m, h in zip(homo["Gene name"].astype(str),
@@ -211,7 +215,8 @@ def main(argv):
             radius=T4["rad_cutoff"], hvg_flavor="seurat_v3",
             concate_pca_dim=T4["concate_pca_dim"],
             aux_pca_dim=T4["aux_pca_dim"],
-            mnn_k=T4["cross_species_neibors_K_mnn"], seed=T4["seed"])
+            mnn_k=T4["cross_species_neibors_K_mnn"],
+            mnn_pca_dim=mnn_pca, seed=T4["seed"])
         for s in ("human", "mouse"):
             truth = data[s][3]
             print(f"  {s:>6s}  tutorial {TUTORIAL[s]:.3f}   "

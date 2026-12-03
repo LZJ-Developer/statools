@@ -184,6 +184,7 @@ be named with `cluster_name`.
 | `concate_pca_dim` | int | `200` | 8 .. 500 | Width of the PCA the decoder reconstructs (merge_X is scaled, then reduced to this rank). |
 | `aux_pca_dim` | int | `32` | 8 .. 200 | Width of the joint homolog PCA the second encoder reads. |
 | `mnn_k` | int | `1` | 1 .. 50 | Neighbours per direction in the mutual cross-species pairing; 1 is the MERFISH tutorial's value. |
+| `mnn_pca_dim` | int | `50` | 0 .. 200 | Components of the homolog PCA the mutual pairing runs in. Upstream's `pca_dim_before_mnn` with `if_pca_before_mnn=True` is 50, and the tutorials set it; 0 pairs on the raw homolog block, which is what this tool did before 2026-12-03 and why 61,605 spots yielded only eight mutual pairs. |
 | `tri_beta` | float | `1.0` | 0.0 .. 100.0 | Weight of the triplet terms. |
 | `mmd_beta` | float | `5.0` | 0.0 .. 100.0 | Weight of the MMD term. |
 | `gan_beta` | float | `10.0` | 0.0 .. 100.0 | Weight of the adversarial term. |

@@ -128,6 +128,14 @@ def stacame(
         description="Neighbours per direction in the mutual cross-species "
                     "pairing; 1 is the MERFISH tutorial's value.",
         ge=1, le=50)] = 1,
+    mnn_pca_dim: Annotated[int, Param(
+        description="Components of the homolog PCA the mutual pairing runs in. "
+                    "Upstream's `pca_dim_before_mnn` with "
+                    "`if_pca_before_mnn=True` is 50, and the tutorials set it; "
+                    "0 pairs on the raw homolog block, which is what this tool "
+                    "did before 2026-12-03 and why 61,605 spots yielded only "
+                    "eight mutual pairs.",
+        ge=0, le=200)] = 50,
     tri_beta: Annotated[float, Param(description="Weight of the triplet terms.",
                                     ge=0.0, le=100.0)] = 1.0,
     mmd_beta: Annotated[float, Param(description="Weight of the MMD term.",
@@ -258,7 +266,8 @@ def stacame(
         for i, s in enumerate(order)])
     src = np.concatenate([graph[s][0] + offsets[s] for s in order])
     dst = np.concatenate([graph[s][1] + offsets[s] for s in order])
-    mnn = _species_triplets(homo_x, labels, order, mnn_k, seed)
+    mnn = _species_triplets(homo_x, labels, order, mnn_k, seed,
+                            mnn_pca_dim)
     src, dst = _add_mnn_edges(src, dst, mnn)
 
     from statools.kernels.stacame_step import JointStep
@@ -298,7 +307,9 @@ def stacame(
                    "n_epochs": int(n_epochs),
                    "pretrain_epochs": int(pretrain_epochs), "n_hvg": int(n_hvg),
                    "n_homo": int(n_homo), "hvg_flavor": hvg_flavor,
-                   "mnn_k": int(mnn_k), "tri_beta": float(tri_beta),
+                   "mnn_k": int(mnn_k),
+                   "mnn_pca_dim": int(mnn_pca_dim),
+                   "tri_beta": float(tri_beta),
                    "mmd_beta": float(mmd_beta), "gan_beta": float(gan_beta),
                    "gan_epoch": int(gan_epoch),
                    "concate_pca_dim": int(concate_pca_dim),
@@ -506,23 +517,34 @@ def _pretrain(x, src, dst, epochs, seed, state=None):
 
 
 # ---------------------------------------------------------------- pairing
-def _species_triplets(homo_x, labels, order, k, seed):
-    """Mutual k-NN on the raw homolog block, for every pair of sections.
+def _species_triplets(homo_x, labels, order, k, seed, pca_dim=50):
+    """Mutual k-NN across sections, in upstream's homolog-PCA space.
 
-    The search space matters: a PCA of the padded merge is two thirds
-    species-specific columns, in which the sections are far apart whatever the
-    homolog block says (see ``docs/tutorials/stacame.md``). Pairs are visited in
-    ``order``, as upstream's ``iter_comb`` does.
+    Upstream pairs on ``obsm['homologs']``, which is the 50-component PCA of
+    the concatenated homolog matrix when ``if_pca_before_mnn=True`` (both
+    tutorials set it). Pairing on the raw block instead put 61,605 three-species
+    spots at eight mutual pairs -- the normalized-log block keeps enough
+    species-specific offset that almost no pair is mutual. ``pca_dim=0``
+    restores the raw-block behaviour, for measuring that difference.
+
+    The search space matters in the other direction too: a PCA of the padded
+    merge is two thirds species-specific columns, in which the sections are far
+    apart whatever the homolog block says. Pairs are visited in ``order``, as
+    upstream's ``iter_comb`` does.
     """
     from itertools import combinations
 
     from statools.kernels.mnn import mutual
 
+    if int(pca_dim) > 0 and homo_x.shape[1] > int(pca_dim):
+        space = _prep.reduce_pca(homo_x, int(pca_dim), scale=False)
+    else:
+        space = homo_x
     rng = np.random.RandomState(seed)
     idx = {s: np.flatnonzero(labels == i) for i, s in enumerate(order)}
     anchors, positives = [], []
     for a, b in combinations(order, 2):
-        pairs = sorted(mutual(homo_x[idx[a]], homo_x[idx[b]], k))
+        pairs = sorted(mutual(space[idx[a]], space[idx[b]], k))
         if not pairs:
             raise ToolError(
                 "too_few_shared_genes",

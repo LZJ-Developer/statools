@@ -27,7 +27,7 @@ from statools.stacame import StacameResult
 
 RANGES = {"n_domains": (2, 20), "n_epochs": (10, 5000),
           "pretrain_epochs": (0, 2000), "n_hvg": (50, 5000), "n_homo": (20, 2000),
-          "mnn_k": (1, 50)}
+          "mnn_k": (1, 50), "mnn_pca_dim": (0, 200)}
 ENUMS = {"hvg_flavor": ["seurat", "seurat_v3"], "cluster": ["mclust_eee"]}
 
 
