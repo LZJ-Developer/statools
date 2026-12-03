@@ -106,13 +106,45 @@ def param(value, rule: str, evidence=None) -> dict:
     return out
 
 
+#: Optional engines a tool may reach for, keyed by the module that gets
+#: imported and mapped to the distribution the version comes from. An engine
+#: is recorded only when this process actually imported it: the version that
+#: matters is the one that ran, not the one installed somewhere.
+_ENGINES = {
+    "scanpy": "scanpy",
+    "skmisc": "scikit-misc",
+    "mclust_py": "pymclustR",
+    "sklearn": "scikit-learn",
+    "lightgbm": "lightgbm",
+    "h5py": "h5py",
+    "anndata": "anndata",
+    "pandas": "pandas",
+    "scipy": "scipy",
+}
+
+
+def _dist_version(dist: str):
+    try:
+        return version(dist)
+    except PackageNotFoundError:
+        return None
+
+
 def environment(device=None) -> dict:
     try:
         pkg = version("statools")
     except PackageNotFoundError:  # a checkout that was never installed
         pkg = "0+unknown"
+    engines = {}
+    for module, dist in _ENGINES.items():
+        if module in sys.modules:
+            engines[dist] = _dist_version(dist) or "unknown"
     env = {"python": sys.version.split()[0], "numpy": np.__version__,
-           "statools": pkg, "platform": platform.platform()}
+           "statools": pkg, "platform": platform.platform(),
+           # The kernel stack is part of the result: two wgpu versions can
+           # compile the same WGSL differently.
+           "wgpu": _dist_version("wgpu"),
+           "dependencies": engines}
     if device is not None:
         env["device"] = _plain(device)
     return env

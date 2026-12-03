@@ -30,6 +30,8 @@
 - `ref.obs['mapped']`: whether that position is within
   `rad_cutoff` of a real spot.
 - `section.obsm['STALocator']`: the section mapped onto itself.
+- `ref.uns['statools']`: provenance.
+- `section.uns['statools']`: provenance.
   The array form returns the same arrays in a `Result`.
 
 ```python
@@ -41,7 +43,7 @@
 >>> ref[:, :20] += 2.0
 >>> out = stalocator({"x": ref, "groups": np.repeat(["a", "b"], 60)},
 ...                  {"x": sec, "coords": coords},
-...                  n_genes=500, n_pcs=8, n_latent=8, n_epochs=100)
+...                  n_genes=500, n_pcs=8, latent_dim=8, n_epochs=100)
 >>> out.map_A.shape, out.mapped.shape
 ((120, 2), (120,))
 >>> bool(np.isfinite(out.map_A).all())
@@ -64,6 +66,8 @@ True
 
 **Cost.** GPU; 5,000 integration + 5,000 localization steps take 44.5 s + 20.6 s (human MTG -> DLPFC, RTX 5090)
 
+**Parity with upstream.** `structural` -- the tutorial prints a distance table, not a number; both halves run and the mapped mask is reported (docs/acceptance.md, STALocator row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -76,13 +80,25 @@ True
 | `landmark_value` | str | None | None |  | The value of landmark_key whose spots are the landmarks. |
 | `n_genes` | int | `4000` | 500 .. 20000 | HVGs requested per object before the intersection; the model sees only the shared ones. Clamped to gene count. |
 | `n_pcs` | int | `30` | 2 .. 100 | PCA components of the concatenated blocks; this is the model's input width. |
-| `n_latent` | int | `20` | 2 .. 64 | Latent width both encoders project into. |
+| `latent_dim` | int | `20` | 2 .. 64 | Latent width both encoders project into (upstream: `n_latent`). |
 | `n_epochs` | int | `10000` | 100 .. 100000 | Upstream's train_epoch; cut_steps splits it between the two phases, so the step count is this many in total. |
 | `cut_steps` | float | `0.5` |  | Fraction of n_epochs spent on the integration phase; the rest is the localization phase. The tutorial's 0.5 is half and half. |
 | `batch_size` | int | `200` | 16 .. 4096 | Rows per step, sampled with replacement from each side. |
 | `sf_coord` | float | None | None | >= 1.0 | Divisor that puts the coordinates on a ~[-1, 1] scale for the localization loss. None derives it from the section's extent (half the longer span). |
 | `rad_cutoff` | float | None | None | >= 0.0 | A predicted position counts as mapped when it is within this distance of a real spot, in coordinate units. None uses the section's measured median nearest-neighbour spacing. |
 | `seed` | int | `123` |  | Seeds the weight draw, the batch sampler and the sliced-Wasserstein projections. |
+
+## What you get
+**Array/dict form** returns `Result`: `map_A` (ndarray), `map_B` (ndarray), `mapped` (ndarray), `groups` (dict), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `ref.obs['x_map']` -- the predicted position per reference cell, in the section's units
+- `ref.obs['y_map']` -- the predicted position per reference cell, in the section's units
+- `ref.obsm['STALocator']` -- the predicted position per reference cell, in the section's units
+- `ref.obs['mapped']` -- whether that position is within `rad_cutoff` of a real spot
+- `section.obsm['STALocator']` -- the section mapped onto itself
+- `ref.uns['statools']` -- provenance
+- `section.uns['statools']` -- provenance
 
 ## The tutorial's path
 
@@ -102,10 +118,6 @@ section; the numbers it produces are in that repository's `docs/acceptance.md`.
    Train the adversarial integration branch (first half of the epochs) and then the location-supervised branch (stalocator.py:336-339)..
 6. `model.eval()` -- *Run model*
    Evaluate: predict a section coordinate for every reference cell (map_A) and a location for every spot (map_B); the runner calls eval with retain_prop (stalocator.py:348)..
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

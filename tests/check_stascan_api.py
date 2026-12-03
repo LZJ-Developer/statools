@@ -36,20 +36,20 @@ from statools.stascan import StascanResult, _default_weights, stascan
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests import SKIP
 
-RANGES = {"crop_size": (4, 200), "n_epochs": (1, 500), "batch": (1, 256),
+RANGES = {"crop_size": (4, 200), "n_epochs": (1, 500), "batch_size": (1, 256),
           "lr": (1e-5, 1e-1), "validation_fraction": (0.05, 0.5),
           "image_scale": (1e-4, 100.0)}
 ENUMS = {"patch_size": [32, 64, 96, 128, 160, 192, 224]}
 TYPES = {"spatial_key": "str", "prior_key": "str | None",
          "crop_size": "int", "patch_size": "int", "n_epochs": "int",
-         "batch": "int", "lr": "float", "validation_fraction": "float",
+         "batch_size": "int", "lr": "float", "validation_fraction": "float",
          "seed": "int", "split_seed": "int", "image_scale": "float",
          "weights": "str | None"}
 # The L2 driver's protocol: the tutorial's crop radius and resize target, the
 # driver's 200-epoch budget and batch, the tutorial's SGD lr and seed, and the
 # driver's separate split seed.
 DEFAULTS = {"spatial_key": "spatial", "prior_key": None, "crop_size": 40,
-            "patch_size": 224, "n_epochs": 200, "batch": 32, "lr": 1e-3,
+            "patch_size": 224, "n_epochs": 200, "batch_size": 32, "lr": 1e-3,
             "validation_fraction": 0.2, "seed": 1234, "split_seed": 0,
             "image_scale": 1.0, "weights": None}
 
@@ -166,7 +166,7 @@ def check_errors(V):
 def _run(data, image, **over):
     # weights is left at its default: the checkpoint the L2 driver searched
     # for is the one this run reads, and the provenance then says "cache".
-    params = {"patch_size": 32, "n_epochs": 1, "batch": 8}
+    params = {"patch_size": 32, "n_epochs": 1, "batch_size": 8}
     params.update(over)
     return stascan(data, image=image, **params)
 
@@ -220,7 +220,7 @@ def check_end_to_end(V):
     V.claim("provenance records the resolved parameters, with no n_domains",
             prov["params"]["patch_size"] == 32
             and prov["params"]["n_epochs"] == 1
-            and prov["params"]["batch"] == 8
+            and prov["params"]["batch_size"] == 8
             and prov["params"]["seed"] == 1234
             and prov["params"]["split_seed"] == 0
             and prov["params"]["image_scale"] == 1.0
@@ -246,7 +246,7 @@ def check_end_to_end(V):
             "demo1.md:36" in rec["params"]["crop_size"]["rule"]
             and rec["params"]["patch_size"]["rule"].startswith("caller")
             and rec["params"]["n_epochs"]["rule"] == "caller"
-            and rec["params"]["batch"]["rule"] == "caller"
+            and rec["params"]["batch_size"]["rule"] == "caller"
             and rec["params"]["seed"]["rule"]
             == "the authors' tutorial seed (1234)"
             and rec["params"]["split_seed"]["rule"].startswith(

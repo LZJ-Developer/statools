@@ -11,24 +11,21 @@ from typing import Annotated
 
 import statools.errors as errors_mod
 from statools._schema import Param, describe
-from statools.errors import CODES, RAISED, RESERVED, ToolError
+from statools.errors import CODES, RAISED, ToolError
 
 
 # ------------------------------------------------------------------- errors
 def test_every_published_code_is_accepted_by_construction():
-    # The contract is assembled from its two declared halves, which must stay
-    # disjoint: a code is either raised today or reserved for a tool not yet
-    # exposed, never both. `tests/check_codes.py` is what keeps each half in
-    # step with the source; here we only check the split is well formed.
-    assert CODES == RAISED | RESERVED
-    assert not (RAISED & RESERVED)
+    # The contract is one list. `tests/check_codes.py` keeps it in step with
+    # the source in both directions; here we only check construction accepts
+    # every published slug and rejects the rest.
+    assert CODES is RAISED
     # Known slugs from different tools, spot-checked so this is not only a
     # set relation: a code that exists but is spelled differently would still
     # satisfy it. `knn_unavailable` is the regression from ADR 0004 -- it is
     # raised at runtime and must be accepted at construction.
     for code in ("too_few_spots", "empty_graph", "hvg_failed",
-                 "missing_vgg16_weights", "non_finite_velocity",
-                 "knn_unavailable"):
+                 "missing_vgg16_weights", "knn_unavailable"):
         assert code in CODES
     for code in sorted(CODES):
         err = ToolError(code, f"{code} happened")

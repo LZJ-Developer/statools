@@ -61,7 +61,8 @@ def _card(tool_id: str) -> dict:
     spec = TOOLS[tool_id]
     return {"id": tool_id, "summary": spec["summary"],
             "category": category_of(tool_id),
-            **{k: spec["card"][k] for k in ("question", "why", "cost")},
+            **{k: spec["card"][k]
+               for k in ("question", "why", "cost", "fidelity")},
             "doc": spec["doc"]}
 
 

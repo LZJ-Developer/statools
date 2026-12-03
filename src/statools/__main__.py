@@ -5,6 +5,7 @@
     python -m statools schema stagate  # one tool
     python -m statools find velocity   # rank entry points by a query
     python -m statools find --category=mapping
+    python -m statools acceptance      # each tool's upstream-parity class
     python -m statools skill           # render the agent skill into the package
     python -m statools skill --check   # exit 1 if the shipped skill is stale
     python -m statools skill --path    # print the plugin root a host loads
@@ -114,6 +115,28 @@ def _dispatch(cmd: str, rest: list[str]) -> int:
                           "categories": sorted(CATEGORIES),
                           "hits": hits}, ensure_ascii=False, indent=2))
         return 0
+    if cmd == "acceptance":
+        # The parity claim per tool, as the card states it. The numbers live
+        # in docs/acceptance.md; this is the one query an agent or a reviewer
+        # runs to see which claims are exact, which are inside a spread, and
+        # which are structural or partial.
+        from statools._cards import Fidelity
+
+        rows = [{"tool": tid, **TOOLS[tid]["card"]["fidelity"]}
+                for tid in sorted(TOOLS)]
+        if "--json" in rest:
+            print(json.dumps({"schema": "statools.acceptance/1",
+                              "tools": rows}, ensure_ascii=False, indent=2))
+        else:
+            width = max(len(r["tool"]) for r in rows)
+            for row in rows:
+                print(f"{row['tool']:<{width}}  {row['class']:<14}  "
+                      f"{row['note']}")
+        bad = [r["tool"] for r in rows if r["class"] not in Fidelity.CLASSES]
+        if bad:
+            print(f"no fidelity class: {', '.join(bad)}", file=sys.stderr)
+            return 1
+        return 0
     if cmd == "schema":
         which = rest[0] if rest else None
         print(json.dumps(schema(which), ensure_ascii=False, indent=2))
@@ -157,8 +180,8 @@ def _dispatch(cmd: str, rest: list[str]) -> int:
         return 0
     if cmd == "run":
         return run_cli(rest)
-    print(f"unknown command {cmd!r}; try: doctor | schema | find | skill | run",
-          file=sys.stderr)
+    print(f"unknown command {cmd!r}; try: doctor | schema | find | "
+          f"acceptance | skill | run", file=sys.stderr)
     return 2
 
 

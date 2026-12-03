@@ -203,6 +203,11 @@ that is the embedding plus an ARI against the tutorial's own labels; for
 imputation that is a correlation on held-out spots; for gene tools that is the
 ranked gene list.
 
+Every card carries the resulting class (`exact` / `close` / `within_spread` /
+`structural` / `partial`) with a one-line note; `python -m statools acceptance`
+prints that table. The numbers stay here -- the card is the claim, this page is
+the evidence.
+
 Two rules that make the comparison meaningful:
 
 - the tutorial's parameters and seed are recorded in `docs/tutorials/<tool>.md`

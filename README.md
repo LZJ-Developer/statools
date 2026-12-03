@@ -100,6 +100,7 @@ python -m statools run stagate --in slice.npz --out runs/one \
 ```bash
 python -m statools find "which genes mark the domains"   # 按问题找入口，命中带 cost
 python -m statools schema stamarker                      # 签名 + 卡片
+python -m statools acceptance                            # 每个工具与上游的保真类别
 ```
 
 - **卡片**：每个入口写明 `requires`（输入必须携带什么，以及哪个错误码会拒绝它）、

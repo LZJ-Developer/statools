@@ -23,6 +23,7 @@
 - `data.layers['STAGATE_ReX']`: the decoder output, clipped at 0, on
   the log-normalised scale. The input's width is kept; columns outside
   the selected HVG set are NaN, because the model only covers that set.
+- `data.uns['statools']`: provenance.
   The array form returns the same three arrays in a `Result`.
 
 The clustering engine is part of the result. `cluster` names it
@@ -65,6 +66,8 @@ must be named with `cluster_name`.
 
 **Cost.** GPU; 4.7 ms/epoch at 3,639 spots x 3,000 genes (RTX 5090, 2026-12-03); one section per call
 
+**Parity with upstream.** `close` -- ARI 0.5814 vs upstream 0.5147 on DLPFC 151507; that row measures no seed spread (docs/acceptance.md, STAGATE row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -88,6 +91,15 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `radius` -- 1.1--3 x the measured `nn_p50`; aim 1.5--2.5.
 - `hvg_flavor` -- no computable basis; name the evidence: T1_DLPFC ranks raw counts with highly_variable_genes(flavor='seurat_v3', n_top_genes=3000) before normalising; measured on a 1,000-gene Stereo-seq frame (X max 37): seurat_v3 raised inside scanpy's LOESS with near singularities and left no result, while seurat ran to completion.
 
+## What you get
+**Array/dict form** returns `Result`: `embedding` (ndarray), `denoised` (ndarray), `labels` (ndarray), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.obs['domain']` -- 0-based domain id per spot, as clustered, no spatial smoothing
+- `data.obsm['STAGATE']` -- the (n, 30) embedding
+- `data.layers['STAGATE_ReX']` -- the decoder output, clipped at 0, on the log-normalised scale. The input's width is kept; columns outside the selected HVG set are NaN, because the model only covers that set
+- `data.uns['statools']` -- provenance
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial (`stagate/T1_DLPFC.md`), in the order it
@@ -106,10 +118,6 @@ section; the numbers it produces are in that repository's `docs/acceptance.md`.
    train the graph autoencoder (alpha=0: no reconstruction term).
 6. `STAGATE.mclust_R(adata, used_obsm='STAGATE', num_cluster=7)` -- *Running STAGATE*
    cluster the embedding into domains.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

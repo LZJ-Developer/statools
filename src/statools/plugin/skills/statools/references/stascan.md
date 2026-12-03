@@ -60,7 +60,7 @@ classifier head is a fresh He-normal draw, not a Keras initialisation.
 >>> image = np.random.RandomState(1).randint(0, 256, (600, 600, 3), np.uint8)
 >>> prior = np.array(["A", "B"] * 50)
 >>> res = stascan({"coords": coords, "prior_labels": prior}, image=image,
-...               crop_size=20, patch_size=32, n_epochs=1, batch=8)
+...               crop_size=20, patch_size=32, n_epochs=1, batch_size=8)
 >>> res.labels.shape, res.probabilities.shape, res.classes.tolist()
 ((100,), (100, 2), ['A', 'B'])
 >>> res.provenance["tool"], res.provenance["seed"]
@@ -81,6 +81,8 @@ classifier head is a fresh He-normal draw, not a Keras initialisation.
 
 **Cost.** GPU; 249 ms/step at 224^2 x 32 (RTX 5090, shared card); the tutorial's 200 epochs take 273 s. Convolution-bound
 
+**Parity with upstream.** `close` -- validation 49/57 = 0.8596 against the tutorial's 50/57 = 0.8772 (docs/acceptance.md, STASCAN row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -92,7 +94,7 @@ classifier head is a fresh He-normal draw, not a Keras initialisation.
 | `crop_size` | int | `40` | 4 .. 200 | Pixel radius of the patch cropped at every spot; the patch is 2 x crop_size square. The patch must fit inside the image, or the call is refused with a frame correction. |
 | `patch_size` | int | `224` | 32, 64, 96, 128, 160, 192, 224 | Side the patch is resampled to. 224 is the tutorial's target and the only value the Keras VGG16 conv stack is normally run at; the smaller values run the same kernels at a reduced resolution for cheap checks and are not the tutorial's network. The head's fan-in follows from this side, as at the kernel's own 512*7*7 for 224. |
 | `n_epochs` | int | `200` | 1 .. 500 | Training epochs, each one pass over the shuffled prior crops followed by a validation pass. The default is the L2 driver's measured 200, where val_accuracy is 49/57; at the driver's earlier 50-epoch default it was 0.7193 and the 7-spot Neural class was never predicted. |
-| `batch` | int | `32` | 1 .. 256 | Patches per SGD step; the kernel's buffers are sized for this many, so a smaller value lowers the device memory. |
+| `batch_size` | int | `32` | 1 .. 256 | Patches per SGD step; the kernel's buffers are sized for this many, so a smaller value lowers the device memory. |
 | `lr` | float | `0.001` | 1e-05 .. 0.1 | SGD learning rate; the tutorial's optimizer is SGD with momentum 0.9 and no weight decay. |
 | `validation_fraction` | float | `0.2` | 0.05 .. 0.5 | Share of each prior class held out for validation (Shuffler.Dataset_divider moves int(n * fraction) per class). A class with fewer than 5 prior spots can yield no validation row; the summary then reports the accuracy as absent rather than as zero. |
 | `seed` | int | `1234` |  | Seed for the classifier head's initialisation and the kernel's dropout draws; same-seed runs repeat on this device path. |
@@ -106,12 +108,22 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 
 - `crop_size` -- no computable basis; name the evidence: STASCAN demo1.md:36: crop_size = 40 (the Vignettes' own Module 1 value); tools/run_l2_stascan.py crops the same 80x80 window before resizing it to 224.
 - `n_epochs` -- no computable basis; name the evidence: tools/run_l2_stascan.py: 200 epochs, 231 train / 57 validation, val_accuracy 0.8596 = 49/57; the same driver at 50 epochs: 0.7193 (36/57), which reads as a budget, not a defect.
-- `batch` -- no computable basis; name the evidence: model.BuildModel sets batch_size = 32, and the L2 driver runs batch 32; kernels/stascan_net.StascanNet sizes its activations and gradients for the batch.
+- `batch_size` -- no computable basis; name the evidence: model.BuildModel sets batch_size = 32, and the L2 driver runs batch_size 32; kernels/stascan_net.StascanNet sizes its activations and gradients for the batch_size.
 - `lr` -- no computable basis; name the evidence: model.BuildModel.base_model: SGD(lr=1e-3, momentum=0.9), the value the L2 driver runs; tools/run_l2_stascan.py passes the same 1e-3.
 - `validation_fraction` -- no computable basis; name the evidence: preparation.Shuffler.Dataset_divider: int(len(images) * shuffle_scale) per class, shuffle_scale=0.2 by default; the tutorial's 25/76/7/180 prior classes give 5+15+1+36 = 57 validation rows.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stascan.py constructs RandomState(1234) for the head; StascanNet(seed=1234) draws the dropout masks from the same seed.
 - `split_seed` -- no computable basis; name the evidence: tools/run_l2_stascan.py: rng = RandomState(0) for the per-class split and perm_rng = RandomState(0) for the epoch order; upstream's np.random.shuffle is unseeded (preparation.py:403).
 - `image_scale` -- no computable basis; name the evidence: the product card documents image_scale as the factor that puts full-resolution Space Ranger coordinates on a hires image; tools/run_l2_stascan.py reads the full-resolution positions file, so its own scale is 1.0.
+
+## What you get
+**Array/dict form** returns `StascanResult`: `labels` (ndarray), `class_index` (ndarray), `probabilities` (ndarray), `classes` (ndarray), `history` (dict), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.obs['stascan_label']` -- the predicted class name per spot, for every spot in the input (read off the prior class set)
+- `data.obs['stascan_class']` -- the 0-based index into `classes`
+- `data.obsm['STASCAN_probabilities']` -- the `(n_spots, n_classes)` softmax the label was read from
+- `data.uns['STASCAN_summary']` -- the same summary the array form returns -- the class counts, the train/validation split, the epoch trace and the held-out accuracy -- so the object form does not lose it
+- `data.uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 
@@ -131,10 +143,6 @@ on a tutorial slide; its record is in that repository's `docs/acceptance.md`.
    label the imputed and raw spots from the trained model.
 
 The port trains for 200 epochs without upstream's random affine/flip augmentation, and stops at held-out validation rather than the imputed- and raw-spot predictions.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

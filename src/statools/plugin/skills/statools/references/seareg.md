@@ -21,7 +21,7 @@
 
 ## Writes
 - `data.obs['seareg_domain']`: 0-based domain id per spot.
-- `data.obsm['SEAREG']`: the (n, dim) propagated spot embedding.
+- `data.obsm['SEAREG']`: the (n, latent_dim) propagated spot embedding.
 - `data.uns['seareg_peaks']`: the propagated peak table (one row per
   kept peak) and each peak's cosine contrast to every domain
   (`domain`/`mean_in`/`mean_out`/`delta`). Ranking a domain's
@@ -32,6 +32,7 @@
   propagated motif table `kout`, the trained motif table, and the
   per-domain cosine contrast (`domain`/`mean_in`/`mean_out`/
   `delta`), each motif a row.
+- `data.uns['statools']`: provenance.
   The array form returns the same in a `Result` (the peak block
   as `Result.peak_activity`; the motif block as
   `Result.motif_activity`).
@@ -75,6 +76,8 @@ must be named with `cluster_name`.
 
 **Cost.** GPU; 3.9-4.1x faster per step than the torch transcription on the same card (T1-T5)
 
+**Parity with upstream.** `partial` -- T6 bpr 0.15536 vs recorded 0.15345; domain ARI spans 0.55-0.60 between runs; the motif->TF half is not ported (docs/acceptance.md, SEAREG row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -83,7 +86,7 @@ must be named with `cluster_name`.
 | `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. |
 | `n_domains` | int | None | `7` | 2 .. 20 | Number of domains to partition the section into. The default is the count the authors' tutorial uses. None asks the engine's BIC sweep over G in 4..12 to choose instead -- on DLPFC that sweep does not recover the annotation's own count, so treat it as a reading. |
 | `n_epochs` | int | `500` | 10 .. 2000 | Training epochs; each epoch is one optimizer step per shard. A pilot run cuts it to the floor. |
-| `dim` | int | `64` | 8 .. 256 | Width of the spot/peak tables (upstream: 64). |
+| `latent_dim` | int | `64` | 8 .. 256 | Width of the spot/peak tables (upstream: `dim`, 64). |
 | `seed` | int | `1234` |  | Seed for the tables and the sampler; same-seed runs repeat bit for bit on this device path. |
 | `lr` | float | `0.001` | 1e-05 .. 0.1 | Adam learning rate. |
 | `decay` | float | `0.001` | 0.0 .. 1.0 | Weighted ego L2 coefficient on the initial tables. |
@@ -109,6 +112,16 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `spatial_weight` -- by `assay`: P22 ATAC -> 0.5, E13 ATAC -> 0.5, Tonsil ATAC -> 0.2, multislice embryo -> 0.3.
 - `spatial_neighbors` -- 2--20 x the measured `nn_min`; aim 3--4.
 
+## What you get
+**Array/dict form** returns `Result`: `embedding` (ndarray), `labels` (ndarray), `summary` (dict), `provenance` (dict), `motif_activity` (any), `peak_activity` (any).
+**AnnData form** writes:
+
+- `data.obs['seareg_domain']` -- 0-based domain id per spot
+- `data.obsm['SEAREG']` -- the (n, latent_dim) propagated spot embedding
+- `data.uns['seareg_peaks']` -- the propagated peak table (one row per kept peak) and each peak's cosine contrast to every domain (`domain`/`mean_in`/`mean_out`/`delta`). Ranking a domain's peaks on `delta` is the distal / regulatory readout's first step; :mod:`statools.seareg_regulatory` does the selection and the interval gate over the annotation's own flags
+- `data.uns['seareg_motif']` -- the propagated motif table `kout`, the trained motif table, and the per-domain cosine contrast (`domain`/`mean_in`/`mean_out`/ `delta`), each motif a row
+- `data.uns['statools']` -- provenance
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorials (`seareg/train.py` and `model.py` for T1-T5,
@@ -127,10 +140,6 @@ The call sequence of the authors' tutorials (`seareg/train.py` and `model.py` fo
    the spot and peak tables, and with motifs `kout = k1 + k2` plus the motif table.
 
 The driver stops at the epoch table; the domain readout is `tools/seareg_domains.py`, and the analyses beyond the motif contrast are not ported.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

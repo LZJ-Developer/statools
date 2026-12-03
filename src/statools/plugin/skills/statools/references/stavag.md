@@ -175,6 +175,8 @@ True
 
 **Cost.** CPU (LightGBM); tutorial Case I, 666 spots x 17,138 genes, 17.6 s
 
+**Parity with upstream.** `structural` -- the tutorial prints a dendrogram and a module count, not a number; the statistic is compared in-process at a pinned seed (docs/acceptance.md, STAVAG row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -202,6 +204,16 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `n_modules` -- no computable basis; name the evidence: tools/run_l2_stavag.py: fcluster(modules.linkage, 6, criterion='maxclust') gives sizes [5, 11, 17, 23, 32, 46]; upstream's gene_modules returns the linkage only; the cut is the caller's.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stavag.py passes seed=0; upstream sets np.random.seed(0) for the shuffles and passes no random_state to the booster (kernels/stavag.py's module docstring).
 
+## What you get
+**Array/dict form** returns `StavagResult`: `dvgs` (dict), `tvgs` (any), `modules` (any), `module_labels` (ndarray | NoneType), `module_sizes` (list | NoneType), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.uns['STAVAG_dvgs']` -- `{axis: {'Feature', 'Importance', ...}}` -- the card's export columns, plus `sps` on the single-baseline branch or `null_mean`/`pval` on the empirical branch. `Feature` holds gene labels from `var_names` when present, original column indices otherwise
+- `data.uns['STAVAG_tvgs']` -- the same table for the temporal axis, when `temporal_key` is set
+- `data.uns['STAVAG_modules']` -- `{'gene', 'linkage', 'corr', 'labels', 'sizes'}` -- the genes that entered, the complete-linkage matrix, the gene-by-gene correlation, the `n_modules` labels and the sorted cluster sizes
+- `data.uns['STAVAG_summary']` -- the same summary the array form returns -- the per-axis DVG counts, the module cut and sizes, and which quantities are model-inferred
+- `data.uns['statools']` -- the provenance and the run record
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial (`stavag/Case_I_STAVAG_on_2D_cSCC_data.md`), in the order it
@@ -220,10 +232,6 @@ its record is in that repository's `docs/acceptance.md`.
    cut the dendrogram into six modules.
 
 The L2 driver caps the gene universe at 2,000 by variance before `DVG_detection` -- the port's stand-in for scanpy's HVG subsetting -- and pins the booster seed where upstream leaves it unset.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

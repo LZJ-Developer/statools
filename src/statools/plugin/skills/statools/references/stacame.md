@@ -166,6 +166,8 @@ be named with `cluster_name`.
 
 **Cost.** GPU; 108 ms/epoch at 21,986 spots x 200/500 PCA; the MERFISH tutorial (1,500 epochs) about 60 s per seed (RTX 5090)
 
+**Parity with upstream.** `within_spread` -- mouse 0.697-0.810 / human 0.446-0.546 over seeds 666/0/1 against the tutorial's 0.644 / 0.423; graph structure exact (docs/acceptance.md, STACAME row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -199,6 +201,14 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 
 - `n_domains` -- no computable basis; name the evidence: an obs column whose levels you would accept as the answer; the tutorial's count, so an ARI is comparable to a published one; a stated biological prior.
 
+## What you get
+**Array/dict form** returns `StacameResult`: `embedding` (dict), `labels` (dict), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `obsm['X_stacame']` -- the joint latent, one row per spot of that section
+- `obs['stacame_domain']` -- domain label per spot, comparable across sections rather than numbered within one
+- `uns['statools']` -- provenance
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial (`stacame/Tutorial1_DLPFC.md`), in the order it
@@ -225,10 +235,6 @@ section; the numbers it produces are in that repository's `docs/acceptance.md`.
    Merges the sections into one AnnData whose obsm['STACAME'] is the joint embedding..
 10. `STACAME.mclust_R(adata_embedding, num_cluster=num_clusters, used_obsm='STACAME')` -- *Visualization of shared mclust clusters and ARI*
    Clusters the joint embedding with mclust at a fixed cluster count to give the domains..
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

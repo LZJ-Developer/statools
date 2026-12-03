@@ -352,6 +352,7 @@ def stamarker(
           returns -- every member's ARI, the consensus ARI, the domain sizes,
           the marker counts, the marker loss, and each member's classifier
           argmax class counts -- so the object form does not lose it.
+        - ``data.uns['statools']``: provenance.
         The array form returns the same arrays in a :class:`StamarkerResult`.
 
     The consensus is not assumed to be better than its members. On DLPFC
@@ -616,7 +617,12 @@ def _read_input(data, spatial_key, truth_key):
                     fix="pass truth_key= with the column holding the labels, "
                         "or leave it out to skip the ARI report",
                 )
-            truth = _as_labels(data.obs[truth_key])
+            # Keep the column's own values: the run record digests what the
+            # tool read, and that digest is how a later run recognises this
+            # label set as its input (``_state.publish``). An ARI does not
+            # need the labels to be strings.
+            truth = np.asarray(getattr(data.obs[truth_key], "values",
+                                       data.obs[truth_key]))
         target = data
     else:
         if not isinstance(data, dict):
@@ -707,11 +713,6 @@ def _read_input(data, spatial_key, truth_key):
                 fix="pass one label per spot, or leave truth_key out",
             )
     return x, coords, target, n_vars or int(x.shape[1]), gene_names, truth
-
-
-def _as_labels(column):
-    """One string per row, from a pandas Series or a plain array."""
-    return np.asarray(getattr(column, "values", column)).astype(str)
 
 
 # ---------------------------------------------------------------- prep

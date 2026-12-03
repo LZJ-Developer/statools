@@ -240,6 +240,7 @@ def stagate(
         - ``data.layers['STAGATE_ReX']``: the decoder output, clipped at 0, on
           the log-normalised scale. The input's width is kept; columns outside
           the selected HVG set are NaN, because the model only covers that set.
+        - ``data.uns['statools']``: provenance.
         The array form returns the same three arrays in a :class:`Result`.
 
     The clustering engine is part of the result. ``cluster`` names it

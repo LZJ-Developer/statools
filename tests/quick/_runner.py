@@ -22,6 +22,7 @@ import traceback
 MODULES = (
     "test_catalog",
     "test_cards",
+    "test_output_contract",
     "test_ai_ready",
     "test_upstream_index",
     "test_errors_schema",

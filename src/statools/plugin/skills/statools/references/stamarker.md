@@ -33,6 +33,7 @@
   returns -- every member's ARI, the consensus ARI, the domain sizes,
   the marker counts, the marker loss, and each member's classifier
   argmax class counts -- so the object form does not lose it.
+- `data.uns['statools']`: provenance.
   The array form returns the same arrays in a `StamarkerResult`.
 
 The consensus is not assumed to be better than its members. On DLPFC
@@ -104,6 +105,8 @@ argmax class counts next to it as the collapse check.
 
 **Cost.** GPU; five members x 400 epochs take 95.5 s at tutorial scale (RTX 5090)
 
+**Parity with upstream.** `within_spread` -- member ARI 0.4920-0.5237 against the tutorial's 0.5282; the consensus 0.5229 sits inside the member spread (docs/acceptance.md, STAMarker row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -139,6 +142,18 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `marker_alpha` -- no computable basis; name the evidence: the tutorial's Human-DLPFC notebook uses alpha=1.5; upstream utils.select_svgs defaults to alpha=1.5.
 - `marker_loss` -- no computable basis; name the evidence: upstream stamarker/models.py feeds F.cross_entropy(StackMLPModule's softmax(dim=0) score, y); the authors' table lists the same genes for every domain; tools/run_l2_stamarker_markers.py scores both losses on DLPFC 151507 at the tutorial's 300 classifier epochs, against truth-derived layer markers.
 
+## What you get
+**Array/dict form** returns `StamarkerResult`: `labels` (ndarray), `member_labels` (ndarray), `embeddings` (ndarray), `saliency` (ndarray | NoneType), `gene_index` (ndarray), `markers` (dict), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.obs['domain']` -- the consensus domain id per spot, 0-based
+- `data.obsm['STAMarker_member_labels']` -- `(n_spots, n_members)`, each member's partition, in member order
+- `data.obsm['STAMarker_members']` -- `(n_spots, n_members*30)`, the member embeddings concatenated in member order
+- `data.layers['STAMarker_saliency']` -- the mean relu-clipped saliency at the input's width; columns outside the selected HVG set are NaN, because no member's classifier covers them
+- `data.uns['STAMarker_markers']` -- `{domain: [gene label, ...]}`; gene labels when the object carries `var_names`, column indices otherwise
+- `data.uns['STAMarker_summary']` -- the same summary the array form returns -- every member's ARI, the consensus ARI, the domain sizes, the marker counts, the marker loss, and each member's classifier argmax class counts -- so the object form does not lose it
+- `data.uns['statools']` -- provenance
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial on Human DLPFC 151507 (`pipeline.py`'s procedure on
@@ -157,10 +172,6 @@ its Human-DLPFC-10x-Visum case), in the order it runs it. This repository's
    classifier on the consensus labels, saliency backpropagated to expression, genes cut at mean + alpha*std.
 
 The domain driver stops at the consensus partition (the marker stage is `tools/run_l2_stamarker_markers.py`); it ranks 3,000 HVGs with `seurat` on the normalised matrix and derives the radius, where the tutorial uses `seurat_v3` and `rad_cutoff=150`.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

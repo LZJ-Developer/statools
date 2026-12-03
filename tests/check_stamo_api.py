@@ -36,17 +36,17 @@ from tests import SKIP
 # The card's parameter window; the emitted schema must carry exactly this.
 RANGES = {"n_domains": (2, 20), "n_epochs": (1, 5000),
           "align_burnin": (0, 5000), "latent_dim": (2, 512),
-          "data_batch_size": (2, 8192)}
+          "batch_size": (2, 8192)}
 ENUMS = {"hvg_flavor": ["seurat", "seurat_v3"], "cluster": ["mclust_eee"]}
 TYPES = {"data": "dict", "guidance": "Any", "spatial_key": "str",
          "rep_key": "str | None", "coords": "Any", "n_domains": "int",
          "n_features": "Any", "hvg_flavor": "str", "radius": "Any",
          "n_epochs": "int", "align_burnin": "int", "latent_dim": "int",
-         "data_batch_size": "int", "skip_unimodal_clustering": "bool",
+         "batch_size": "int", "skip_unimodal_clustering": "bool",
          "seed": "int", "cluster": "str", "cluster_name": "str | None"}
 DEFAULTS = {"spatial_key": "spatial", "rep_key": "X_feat", "n_domains": 7,
             "hvg_flavor": "seurat_v3", "n_epochs": 300, "align_burnin": 50,
-            "latent_dim": 50, "data_batch_size": 128,
+            "latent_dim": 50, "batch_size": 128,
             "skip_unimodal_clustering": False, "seed": 666,
             "cluster": "mclust_eee"}
 DEFAULTS_NONE = ("guidance", "coords", "n_features", "radius", "cluster_name")
@@ -153,7 +153,7 @@ def check_errors(V):
 def check_end_to_end(V):
     data, _truth = fixture()
     t0 = time.perf_counter()
-    res = stamo(data, n_domains=3, n_epochs=2, data_batch_size=100,
+    res = stamo(data, n_domains=3, n_epochs=2, batch_size=100,
                 latent_dim=6, cluster=thirds, cluster_name="test_thirds")
     secs = time.perf_counter() - t0
     print(f"  e2e: 200 spots, 2 modalities x 120 features, 2 epochs in "
@@ -206,7 +206,7 @@ def check_end_to_end(V):
     V.claim("provenance records the resolved parameters",
             prov["params"]["n_domains"] == 3
             and prov["params"]["latent_dim"] == 6
-            and prov["params"]["data_batch_size"] == 100
+            and prov["params"]["batch_size"] == 100
             and all(1 <= r for r in prov["params"]["radius"].values())
             and prov["params"]["cluster"] == "test_thirds", prov["params"])
     V.claim("provenance names the adapter and the upstream commit",
@@ -234,11 +234,11 @@ def check_end_to_end(V):
             == {"joint": 3, "RNA": 2, "CT": 2}
             and rec["params"]["latent_dim"]["evidence"]["latent_shape"]
             == [200, 6]
-            and rec["params"]["data_batch_size"]["evidence"]["steps"] == 4
+            and rec["params"]["batch_size"]["evidence"]["steps"] == 4
             and rec["params"]["skip_unimodal_clustering"]["evidence"]
             ["own_partitions"] is True,
             {k: rec["params"][k].get("evidence") for k in
-             ("n_domains", "latent_dim", "data_batch_size",
+             ("n_domains", "latent_dim", "batch_size",
               "skip_unimodal_clustering")})
     V.claim("the record's epochs carry this run's loss span as evidence",
             rec["params"]["n_epochs"]["evidence"]["epochs_run"] == 2
@@ -282,7 +282,7 @@ def check_end_to_end(V):
 
 def check_refusals(V):
     data, _truth = fixture(n=120, g=30)
-    tiny = {"n_domains": 3, "n_epochs": 1, "data_batch_size": 60,
+    tiny = {"n_domains": 3, "n_epochs": 1, "batch_size": 60,
             "latent_dim": 4, "cluster": thirds,
             "cluster_name": "test_thirds"}
 
@@ -332,7 +332,7 @@ def check_refusals(V):
             lambda: stamo(data, guidance=[("RNA:0", "CT:0", 1.0, 2)], **tiny))
     refused("an unnamed cluster callable is refused",
             "invalid_clustering_method",
-            lambda: stamo(data, n_domains=3, n_epochs=1, data_batch_size=60,
+            lambda: stamo(data, n_domains=3, n_epochs=1, batch_size=60,
                           latent_dim=4, cluster=thirds))
     engine_less = {k: v for k, v in tiny.items() if k != "cluster"}
     refused("an engine name that is not implemented is refused",
@@ -350,7 +350,7 @@ def check_refusals(V):
             isinstance(retry, (int, float)) and retry > 0.1, exc.retry_with)
     try:
         again = stamo(data, radius=retry, n_domains=3, n_epochs=1,
-                      data_batch_size=60, latent_dim=4, cluster=thirds,
+                      batch_size=60, latent_dim=4, cluster=thirds,
                       cluster_name="test_thirds", skip_unimodal_clustering=True)
     except ToolError as second:
         V.claim("re-running with retry_with['radius'] does not raise empty_graph",
@@ -392,7 +392,7 @@ def check_missing_engine(V):
     saved = sys.modules.get("mclust_py", _ABSENT)
     sys.modules["mclust_py"] = None  # makes `import mclust_py` raise ImportError
     try:
-        stamo(data, n_epochs=1, data_batch_size=100, latent_dim=2,
+        stamo(data, n_epochs=1, batch_size=100, latent_dim=2,
               skip_unimodal_clustering=True)
     except ToolError as exc:
         V.claim("the default engine without mclust_py raises "
@@ -442,7 +442,7 @@ def check_in_place(V):
         x = rng.poisson(1.5, size=(150, 40)).astype(np.float32)
         data[name] = Fake(x, coords, name)
     before = {name: obj.X.copy() for name, obj in data.items()}
-    out = stamo(data, n_domains=3, n_epochs=1, data_batch_size=75,
+    out = stamo(data, n_domains=3, n_epochs=1, batch_size=75,
                 latent_dim=4, cluster=thirds, cluster_name="test_thirds",
                 skip_unimodal_clustering=True)
     V.claim("the object form writes into the objects and returns the mapping",

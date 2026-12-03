@@ -137,8 +137,9 @@ def stalocator(
     n_pcs: Annotated[int, Param(
         description="PCA components of the concatenated blocks; this is the "
                     "model's input width.", ge=2, le=100)] = N_PCS,
-    n_latent: Annotated[int, Param(
-        description="Latent width both encoders project into.",
+    latent_dim: Annotated[int, Param(
+        description="Latent width both encoders project into (upstream: "
+                    "`n_latent`).",
         ge=2, le=64)] = N_LATENT,
     n_epochs: Annotated[int, Param(
         description="Upstream's train_epoch; cut_steps splits it between the "
@@ -198,6 +199,8 @@ def stalocator(
         - ``ref.obs['mapped']``: whether that position is within
           ``rad_cutoff`` of a real spot.
         - ``section.obsm['STALocator']``: the section mapped onto itself.
+        - ``ref.uns['statools']``: provenance.
+        - ``section.uns['statools']``: provenance.
         The array form returns the same arrays in a :class:`Result`.
 
     >>> import numpy as np
@@ -208,7 +211,7 @@ def stalocator(
     >>> ref[:, :20] += 2.0
     >>> out = stalocator({"x": ref, "groups": np.repeat(["a", "b"], 60)},
     ...                  {"x": sec, "coords": coords},
-    ...                  n_genes=500, n_pcs=8, n_latent=8, n_epochs=100)
+    ...                  n_genes=500, n_pcs=8, latent_dim=8, n_epochs=100)
     >>> out.map_A.shape, out.mapped.shape
     ((120, 2), (120,))
     >>> bool(np.isfinite(out.map_A).all())
@@ -230,7 +233,7 @@ def stalocator(
     from statools.kernels.stalocator import JointStep, SiteStep
 
     dev = Device()
-    n, L, C = int(batch_size), int(n_latent), emb_a.shape[1]
+    n, L, C = int(batch_size), int(latent_dim), emb_a.shape[1]
     steps = max(1, round(int(n_epochs) * float(cut_steps)))
     rng = np.random.RandomState(int(seed))
 
@@ -266,7 +269,7 @@ def stalocator(
             "spatial_key": spatial_key, "group_key": group_key,
             "landmark_key": landmark_key, "landmark_value": landmark_value,
             "n_genes": int(n_genes), "shared_genes": int(genes.size),
-            "n_pcs": C, "n_latent": L,
+            "n_pcs": C, "latent_dim": L,
             "n_epochs": int(n_epochs), "cut_steps": float(cut_steps),
             "batch_size": n, "sf_coord": float(sf),
             "rad_cutoff": float(rad), "seed": int(seed),

@@ -10,7 +10,11 @@ docstring and the registry entry.
 """
 from __future__ import annotations
 
+import dataclasses
 import inspect
+import re
+import sys
+import types
 import typing
 from dataclasses import dataclass
 
@@ -43,6 +47,100 @@ def _type_name(tp) -> str:
     if tp is str:
         return "str"
     return getattr(tp, "__name__", str(tp))
+
+
+def _type_text(tp) -> str:
+    """A readable type for a result field: unions and containers spelled out."""
+    if tp is inspect.Parameter.empty or tp is typing.Any:
+        return "any"
+    origin = typing.get_origin(tp)
+    if origin in (typing.Union, types.UnionType):
+        return " | ".join(_type_text(a) for a in typing.get_args(tp))
+    if origin in (list, dict, tuple, set):
+        args = ", ".join(_type_text(a) for a in typing.get_args(tp))
+        return f"{origin.__name__}[{args}]" if args else origin.__name__
+    return getattr(tp, "__name__", str(tp))
+
+
+#: ``obsm['X']``, ``data.obs['y']``, ``data[m].layers['z']`` -- the shapes a
+#: docstring's Writes section uses to name a slot. The target is optional:
+#: several tools write to a bare ``obsm`` and say which object in prose.
+_WRITES_KEY = re.compile(
+    r"(?:(?P<target>[A-Za-z_]\w*(?:\[[^\]]*\])?)\.)?"
+    r"(?P<slot>obsm|obs|layers|uns|var|varm|obsp)"
+    r"\s*\[\s*['\"](?P<key>[^'\"]+)['\"]\s*\]")
+
+
+def writes_of(doc: str) -> list[dict]:
+    """The structured output slots from the docstring's ``Writes`` bullets.
+
+    The Writes section is already the one place a tool says what it left
+    behind, and the API checks require it to exist. Parsing it here means the
+    schema cannot list a different set of keys than the page an agent reads:
+    an entry the docstring does not name does not appear, and a renamed key
+    moves both at once.
+    """
+    entries, bullet, inside, indent = [], None, False, None
+    for line in (doc or "").splitlines():
+        stripped = line.strip()
+        if stripped == "Writes":
+            inside = True
+            continue
+        if not inside:
+            continue
+        if stripped in ("Example", "Use when", "Not for"):
+            break
+        lead = len(line) - len(line.lstrip())
+        if stripped.startswith("- "):
+            if bullet:
+                entries.append(bullet)
+            bullet = stripped[2:].strip()
+            if indent is None:
+                indent = lead
+        elif bullet and lead > (indent or 0):
+            bullet = f"{bullet} {stripped}"
+        else:
+            break
+    if bullet:
+        entries.append(bullet)
+
+    out = []
+    for text in entries:
+        flat = text.replace("``", "`")
+        what = flat.split(":", 1)[1].strip() if ":" in flat else ""
+        for m in _WRITES_KEY.finditer(flat):
+            out.append({"target": m.group("target"),
+                        "slot": m.group("slot"),
+                        "key": m.group("key"),
+                        "what": what.rstrip(".")})
+    return out
+
+
+def result_class(fn):
+    """The dataclass a tool's array/dict form returns, found by convention.
+
+    Every entry point is annotated ``-> Any`` on purpose: the AnnData form
+    returns the objects it was given, the array form returns this dataclass,
+    and one annotation cannot honestly name both. The class itself already
+    sits in the tool's module under ``<Tool>Result`` or ``Result``; reading it
+    from there keeps the field list derived rather than copied.
+    """
+    mod = sys.modules.get(fn.__module__)
+    if mod is None:
+        return None
+    want = "".join(part.capitalize() for part in fn.__name__.split("_"))
+    want += "Result"
+    found = {}
+    for name, obj in vars(mod).items():
+        if isinstance(obj, type) and dataclasses.is_dataclass(obj):
+            found[name] = obj
+    return found.get(want) or found.get("Result")
+
+
+def result_fields(cls) -> list[dict]:
+    hints = typing.get_type_hints(cls)
+    return [{"name": f.name, "type": _type_text(hints.get(f.name, f.type))}
+            for f in dataclasses.fields(cls)]
 
 
 def annotated_of(tp) -> tuple[object, Param]:
@@ -97,10 +195,14 @@ def describe(fn, *, tool_id: str | None = None) -> dict:
     doc = inspect.getdoc(fn) or ""
     summary = doc.split("\n", 1)[0] if doc else ""
     ret = hints.get("return")
+    cls = result_class(fn)
     return {
         "id": tool_id or fn.__name__,
         "summary": summary,
         "doc": doc,
         "params": params,
         "returns": _type_name(ret),
+        "result": ({"type": cls.__name__, "fields": result_fields(cls)}
+                   if cls else None),
+        "writes": writes_of(doc),
     }

@@ -31,6 +31,28 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class Fidelity:
+    """How closely this port reproduces its upstream, in one filterable class.
+
+    The class is the coarse answer an agent can branch on; the note is the
+    sentence it quotes. ``docs/acceptance.md`` holds the numbers behind both --
+    this field is the claim, not a second measurement.
+    """
+
+    klass: str          # exact | close | within_spread | structural | partial
+    note: str
+    evidence: str = "docs/acceptance.md, L2 table"
+
+    CLASSES = ("exact", "close", "within_spread", "structural", "partial")
+
+    def __post_init__(self):
+        if self.klass not in self.CLASSES:
+            raise ValueError(
+                f"fidelity class {self.klass!r} is not one of "
+                f"{', '.join(self.CLASSES)}")
+
+
+@dataclass(frozen=True)
 class Card:
     """What a caller needs to choose an entry point, before calling it."""
 
@@ -38,6 +60,8 @@ class Card:
     why: str
     fails_as: tuple[str, ...]
     cost: str
+    # How the port stands to the paper it reproduces, and where that is shown.
+    fidelity: Fidelity
     # (what the input must carry, the refusal code that says so or None when
     # nothing enforces it). A caller can check these before spending a fit.
     requires: tuple[tuple[str, str | None], ...] = ()
@@ -46,6 +70,9 @@ class Card:
         return {"question": self.question, "why": self.why,
                 "not_for": list(not_for),
                 "fails_as": list(self.fails_as), "cost": self.cost,
+                "fidelity": {"class": self.fidelity.klass,
+                             "note": self.fidelity.note,
+                             "evidence": self.fidelity.evidence},
                 "requires": [{"needs": text, "refused_as": code}
                              for text, code in self.requires]}
 
@@ -91,6 +118,11 @@ CARDS: dict[str, Card] = {
                   "radius changes the domains while every geometry test passes")),
         cost=("GPU; 4.7 ms/epoch at 3,639 spots x 3,000 genes (RTX 5090, "
                   "2026-12-03); one section per call"),
+        fidelity=Fidelity(
+            "close",
+            "ARI 0.5814 vs upstream 0.5147 on DLPFC 151507; that row "
+            "measures no seed spread",
+            "docs/acceptance.md, STAGATE row"),
         requires=(
             ("raw counts in X, with no negative or missing values", "invalid_data_type"),
             ("spot coordinates in obsm['spatial'], or a dict with 'coords'", "missing_spatial"),
@@ -107,6 +139,11 @@ CARDS: dict[str, Card] = {
                   "data span 0.55-0.60, so the envelope is the result")),
         cost=("GPU; 3.9-4.1x faster per step than the torch transcription on "
               "the same card (T1-T5)"),
+        fidelity=Fidelity(
+            "partial",
+            "T6 bpr 0.15536 vs recorded 0.15345; domain ARI spans 0.55-0.60 "
+            "between runs; the motif->TF half is not ported",
+            "docs/acceptance.md, SEAREG row"),
         requires=(
             ("a spot x peak matrix: binned fragments are not peaks", "invalid_data_type"),
             ("coordinates for the spatial graph", "missing_spatial"),
@@ -121,6 +158,11 @@ CARDS: dict[str, Card] = {
                   "alignment; the record separates requested from used pairs"),
         cost=("GPU; 108 ms/epoch at 21,986 spots x 200/500 PCA; the MERFISH "
                   "tutorial (1,500 epochs) about 60 s per seed (RTX 5090)"),
+        fidelity=Fidelity(
+            "within_spread",
+            "mouse 0.697-0.810 / human 0.446-0.546 over seeds 666/0/1 "
+            "against the tutorial's 0.644 / 0.423; graph structure exact",
+            "docs/acceptance.md, STACAME row"),
         requires=(
             ("two sections plus a homolog map", "incompatible_experiment"),
             ("enough homologs to build the joint block", "too_few_shared_genes"),
@@ -137,6 +179,11 @@ CARDS: dict[str, Card] = {
                   "measured to")),
         cost=("GPU; 5,000 integration + 5,000 localization steps take 44.5 s + "
                   "20.6 s (human MTG -> DLPFC, RTX 5090)"),
+        fidelity=Fidelity(
+            "structural",
+            "the tutorial prints a distance table, not a number; both halves "
+            "run and the mapped mask is reported",
+            "docs/acceptance.md, STALocator row"),
         requires=(
             ("at least 100 spots in the section", "too_few_spots"),
             ("a reference and a section on one coordinate frame", "coordinate_frame_mismatch"),
@@ -154,6 +201,11 @@ CARDS: dict[str, Card] = {
                   "0.5757-0.6518 while accuracy spans 0.8742-0.8765")),
         cost=("GPU; 2,000 minibatch steps about 141 s at 18,586 spots, 500 "
               "whole-graph steps about 32 s (RTX 5090)"),
+        fidelity=Fidelity(
+            "close",
+            "accuracy 0.8742-0.8765 over four seeds against the paper's "
+            "0.869; macro F1 spans 0.5757-0.6518",
+            "docs/acceptance.md, STAMapper row"),
         requires=(
             ("a reference with a class column", "missing_labels_key"),
             ("a reference and a section that share genes", "too_few_shared_genes"),
@@ -169,6 +221,11 @@ CARDS: dict[str, Card] = {
                   "(0.5143 -> 0.5407)"),
         cost=("GPU; 18.9 ms/epoch at 3,639 spots x 5,000 genes (RTX 5090); the "
                   "tutorial runs 300 epochs per slice"),
+        fidelity=Fidelity(
+            "within_spread",
+            "0.5143 raw / 0.5407 smoothed vs upstream 0.5305 / 0.5579 over "
+            "twelve slices; per-slice deltas cross in both directions",
+            "docs/acceptance.md, STAX row"),
         requires=(
             ("raw counts and coordinates for every section in the series", "missing_spatial"),
             ("sections that share a gene vocabulary", "invalid_experiment"),
@@ -187,6 +244,11 @@ CARDS: dict[str, Card] = {
                   "is not assumed to be")),
         cost=("GPU; five members x 400 epochs take 95.5 s at tutorial scale "
                   "(RTX 5090)"),
+        fidelity=Fidelity(
+            "within_spread",
+            "member ARI 0.4920-0.5237 against the tutorial's 0.5282; the "
+            "consensus 0.5229 sits inside the member spread",
+            "docs/acceptance.md, STAMarker row"),
         requires=(
             ("raw counts and coordinates", "missing_spatial"),
             ("n_domains passed explicitly: the members and the consensus cut at one k", None),
@@ -201,6 +263,10 @@ CARDS: dict[str, Card] = {
         fails_as=("one latent quoted with two clusterers: 0.3241 under k-means, "
                   "0.6080 under mclust EEE"),
         cost=("GPU; 14,364 spots x 1,000 epochs take 90.0 s (RTX 5090)"),
+        fidelity=Fidelity(
+            "close",
+            "ARI 0.6080 vs the tutorial's 0.6260 under the same mclust EEE",
+            "docs/acceptance.md, STAligner row"),
         requires=(
             ("two or more sections of the same tissue", "invalid_experiment"),
             ("a gene vocabulary the sections share", "too_few_shared_genes"),
@@ -215,6 +281,11 @@ CARDS: dict[str, Card] = {
                   "matrix gives 0.132"),
         cost=("GPU; 6.05 ms/step at 512 spots x 3,000 genes (RTX 5090); the "
                   "tutorial's 40,000 steps are about 242 s"),
+        fidelity=Fidelity(
+            "within_spread",
+            "0.042-0.164 over ten seeds against upstream's 0.111-0.174 at "
+            "the same 200-epoch budget; same weights agree at 1.0",
+            "docs/acceptance.md, STAGE row"),
         requires=(
             ("counts at the coordinates it trains on", "invalid_data_type"),
             ("coordinates under obsm, or a dict with 'coords'", "missing_spatial"),
@@ -231,6 +302,11 @@ CARDS: dict[str, Card] = {
                   "so"),
         cost=("GPU; 30 autoencoder epochs + 100 denoiser steps + sampling take "
                   "218.7 s at 3,431 spots (RTX 5090)"),
+        fidelity=Fidelity(
+            "close",
+            "reconstruction 0.111 vs the authors' rerun 0.100; the radius "
+            "graph is edge-identical",
+            "docs/acceptance.md, STADiffuser row"),
         requires=(
             ("raw counts", "invalid_data_type"),
             ("coordinates", "missing_spatial"),
@@ -245,6 +321,10 @@ CARDS: dict[str, Card] = {
                   "accuracy on the spots the patch model trained on"),
         cost=("GPU; 249 ms/step at 224^2 x 32 (RTX 5090, shared card); the "
                   "tutorial's 200 epochs take 273 s. Convolution-bound"),
+        fidelity=Fidelity(
+            "close",
+            "validation 49/57 = 0.8596 against the tutorial's 50/57 = 0.8772",
+            "docs/acceptance.md, STASCAN row"),
         requires=(
             ("an image directory and a prior labelling", "missing_prior"),
             ("coordinates for the spots the image covers", "missing_spatial"),
@@ -261,6 +341,11 @@ CARDS: dict[str, Card] = {
                   "that selected the genes"),
         cost=("CPU (LightGBM); tutorial Case I, 666 spots x 17,138 genes, "
                   "17.6 s"),
+        fidelity=Fidelity(
+            "structural",
+            "the tutorial prints a dendrogram and a module count, not a "
+            "number; the statistic is compared in-process at a pinned seed",
+            "docs/acceptance.md, STAVAG row"),
         requires=(
             ("raw counts", "invalid_data_type"),
             ("coordinates for a spatial axis", "missing_spatial"),
@@ -278,6 +363,11 @@ CARDS: dict[str, Card] = {
                   ("spot filtering that changes the edge count: 19,954 edges, "
                   "or 23,495 with the unannotated spots kept")),
         cost=("GPU; the 1,000-epoch tutorial epoch loop takes 9.4 s"),
+        fidelity=Fidelity(
+            "structural",
+            "3,430 spots / 19,954 edges / 1,000 genes match the tutorial "
+            "exactly; the tutorial prints no accuracy",
+            "docs/acceptance.md, STAVelo row"),
         requires=(
             ("spliced and unspliced layers", "missing_velocity_layers"),
             ("raw counts", "invalid_data_type"),
@@ -295,6 +385,11 @@ CARDS: dict[str, Card] = {
                   "a joint latent quoted without each modality's own partition"),
         cost=("GPU; 206 ms/step, 15.1 s/epoch at 9,370 spots; the 225-epoch "
               "run took 3,871.9 s including the clustering tail"),
+        fidelity=Fidelity(
+            "partial",
+            "one fit stage vs upstream's pretrain -> FGW -> fine-tune; the "
+            "0.7057 vs 0.5029 ARI gap is not like-for-like",
+            "docs/acceptance.md, STAMO row"),
         requires=(
             ("two modalities measured on the same spots", "invalid_data_type"),
             ("a guidance graph, or coordinates to build one", "missing_spatial"),

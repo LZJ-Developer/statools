@@ -12,9 +12,8 @@ public contract, not an implementation detail.
 
 This module owns that contract. A code is declared here in the same change
 that raises it, and ``tests/check_codes.py`` parses ``src/statools/`` and fails
-if the declaration and the source disagree in either direction. ``RESERVED``
-is the declared exception list -- codes kept for tools this package does not
-expose yet -- and the check fails if one of them starts being raised.
+if the declaration and the source disagree in either direction: a code raised
+without being declared, or one declared that nothing raises.
 """
 from __future__ import annotations
 
@@ -50,34 +49,10 @@ RAISED = frozenset({
     "knn_unavailable", "lsi_unavailable",
 })
 
-# Reserved for the tools this package does not expose yet. They are kept from
-# the original contract so a code a caller has already seen elsewhere keeps its
-# meaning. ``tests/check_codes.py`` treats this as a declared exception list: a
-# reserved code that starts being raised fails the check until it moves to
-# ``RAISED``.
-RESERVED = frozenset({
-    # STAGE / experiment recovery
-    "data_type_not_supported", "recovery_split_missing",
-    "high_resolution_requires_ot", "invalid_resolution", "invalid_ot",
-    "invalid_spatial_model",
-    # STAligner / STACAME alignment
-    "missing_reference_labels", "degenerate_reference_labels",
-    "reference_missing_barcodes", "missing_image",
-    # STAMAPPER
-    "missing_predictions",
-    # STASCAN
-    "missing_prior_files",
-    # STAVELO / velocity
-    "non_finite_velocity", "scvelo_unavailable",
-    "scvelo_incompatible", "empty_velocity_graph",
-    "velocity_pseudotime_missing", "velocity_embedding_shape",
-    "missing_gene_embedding", "missing_layer",
-    # imputation
-    "imputation_shape_mismatch", "nonfinite_imputation",
-})
-
-# The whole contract the constructor enforces: raised today plus reserved.
-CODES = RAISED | RESERVED
+# The whole contract the constructor enforces. There is no second list: a code
+# no exposed tool can raise is not part of the contract, because an agent that
+# read it would plan for a failure that cannot happen.
+CODES = RAISED
 
 
 class ToolError(Exception):

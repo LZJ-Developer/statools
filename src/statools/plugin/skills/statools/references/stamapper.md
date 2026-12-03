@@ -26,6 +26,7 @@
 - `data.uns['STAMAPPER_classes']`: the class vocabulary the columns
   of `STAMAPPER` and the strings in `celltype_pred` name.
 - `data.uns['STAMAPPER_summary']`: the array form's summary.
+- `data.uns['statools']`: provenance.
   The array form returns the same arrays in a `StamapperResult`.
 
 With a reference this is the tutorial's transfer task, and the port runs
@@ -81,6 +82,8 @@ vocabulary lacks can never be predicted.
 
 **Cost.** GPU; 2,000 minibatch steps about 141 s at 18,586 spots, 500 whole-graph steps about 32 s (RTX 5090)
 
+**Parity with upstream.** `close` -- accuracy 0.8742-0.8765 over four seeds against the paper's 0.869; macro F1 spans 0.5757-0.6518 (docs/acceptance.md, STAMapper row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -113,6 +116,16 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `hidden` -- no computable basis; name the evidence: tools/run_l2_stamapper.py: CGGC(..., 256, 12, ...); upstream PARAMETERS.py _params_model: h_dim=512.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stamapper.py seeds its RNG and CGGC with 1234; the authors' tutorial uses 42.
 
+## What you get
+**Array/dict form** returns `StamapperResult`: `predicted` (ndarray), `classes` (ndarray), `probabilities` (ndarray), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.obs['celltype_pred']` -- the argmax class name per spot
+- `data.obsm['STAMAPPER']` -- `(n_spots, n_classes)` float32 class probabilities from the classifier's softmax
+- `data.uns['STAMAPPER_classes']` -- the class vocabulary the columns of `STAMAPPER` and the strings in `celltype_pred` name
+- `data.uns['STAMAPPER_summary']` -- the array form's summary
+- `data.uns['statools']` -- provenance
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial (`stamapper/Tutorials/Tutorial1_cell-type_annotation_on_scST_data_(with_pre-annotated_info).ipynb`), in the order it runs it. `tools/run_l2_stamapper_xfer.py` is the driver for this transfer task (`run_l2_stamapper.py` is the transductive fit, a different experiment) and reproduces the path on the tutorial's scST section; its numbers against the authors' own pipeline are in `docs/acceptance.md`.
@@ -129,10 +142,6 @@ The call sequence of the authors' tutorial (`stamapper/Tutorials/Tutorial1_cell-
    predict every section spot's class from the reference's label vocabulary.
 
 The port's single `stamapper(section, reference=..., labels_key="celltype", n_epochs=500, batch_size=8192)` entry runs those four stages as one wgpu step. It keeps upstream's train-mode dropout on by default (`dropout_hidden=0.2` on each layer's activated output, embed layer included, and `dropout_attn=0.6` on the head's coefficients; 0 is the eval path the float64 reference is written against). It has no `num>1` ensemble. Given `cluster_key=`, a section clustering column, it picks the best epoch by AMI from epoch 100 on, which is `train_minibatch`'s rule without the `train_acc > 0.9` gate; without the column it falls back to the section's accuracy, and the provenance names which rule ran.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

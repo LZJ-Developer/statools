@@ -169,6 +169,8 @@ Measured facts, and what is not claimed
 
 **Cost.** GPU; 6.05 ms/step at 512 spots x 3,000 genes (RTX 5090); the tutorial's 40,000 steps are about 242 s
 
+**Parity with upstream.** `within_spread` -- 0.042-0.164 over ten seeds against upstream's 0.111-0.174 at the same 200-epoch budget; same weights agree at 1.0 (docs/acceptance.md, STAGE row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -195,6 +197,17 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `hvg_flavor` -- no computable basis; name the evidence: tools/run_l2_stage.py measured with stagate._prepare(..., 'seurat'); upstream reads a precomputed highly_variable column and does not select HVGs itself.
 - `seed` -- no computable basis; name the evidence: STAGE(seed=1234) is the tutorial's default; tools/run_l2_stage.py draws the split and the permutations from RandomState(1234) and seeds the SWD projections with np.random.seed(1234).
 
+## What you get
+**Array/dict form** returns `StageResult`: `recovered` (ndarray), `roundtrip` (ndarray), `latent` (ndarray), `train_index` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.obsm['STAGE_latent']` -- the `(n_spots, 2)` encoder latent
+- `data.layers['STAGE_recovered']` -- `decoder(coords)` at every spot, at the input's width; columns outside the selected HVG set are NaN, because the decoder covers only that set
+- `data.layers['STAGE_roundtrip']` -- `decoder(encoder(X))` at the same width and with the same NaN rule
+- `data.obs['STAGE_trained']` -- True for the spots the model trained on and False for the held-out half
+- `data.uns['STAGE_summary']` -- the same summary the array form returns -- the split, the loss endpoints, both Pearson readouts, the held-out half and the latent error
+- `data.uns['statools']` -- the provenance and the run record
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial (`stage/Tutorials/T1_DLPFC_recovery.ipynb`), in the order it runs it. `tools/run_l2_stage.py` reproduces it on the tutorial's 151676 section; the paired numbers, 0.133 for the port's `decoder(coords)` against upstream's 0.168, are in `docs/acceptance.md`.
@@ -213,10 +226,6 @@ The call sequence of the authors' tutorial (`stage/Tutorials/T1_DLPFC_recovery.i
    the per-gene Pearson across spots that the tutorial's boxplot is drawn from.
 
 The port's kernel keeps no running batch-norm estimates, so its `decoder(coords)` readout decodes with the batch's statistics where upstream decodes in eval mode, and it prints the encoder round trip beside it, which is not the tutorial's path.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

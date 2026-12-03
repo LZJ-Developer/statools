@@ -99,6 +99,8 @@ Measured facts, and what is not claimed
 
 **Cost.** GPU; the 1,000-epoch tutorial epoch loop takes 9.4 s
 
+**Parity with upstream.** `structural` -- 3,430 spots / 19,954 edges / 1,000 genes match the tutorial exactly; the tutorial prints no accuracy (docs/acceptance.md, STAVelo row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -123,6 +125,21 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `lr` -- no computable basis; name the evidence: train_STAVelo's lr default is 1e-3 and the tutorial does not override it.
 - `seed` -- no computable basis; name the evidence: stavelo/T1_Human_DLPFC_Visium_151676.md:118 passes random_seed=1234; tools/run_l2_stavelo.py constructs the model with seed 1234.
 
+## What you get
+**Array/dict form** returns `StaveloResult`: `velocity` (ndarray), `rates` (ndarray), `latent` (ndarray), `spliced` (ndarray), `unspliced` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.layers['STAVelo_velocity']` -- `(n_spots, n_vars)` predicted `ds` at the input's width; columns outside the selected gene set are NaN, because the model covers only that set. Upstream's `layers['velocity']`
+- `layers['velocity']` -- `(n_spots, n_vars)` predicted `ds` at the input's width; columns outside the selected gene set are NaN, because the model covers only that set. Upstream's `layers['velocity']`
+- `data.obsm['STAVelo_rates']` -- `(n_spots, 3*n_gene)` -- `alpha | beta | gamma` as three blocks, upstream's `obsm['rate']`, on the selected genes in `uns['STAVelo_genes']` order
+- `obsm['rate']` -- `(n_spots, 3*n_gene)` -- `alpha | beta | gamma` as three blocks, upstream's `obsm['rate']`, on the selected genes in `uns['STAVelo_genes']` order
+- `uns['STAVelo_genes']` -- `(n_spots, 3*n_gene)` -- `alpha | beta | gamma` as three blocks, upstream's `obsm['rate']`, on the selected genes in `uns['STAVelo_genes']` order
+- `data.obsm['STAVelo_latent']` -- the `(n_spots, 30)` encoder bottleneck (upstream's `obsm['rep_2']`)
+- `obsm['rep_2']` -- the `(n_spots, 30)` encoder bottleneck (upstream's `obsm['rep_2']`)
+- `data.uns['STAVelo_genes']` -- the selected genes' labels, or their column indices when the object carries no `var_names`
+- `data.uns['STAVelo_summary']` -- the same summary the array form returns -- the gene filter, the losses, the fit, the graph and what is model-inferred
+- `data.uns['statools']` -- the provenance and the run record
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial (`stavelo/T1_Human_DLPFC_Visium_151676.md`), in the order it
@@ -139,10 +156,6 @@ DLPFC slice; its record is in that repository's `docs/acceptance.md`.
    fit the rate head on the two cosine losses and write `layers['velocity']` and `obsm['rate']`.
 
 The port re-implements `filter_and_normalize` and the observed `W @ X - X` moments instead of importing scvelo, and stops at the gene-space velocity: `velocity_graph`, `velocity_embedding_stream`, `latent_time` and PAGA are not ported.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

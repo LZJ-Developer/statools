@@ -59,6 +59,25 @@ a reason you can write down -- an annotation's level count, a stated prior --
 because the record then says the caller chose it, and the number nobody will
 defend is the one a reviewer asks about.
 
+## Chaining two tools
+
+A second call takes the object the first returned; nothing else is needed.
+The record links them by content: when the second tool reads something the
+first wrote (a label column, an embedding), its manifest lists the first's
+fingerprint under `upstream_runs`. A number that travelled through two tools
+can therefore name both records.
+
+```python
+import statools
+statools.stagate(adata, n_domains=7)
+statools.stamarker(adata, n_domains=7, truth_key="domain")
+adata.uns["statools"]["runs"]["stamarker"]["upstream_runs"]
+```
+
+Two tools that merely share an object are not chained: several write
+`obs['domain']`, and the link is a digest of what was read, not the order of
+calls.
+
 ## What the numbers mean
 
 Three kinds of quantity travel out of these tools, and mixing them is the way a
@@ -74,6 +93,11 @@ correct run becomes a wrong claim:
 A result's `summary` names which is which for that tool, and its `provenance`
 records the parameters, the device and the upstream commit the numbers came
 from. Quote both when the numbers go into a figure.
+
+How closely each port matches the paper it reproduces is on its card as a
+parity class (`exact`, `close`, `within_spread`, `structural`, `partial`);
+`python -m statools acceptance` prints the table with the evidence pointer for
+every entry point.
 
 ## Which method for which question
 

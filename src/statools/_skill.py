@@ -118,6 +118,25 @@ a reason you can write down -- an annotation's level count, a stated prior --
 because the record then says the caller chose it, and the number nobody will
 defend is the one a reviewer asks about.
 
+## Chaining two tools
+
+A second call takes the object the first returned; nothing else is needed.
+The record links them by content: when the second tool reads something the
+first wrote (a label column, an embedding), its manifest lists the first's
+fingerprint under `upstream_runs`. A number that travelled through two tools
+can therefore name both records.
+
+```python
+import statools
+statools.stagate(adata, n_domains=7)
+statools.stamarker(adata, n_domains=7, truth_key="domain")
+adata.uns["statools"]["runs"]["stamarker"]["upstream_runs"]
+```
+
+Two tools that merely share an object are not chained: several write
+`obs['domain']`, and the link is a digest of what was read, not the order of
+calls.
+
 ## What the numbers mean
 
 Three kinds of quantity travel out of these tools, and mixing them is the way a
@@ -133,6 +152,11 @@ correct run becomes a wrong claim:
 A result's `summary` names which is which for that tool, and its `provenance`
 records the parameters, the device and the upstream commit the numbers came
 from. Quote both when the numbers go into a figure.
+
+How closely each port matches the paper it reproduces is on its card as a
+parity class (`exact`, `close`, `within_spread`, `structural`, `partial`);
+`python -m statools acceptance` prints the table with the evidence pointer for
+every entry point.
 
 ## Which method for which question
 
@@ -193,15 +217,43 @@ PARAMS_HEADER = """
 RECIPE_HEADING = "\n## The tutorial's path\n\n"
 
 REFERENCE_FOOTER = """
-## Returns
-
-`{returns}`
-
 ## Where it lives
 
 `{module}` -- the schema above is emitted from this signature, so
 `python -m statools schema {id}` is the authoritative copy at call time.
 """
+
+
+def _result_block(spec: dict) -> str:
+    """What the call hands back, in both forms, before the call is made.
+
+    The docstring's ``Writes`` section says what lands in an AnnData and why;
+    this block is the index an agent scans: the dataclass fields for the array
+    form, the slot keys for the object form. Both are derived -- the fields
+    from the result class, the keys from the same Writes bullets the prose
+    above renders.
+    """
+    result = spec.get("result")
+    writes = spec.get("writes") or []
+    out = ["\n## What you get\n"]
+    if result:
+        fields = ", ".join(f"`{f['name']}` ({f['type']})"
+                           for f in result["fields"])
+        out.append(f"**Array/dict form** returns `{result['type']}`: "
+                   f"{fields}.\n")
+    if writes:
+        lines = []
+        for entry in writes:
+            slot = (f"{entry['target']}.{entry['slot']}"
+                    if entry["target"] else entry["slot"])
+            line = f"- `{slot}['{entry['key']}']`"
+            if entry.get("what"):
+                line += f" -- {entry['what']}"
+            lines.append(line)
+        out.append("**AnnData form** writes:\n\n" + "\n".join(lines) + "\n")
+    if not result and not writes:
+        out.append("The return value is described in the sections above.\n")
+    return "".join(out)
 
 
 
@@ -369,7 +421,10 @@ def _card_block(spec: dict) -> str:
             + needs
             + "\n\n**A wrong answer looks like**\n\n"
             + "\n".join(f"- {line}" for line in card["fails_as"])
-            + f"\n\n**Cost.** {card['cost']}\n")
+            + f"\n\n**Cost.** {card['cost']}\n"
+            + f"\n**Parity with upstream.** `{card['fidelity']['class']}` -- "
+            + f"{card['fidelity']['note']} "
+            + f"({card['fidelity']['evidence']}).\n")
 
 
 def render_skill() -> dict[str, str]:
@@ -406,9 +461,9 @@ def render_skill() -> dict[str, str]:
             f"| {_cell(_range(p))} | {_cell(p.get('note') or '')} |"
             for p in spec["params"])
         body += PARAMS_HEADER + params + "\n" + _basis_lines(spec)
+        body += _result_block(spec)
         body += _recipe(tid)
-        body += REFERENCE_FOOTER.format(
-            returns=spec["returns"], module=spec["module"], id=tid)
+        body += REFERENCE_FOOTER.format(module=spec["module"], id=tid)
         files[f"{SKILL_DIR}/references/{tid}.md"] = body
     return files
 

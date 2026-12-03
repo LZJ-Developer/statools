@@ -53,7 +53,7 @@ def main(argv):
 
     t0 = time.perf_counter()
     stalocator(ref, sec, group_key="celltype", landmark_key="layer",
-               landmark_value="WM", n_genes=4000, n_pcs=30, n_latent=20,
+               landmark_value="WM", n_genes=4000, n_pcs=30, latent_dim=20,
                n_epochs=n_epochs, cut_steps=0.5, batch_size=200,
                sf_coord=6000.0, rad_cutoff=140 / np.sqrt(3), seed=seed)
     seconds = time.perf_counter() - t0

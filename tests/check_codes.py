@@ -1,16 +1,15 @@
 """The failure contract and the source agree, in both directions.
 
-``errors.CODES`` is what ``ToolError`` accepts; ``errors.RAISED`` and
-``errors.RESERVED`` split that contract into what the package actually raises
-and what it keeps for tools it does not expose yet. This check re-derives the
-raised codes from ``src/statools`` and compares:
+``errors.CODES`` is what ``ToolError`` accepts, and every code in it must be
+one the package actually raises -- a published promise with no failure behind
+it is one an agent plans around for nothing. This check re-derives the raised
+codes from ``src/statools`` and compares:
 
 * a code raised in the source but absent from ``RAISED`` is a contract that
   exists only at runtime -- and ``ToolError`` would reject it with a
   ``ValueError`` instead of the structured failure a caller can act on;
 * a code in ``RAISED`` that the source never raises is a published promise
-  with no failure behind it;
-* a ``RESERVED`` code that starts being raised belongs in ``RAISED``.
+  with no failure behind it.
 
 The scan is AST-based, not a text regex, so a raise split across lines still
 counts. Three helpers raise ``ToolError(code, ...)`` with a parameter
@@ -25,7 +24,7 @@ check rather than being skipped, so a future f-string cannot slip through.
 import ast
 import pathlib
 
-from statools.errors import CODES, RAISED, RESERVED
+from statools.errors import CODES, RAISED
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "statools"
@@ -183,19 +182,13 @@ def main():
         unresolved.extend(scan.unresolved)
 
     missing = raised - CODES               # raised but not declared
-    never = RAISED - raised                # declared raised but never is
-    leaked = raised & RESERVED             # a reserved code got raised
-    orphan = RESERVED - CODES              # reserved but not accepted
+    never = RAISED - raised                # declared but never raised
 
     problems = []
     if missing:
         problems.append(_report("raised but not in CODES", missing))
     if never:
-        problems.append(_report("in RAISED but never raised", never))
-    if leaked:
-        problems.append(_report("raised while only RESERVED", leaked))
-    if orphan:
-        problems.append(_report("in RESERVED but not in CODES", orphan))
+        problems.append(_report("in CODES but never raised", never))
     if unresolved:
         problems.append("  dynamic codes the scan could not resolve:\n"
                         + "\n".join(f"    {u}" for u in unresolved))
@@ -205,8 +198,7 @@ def main():
 
     print(f"scanned {len(files)} modules under "
           f"{SRC.relative_to(ROOT)}")
-    print(f"  contract: {len(CODES)} codes = {len(RAISED)} raised "
-          f"+ {len(RESERVED)} reserved")
+    print(f"  contract: {len(CODES)} codes, all raised by an exposed tool")
     print(f"  source raises {len(raised)} distinct codes")
 
     if problems:

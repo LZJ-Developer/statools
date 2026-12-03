@@ -124,8 +124,8 @@ def seareg(
         description="Training epochs; each epoch is one optimizer step per "
                     "shard. A pilot run cuts it to the floor.",
         ge=10, le=2000)] = 500,
-    dim: Annotated[int, Param(
-        description="Width of the spot/peak tables (upstream: 64).",
+    latent_dim: Annotated[int, Param(
+        description="Width of the spot/peak tables (upstream: `dim`, 64).",
         ge=8, le=256)] = DIM,
     seed: Annotated[int, Param(
         description="Seed for the tables and the sampler; same-seed runs repeat "
@@ -214,7 +214,7 @@ def seareg(
           shares one training run through the adaptive depth gate.
     Writes
         - ``data.obs['seareg_domain']``: 0-based domain id per spot.
-        - ``data.obsm['SEAREG']``: the (n, dim) propagated spot embedding.
+        - ``data.obsm['SEAREG']``: the (n, latent_dim) propagated spot embedding.
         - ``data.uns['seareg_peaks']``: the propagated peak table (one row per
           kept peak) and each peak's cosine contrast to every domain
           (``domain``/``mean_in``/``mean_out``/``delta``). Ranking a domain's
@@ -225,6 +225,7 @@ def seareg(
           propagated motif table ``kout``, the trained motif table, and the
           per-domain cosine contrast (``domain``/``mean_in``/``mean_out``/
           ``delta``), each motif a row.
+        - ``data.uns['statools']``: provenance.
         The array form returns the same in a :class:`Result` (the peak block
         as ``Result.peak_activity``; the motif block as
         ``Result.motif_activity``).
@@ -354,7 +355,7 @@ def seareg(
             shards_by_slice = {i: int(v) for i, v in enumerate(slice_shards)}
         z, peak_table, training = _train_multislice(
             x, adj, coords, codes, slice_names, (src_s, dst_s, att_s), scale,
-            n_epochs=int(n_epochs), dim=int(dim), seed=int(seed), lr=float(lr),
+            n_epochs=int(n_epochs), latent_dim=int(latent_dim), seed=int(seed), lr=float(lr),
             decay=float(decay), shards_by_slice=shards_by_slice,
             pn_r=int(pn_r), updates_per_epoch=int(updates_per_epoch),
             gate_permutations=int(gate_permutations),
@@ -363,7 +364,7 @@ def seareg(
     else:
         z, motif_embedding, peak_table, training = _train(
             x, adj, spatial, dna, motif_deg, rs, rd,
-            n_epochs=int(n_epochs), dim=int(dim), seed=int(seed), lr=float(lr),
+            n_epochs=int(n_epochs), latent_dim=int(latent_dim), seed=int(seed), lr=float(lr),
             decay=float(decay), shards=int(shards), pn_r=int(pn_r),
             order=edge_order,
         )
@@ -439,7 +440,7 @@ def seareg(
             "n_domains": int(n_domains),
             **domains_origin,
             "n_epochs": int(n_epochs),
-            "dim": int(dim),
+            "latent_dim": int(latent_dim),
             "lr": float(lr),
             "decay": float(decay),
             "spatial_weight": float(spatial_weight),
@@ -455,7 +456,7 @@ def seareg(
                 "gate_permutations": int(gate_permutations)}
                if codes is not None else {}),
         },
-        "model": {"dim": int(dim), "lr": float(lr), "decay": float(decay),
+        "model": {"latent_dim": int(latent_dim), "lr": float(lr), "decay": float(decay),
                   "dna_decay": DNA_DECAY, "dna_alpha": DNA_ALPHA,
                   "grad_clip": CLIP, "kmer_cap": KMER_CAP},
         "device": training["device"],
@@ -981,7 +982,7 @@ def _domain_contrast(z, table, labels):
     }
 
 
-def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
+def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, seed,
            lr, decay, shards, pn_r, order=None):
     """The single-slice loop from ``tools/run_l2_seareg.py``, for any section.
 
@@ -1007,7 +1008,7 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
     groups = int(x["rows"].size) // shards + 1
     need_mb = int(_batch_bytes(groups, groups * pn_r) * shards * 1.3 / 2 ** 20) + 64
     dev = Device(0)
-    model = LightGCN(dev, n_spot, n_peak, dim=dim, seed=seed, n_kmer=n_motif,
+    model = LightGCN(dev, n_spot, n_peak, dim=latent_dim, seed=seed, n_kmer=n_motif,
                      batch_budget_mb=need_mb)
     if dna is not None:
         model.set_dna(dna[0], dna[1], dna[2], rd)
@@ -1054,13 +1055,13 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
     model.use_graph(full)
     model.propagate()
     dev.sync()
-    z = dev.read("sr_uout", (n_spot, dim)).astype(np.float32)
+    z = dev.read("sr_uout", (n_spot, latent_dim)).astype(np.float32)
     peaks = model.peak_embedding().astype(np.float32)
     # kout = k1 + k2 (upstream's propagated motif table) and the motif table
     # itself; both are export-only outputs, None when the run has no motifs
     motif_embedding = (None if not n_motif else {
         "propagated": model.motif_embedding().astype(np.float32),
-        "ego": dev.read("sr_kmer", (n_motif, dim)).astype(np.float32),
+        "ego": dev.read("sr_kmer", (n_motif, latent_dim)).astype(np.float32),
     })
 
     steady = history[1:] or history
@@ -1075,7 +1076,7 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, dim, seed,
         "final_bpr": round(float(history[-1]["bpr"]), 6),
         "ms_step_steady": round(1000 * wall / steps, 3) if steps else None,
         "wall_s": round(sum(r["seconds"] for r in history), 3),
-        "dim": int(dim),
+        "latent_dim": int(latent_dim),
         "device": _device_name(dev),
         "determinism": "seeded tables + sampler; the device path has no atomics",
     }
@@ -1271,15 +1272,15 @@ def _shard_adjacency(usr_local, pk, spots, n_spot, n_peak):
     return src.astype(np.uint32), dst.astype(np.uint32), att
 
 
-def _first_layer_message(model, full, n_spot, dim):
+def _first_layer_message(model, full, n_spot, latent_dim):
     """``h = (full @ [E_s; E_p])[:n_spot]``, the gate's evidence."""
     model._spmm(full.att, full.csr, "sr_emb", "sr_x1", model.n)
     model.dev.sync()
-    return model.dev.read("sr_x1", (n_spot, dim)).astype(np.float64)
+    return model.dev.read("sr_x1", (n_spot, latent_dim)).astype(np.float64)
 
 
 def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
-                      spatial_scale, *, n_epochs, dim, seed, lr, decay,
+                      spatial_scale, *, n_epochs, latent_dim, seed, lr, decay,
                       shards_by_slice, pn_r, updates_per_epoch,
                       gate_permutations, refresh_every=50):
     """The balanced multislice loop; returns ``(z, peak_table, training)``."""
@@ -1310,7 +1311,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
     need_mb = int(_batch_bytes(groups, groups * pn_r) * shard_count * 1.5
                   / 2 ** 20) + 256
     dev = Device(0)
-    model = LightGCN(dev, n_spot, n_peak, dim=dim, seed=seed, n_kmer=0,
+    model = LightGCN(dev, n_spot, n_peak, dim=latent_dim, seed=seed, n_kmer=0,
                      batch_budget_mb=need_mb)
 
     src, dst, att = spatial_base
@@ -1324,7 +1325,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
     gate = G.AdaptiveDepthGate(x["spot_degree"], coords, codes,
                                n_permutations=gate_permutations, seed=seed)
     gate.initialize(spatial)
-    h = _first_layer_message(model, full, n_spot, dim)
+    h = _first_layer_message(model, full, n_spot, latent_dim)
     gate.refresh(h, spatial)
     coef = gate.coefficients()
     model.set_gate(coef["gate"], coef["coefficient"])
@@ -1347,7 +1348,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
         picked = {code: _selected_shards(epoch, updates_per_epoch,
                                          shards_by_slice[code], seed, code)
                   for code in range(n_slices)}
-        model._zero("sr_grad", model.n * dim)
+        model._zero("sr_grad", model.n * latent_dim)
         for u_i in range(int(updates_per_epoch)):
             offset = (epoch + u_i) % n_slices
             order = list(range(offset, n_slices)) + list(range(offset))
@@ -1392,7 +1393,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
         epoch_bpr = model.read_loss() / updates_per_epoch
         refreshed = False
         if (epoch + 1) % refresh_every == 0:
-            h = _first_layer_message(model, full, n_spot, dim)
+            h = _first_layer_message(model, full, n_spot, latent_dim)
             gate.gate_epoch = epoch + 1
             gate.refresh_gate(h, spatial)
             gate.refresh(h, spatial)
@@ -1409,7 +1410,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
     model.use_graph(full)
     model.propagate()
     dev.sync()
-    z = dev.read("sr_uout", (n_spot, dim)).astype(np.float32)
+    z = dev.read("sr_uout", (n_spot, latent_dim)).astype(np.float32)
     peaks = model.peak_embedding().astype(np.float32)
     training = {
         "epochs": int(n_epochs),
@@ -1423,7 +1424,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
         "final_bpr": round(float(history[-1]["bpr"]), 6),
         "history": history,
         "wall_s": round(wall, 3),
-        "dim": int(dim),
+        "latent_dim": int(latent_dim),
         "device": _device_name(dev),
         "determinism": "seeded tables + per-slice samplers; no atomics",
     }

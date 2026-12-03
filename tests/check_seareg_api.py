@@ -22,12 +22,12 @@ from statools._schema import _type_name, annotated_of
 from statools.errors import ToolError
 from statools.seareg import Result
 
-RANGES = {"n_domains": (2, 20), "n_epochs": (10, 2000), "dim": (8, 256),
+RANGES = {"n_domains": (2, 20), "n_epochs": (10, 2000), "latent_dim": (8, 256),
           "lr": (1e-5, 1e-1), "decay": (0.0, 1.0),
           "spatial_weight": (0.0, 5.0), "spatial_neighbors": (1, 20),
           "radius": (1e-9, 1e9), "shards": (1, 200), "pn_r": (1, 50)}
 TYPES = {"spatial_key": "str", "n_domains": "int | None", "n_epochs": "int",
-         "dim": "int", "seed": "int", "lr": "float", "decay": "float",
+         "latent_dim": "int", "seed": "int", "lr": "float", "decay": "float",
          "spatial_weight": "float", "spatial_neighbors": "int",
          "shards": "int", "pn_r": "int", "cluster": "str",
          "cluster_name": "str | None"}
@@ -154,7 +154,7 @@ def check_errors(V):
 def check_end_to_end(V):
     data, truth = fixture()
     t0 = time.perf_counter()
-    res = seareg(data, n_domains=3, n_epochs=10, shards=4, dim=32,
+    res = seareg(data, n_domains=3, n_epochs=10, shards=4, latent_dim=32,
                  cluster=lambda z, k: truth, cluster_name="test_truth")
     secs = time.perf_counter() - t0
     print(f"  e2e: 120 spots, 300 peaks, 10 epochs in {secs:.2f} s")
@@ -172,7 +172,7 @@ def check_end_to_end(V):
             prov.get("tool") == "seareg"
             and prov.get("version") == statools.__version__, prov.get("version"))
     V.claim("provenance records the resolved parameters",
-            prov["params"]["seed"] == 1234 and prov["params"]["dim"] == 32
+            prov["params"]["seed"] == 1234 and prov["params"]["latent_dim"] == 32
             and prov["params"]["shards"] == 4
             and prov["params"]["cluster"] == "test_truth"
             and prov["params"]["motifs"] is False, prov.get("params"))
@@ -220,7 +220,7 @@ def check_motifs(V):
     motifs[np.arange(1, n_peaks, 4), 1] = 1
     motifs[np.arange(2, n_peaks, 5), 2] = 1
     res = seareg(data, motifs=motifs, motif_names=list("abcdef"),
-                 n_domains=3, n_epochs=10, shards=4, dim=32,
+                 n_domains=3, n_epochs=10, shards=4, latent_dim=32,
                  cluster=lambda z, k: truth, cluster_name="test_truth")
     block = res.summary["motifs"]
     V.claim("the motif term runs when a matrix is supplied",
@@ -259,7 +259,7 @@ def check_in_place(V):
 
     data, truth = fixture()
     fake = Fake(data["x"], data["coords"], data["peaks"])
-    seareg(fake, n_domains=3, n_epochs=10, shards=4, dim=32,
+    seareg(fake, n_domains=3, n_epochs=10, shards=4, latent_dim=32,
            cluster=lambda z, k: truth, cluster_name="test_truth")
     V.claim("the object form writes SEAREG, seareg_domain and the summary",
             fake.obsm["SEAREG"].shape == (120, 32)

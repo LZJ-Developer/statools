@@ -405,7 +405,7 @@ def test_the_record_marks_the_card_choice_and_the_driver_budgets_in_words():
                        "self_loops": 6, "cross_edges": 1},
         graph_stats={m["name"]: _build_graph(m["coords"], None)
                      for m in _mods()},
-        n_epochs=10, align_burnin=0, latent_dim=8, data_batch_size=60,
+        n_epochs=10, align_burnin=0, latent_dim=8, batch_size=60,
         skip_unimodal=True, seed=3,
         hyper={"graph_batch_size": 1, "patience": 1, "reduce_lr_patience": 1},
         loss_first=1.0, loss_last=2.0)
@@ -459,7 +459,7 @@ def test_between_modality_ari_is_one_for_identical_partitions_and_absent():
 def test_the_scalar_guard_refuses_values_a_shader_would_crash_on():
     for name, args, retry in (
             ("latent_dim", (3, 0, 60, 1, 0), {"latent_dim": 2}),
-            ("data_batch_size", (3, 8, 0, 1, 0), {"data_batch_size": 2}),
+            ("batch_size", (3, 8, 0, 1, 0), {"batch_size": 2}),
             ("n_epochs", (3, 8, 60, 0, 0), {"n_epochs": 1}),
             ("align_burnin", (3, 8, 60, 1, -1), {"align_burnin": 0})):
         try:

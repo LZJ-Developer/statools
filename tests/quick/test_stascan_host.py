@@ -395,7 +395,7 @@ def test_parameter_windows_refuse_with_the_protocol_value():
              "patch_size"),
             ((40, 224, 0, 32, 1e-3, 0.2, 1.0), "invalid_data_type",
              "n_epochs"),
-            ((40, 224, 200, 0, 1e-3, 0.2, 1.0), "invalid_data_type", "batch"),
+            ((40, 224, 200, 0, 1e-3, 0.2, 1.0), "invalid_data_type", "batch_size"),
             ((40, 224, 200, 32, 0.0, 0.2, 1.0), "invalid_data_type", "lr"),
             ((40, 224, 200, 32, 1e-3, 0.9, 1.0), "invalid_data_type",
              "validation_fraction"),
@@ -417,7 +417,7 @@ def _record_args(**over):
                "val_loss": [1.0, 0.4], "val_accuracy": [0.5, 0.8]}
     args = {
         "spatial_key": "spatial", "prior_key": None, "crop_size": 40,
-        "patch_size": 224, "n_epochs": 200, "batch": 32, "lr": 1e-3,
+        "patch_size": 224, "n_epochs": 200, "batch_size": 32, "lr": 1e-3,
         "validation_fraction": 0.2, "seed": 1234, "split_seed": 0,
         "image_scale": 1.0, "weights_source": "cache", "weights_file": "w.h5",
         "frame_stats": {"x_range": [80, 350], "y_range": [80, 350],
@@ -448,7 +448,7 @@ def test_params_record_labels_defaults_and_this_runs_evidence():
     assert rec["n_epochs"]["rule"].startswith("the L2 driver's measured budget")
     assert rec["n_epochs"]["evidence"]["epochs_seen"] == 2
     assert rec["n_epochs"]["evidence"]["loss_last"] == 0.5
-    assert rec["batch"]["evidence"]["batches_per_epoch"] == 3
+    assert rec["batch_size"]["evidence"]["batches_per_epoch"] == 3
     assert rec["validation_fraction"]["evidence"]["per_class"]["B"] == {
         "prior": 76, "train": 61, "validation": 15}
     assert rec["seed"]["rule"] == "the authors' tutorial seed (1234)"
@@ -463,7 +463,7 @@ def test_params_record_labels_defaults_and_this_runs_evidence():
 
 def test_params_record_marks_caller_values_and_keeps_the_measurements():
     rec = _params_record(**_record_args(
-        prior_key="layer", crop_size=20, patch_size=32, n_epochs=1, batch=8,
+        prior_key="layer", crop_size=20, patch_size=32, n_epochs=1, batch_size=8,
         lr=1e-4, validation_fraction=0.3, seed=7, split_seed=3,
         image_scale=0.5))
     assert rec["prior_key"]["rule"] == "caller"
@@ -471,7 +471,7 @@ def test_params_record_marks_caller_values_and_keeps_the_measurements():
     assert rec["patch_size"]["rule"].startswith("caller")
     assert rec["patch_size"]["evidence"]["resized_to"] == 32
     assert rec["n_epochs"]["rule"] == "caller"
-    assert rec["batch"]["rule"] == "caller"
+    assert rec["batch_size"]["rule"] == "caller"
     assert rec["lr"]["rule"] == "caller"
     assert rec["validation_fraction"]["rule"] == "caller"
     assert rec["seed"]["rule"] == "caller"
@@ -500,7 +500,7 @@ def test_the_entry_point_is_registered_with_the_l2_defaults():
     assert params["patch_size"]["default"] == 224
     assert params["patch_size"]["enum"] == [32, 64, 96, 128, 160, 192, 224]
     assert params["n_epochs"]["default"] == 200
-    assert params["batch"]["default"] == 32
+    assert params["batch_size"]["default"] == 32
     assert params["lr"]["default"] == 1e-3
     assert params["validation_fraction"]["default"] == 0.2
     assert params["seed"]["default"] == 1234

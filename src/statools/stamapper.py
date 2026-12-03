@@ -465,6 +465,7 @@ def stamapper(
         - ``data.uns['STAMAPPER_classes']``: the class vocabulary the columns
           of ``STAMAPPER`` and the strings in ``celltype_pred`` name.
         - ``data.uns['STAMAPPER_summary']``: the array form's summary.
+        - ``data.uns['statools']``: provenance.
         The array form returns the same arrays in a :class:`StamapperResult`.
 
     With a reference this is the tutorial's transfer task, and the port runs

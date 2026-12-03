@@ -174,6 +174,8 @@ not in this entry.
 
 **Cost.** GPU; 18.9 ms/epoch at 3,639 spots x 5,000 genes (RTX 5090); the tutorial runs 300 epochs per slice
 
+**Parity with upstream.** `within_spread` -- 0.5143 raw / 0.5407 smoothed vs upstream 0.5305 / 0.5579 over twelve slices; per-slice deltas cross in both directions (docs/acceptance.md, STAX row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -203,6 +205,17 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `seed` -- no computable basis; name the evidence: the tutorial's STA.model.STAX(random_seed=0); tools/run_l2_stax.py's default is seed 0.
 - `smooth_radius` -- no computable basis; name the evidence: upstream STA/tools/clustering.py:48 mclust_R(..., radius=50, smooth=True); tools/run_l2_stax.py smooths with radius 50 and reports both the raw and the smoothed ARI.
 
+## What you get
+**Array/dict form** returns `StaxResult`: `latent` (ndarray), `impute` (ndarray), `domain` (ndarray), `domain_smoothed` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.obs['STAX_domain']` -- the raw mclust partition, 0-based
+- `data.obs['STAX_domain_smoothed']` -- the radius-50 majority vote over it -- the tutorial's readout, kept next to the raw partition
+- `data.obsm['STAX']` -- the `(n_spots, 16)` posterior mean (`mu`)
+- `data.layers['STAX_impute']` -- the decoder output clipped at 0, on the log-normalised scale, at the input's width; columns outside the selected HVG set are NaN, because the model covers only that set
+- `data.uns['STAX_summary']` -- the summary the array form returns -- the domain sizes, both ARIs when truth is supplied, the loss trace, the graph statistics and what is model-inferred
+- `data.uns['statools']` -- the provenance and the run record
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial (`Github_Tutorials/1_STAX_single_slice.ipynb` at
@@ -221,10 +234,6 @@ zhanglabtools/STAX, cells 38-39), in the order it runs it. This repository's
    score the partition against the layer annotation; the tutorial reports the smoothed one.
 
 The driver clusters the latent mean with the port's mclust EEE engine rather than R's `mclust_R`, reimplements the radius-50 smoothing, and prints the raw ARI beside the smoothed one.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

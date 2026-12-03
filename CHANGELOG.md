@@ -7,6 +7,19 @@
 
 ### Added
 
+- 输出契约现在**机器可读**：`describe()` 从结果 dataclass 发射 `result`（字段名与
+  类型），并从 docstring 的 `Writes` 段发射 `writes`（`obs`/`obsm`/`layers`/`uns`
+  的键与目标对象）。skill 的每个工具页新增 `## What you get`，agent 不必解析散文
+  才知道一次调用会留下什么。
+- 每张卡片新增 `fidelity`：与上游的保真类别（`exact` / `close` / `within_spread` /
+  `structural` / `partial`）、一句结论和 `docs/acceptance.md` 的证据指针；
+  `python -m statools acceptance [--json]` 打印整张表。
+- run record 的 `environment` 补上 `wgpu` 版本，以及本次实际导入的可选引擎版本
+  （scanpy / scikit-misc / pymclustR / scikit-learn / lightgbm / h5py / anndata /
+  pandas / scipy）。同一输入换环境后摘要变了，记录能指出是哪一个。
+- `tests/check_chains.py`：两条可执行的组合链（跨物种对齐 → 标记基因；域 →
+  标记基因），并断言第二条记录通过输入摘要指向前一条的 `upstream_runs`。
+
 - `stadiffuser` 的**小批量路径**（上游的 `NeighborLoader`）成为公开参数：
   `batch_size` 给整数即按作者 `cli.py` 的批次训练——每个 epoch 把全部 spot 走一遍，
   每个种子 spot 再抽至多 5 个、它们的邻居各再抽至多 3 个入邻居（`num_neighbors
@@ -60,6 +73,13 @@
 
 ### Changed
 
+- 参数命名统一（0.x 阶段，不保留别名）：`stascan.batch` → `batch_size`、
+  `stamo.data_batch_size` → `batch_size`、`seareg.dim` → `latent_dim`、
+  `stalocator.n_latent` → `latent_dim`；每个参数的说明保留上游叫法，供对拍时对照。
+- `stamarker` 的 `truth_key` 按列的原值记录摘要，不再先转成字符串：否则上游工具
+  写出的标签与下游读到的标签摘要对不上，`uns['statools']['runs'][tool]
+  ['upstream_runs']` 的内容链不会形成。
+
 - `stacame` 的跨物种配对改在 **homolog 的 PCA(50)** 上做，对齐上游
   `if_pca_before_mnn=True` 的路径（两个教程都开着）；`mnn_pca_dim=0` 保留旧的
   原始 block 行为，供对拍。三物种 pilot 上原始 block 把 61,605 个 spot 配成
@@ -84,6 +104,13 @@
   **613 → 367 ms/step（1.67×）**。151676 的 30 AE epoch / 100 步去噪全流程从
   **737.9 s 降到 218.7 s**（同日基线；当时卡上有并发负载，倍数以受控 A/B 为准），
   两次的 `pearson 0.06219821474214371` 与 `ae loss 0.754583 -> 0.644021` 逐位一致。
+
+### Removed
+
+- `errors.RESERVED` 的 22 个不可达错误码。14 个工具都已暴露，没有任何入口能抛出
+  它们；写在契约里只会让 agent 为不会发生的失败做规划。`CODES` 现在等于
+  `RAISED`，`tests/check_codes.py` 的双向检查不变：抛了没声明、声明了没抛，
+  都失败。
 
 ## [0.3.0] - 2026-12-02
 

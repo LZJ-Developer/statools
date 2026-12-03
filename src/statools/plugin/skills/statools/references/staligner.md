@@ -163,6 +163,8 @@ start used only when `pretrain_epochs=0` -- are in the module docstring.
 
 **Cost.** GPU; 14,364 spots x 1,000 epochs take 90.0 s (RTX 5090)
 
+**Parity with upstream.** `close` -- ARI 0.6080 vs the tutorial's 0.6260 under the same mclust EEE (docs/acceptance.md, STAligner row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -198,6 +200,15 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `margin` -- no computable basis; name the evidence: upstream's TripletMarginLoss(margin=margin) is called with the function's default margin=1.0.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_staligner.py uses seed 42; the product card records two same-seed runs differing until PYTHONHASHSEED was pinned.
 
+## What you get
+**Array/dict form** returns `StalignerResult`: `embedding` (ndarray), `labels` (ndarray), `slices` (ndarray), `summary` (dict), `provenance` (dict).
+**AnnData form** writes:
+
+- `data.obs['domain']` -- the joint 0-based domain id per spot, in the input's row order. One label covers every section
+- `data.obsm['STAligner']` -- the (n, 30) joint latent, the embedding the domains were cut from
+- `data.uns['STAligner_summary']` -- the summary the array form returns, including `slices_by_domain` -- how many spots of each section land in each domain, which is the per-section check the product card names
+- `data.uns['statools']` -- provenance and the run record
+
 ## The tutorial's path
 
 The call sequence of the authors' tutorial on four adjacent DLPFC sections (`train_STAligner.py:170-232`,
@@ -216,10 +227,6 @@ reproduces it on 151673-151676 (`--data=t2` runs the twelve); numbers are in `do
    the tutorials' engine, so one label means the same region in every section.
 
 The driver appends self-loops that upstream's `Cal_Spatial_Net` leaves commented out, and takes the tutorial's per-section `seurat_v3` feature block by default (`--prep=port` swaps in the tool's own normalised-variance ranking).
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

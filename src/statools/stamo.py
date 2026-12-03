@@ -36,7 +36,7 @@ the domains on both sections and one cross-predicted marker -- so there is no
 L2 ARI for STAMO to compare against. ``tools/run_l2_stamo.py`` records the
 tutorial's protocol: RNA ``n_hvg=5000``, peaks ``n_peak=100000``,
 ``rad_cutoff=1.3`` in P22 array units, ``latent_dim=50``, ``max_epochs=300``,
-``align_burnin=50``, ``data_batch_size=128``, ``n_domains=7``, clustering
+``align_burnin=50``, ``batch_size=128``, ``n_domains=7``, clustering
 ``mclust``, seed 666.
 
 What *is* measured is the port itself. ``tests/check_stamo.py`` holds one
@@ -234,7 +234,7 @@ def _evidence_labels(own_labels) -> dict:
 
 def _params_record(mods, attrs, n_domains, cluster_engine, cluster_rule,
                    guidance_info, graph_stats, n_epochs, align_burnin,
-                   latent_dim, data_batch_size, skip_unimodal, seed,
+                   latent_dim, batch_size, skip_unimodal, seed,
                    hyper, loss_first, loss_last) -> dict:
     """The params half of the record, each value next to the rule behind it.
 
@@ -298,9 +298,9 @@ def _params_record(mods, attrs, n_domains, cluster_engine, cluster_rule,
             _budget_rule("latent_dim", latent_dim, "latent width"),
             evidence=({"latent_shape": attrs["latent_shape"]}
                       if attrs.get("latent_shape") else None)),
-        "data_batch_size": _record.param(
-            int(data_batch_size),
-            _budget_rule("data_batch_size", data_batch_size, "spot minibatch"),
+        "batch_size": _record.param(
+            int(batch_size),
+            _budget_rule("batch_size", batch_size, "spot minibatch"),
             evidence=({"steps": attrs["steps"]}
                       if attrs.get("steps") is not None else None)),
         "skip_unimodal_clustering": _record.param(
@@ -428,7 +428,7 @@ def stamo(
         ge=1, le=5000,
         basis={"kind": "claim", "evidence": [
             ("tools/run_l2_stamo.py: max_epochs=300, align_burnin=50, "
-             "data_batch_size=128"),
+             "batch_size=128"),
             ("upstream models/__init__.py:190-250 runs the same fit_kws twice "
              "(pretrain with align_burnin=inf, then fine-tune)")]})] = 300,
     align_burnin: Annotated[int, Param(
@@ -444,8 +444,9 @@ def stamo(
         basis={"kind": "claim", "evidence": [
             "tools/run_l2_stamo.py: latent_dim=50",
             "STAMO's configure_dataset/train default is latent_dim=50"]})] = 50,
-    data_batch_size: Annotated[int, Param(
-        description="Spots per minibatch; the one-fetch cost is this many "
+    batch_size: Annotated[int, Param(
+        description="Spots per minibatch (upstream: `data_batch_size`); the "
+                    "one-fetch cost is this many "
                     "spots plus each anchor's one-hop neighbours. The graph "
                     "minibatch is AUTO (ceil(graph.size / 32)).",
         ge=2, le=8192,
@@ -548,7 +549,7 @@ def stamo(
     ...     x[:, 0] += (coords[:, 0] > 5).astype(np.float32) * 3.0
     ...     data[name] = {"x": x, "coords": coords}
     >>> thirds = lambda z, k: (np.arange(z.shape[0]) * k) // z.shape[0]
-    >>> res = stamo(data, n_domains=3, n_epochs=2, data_batch_size=60,
+    >>> res = stamo(data, n_domains=3, n_epochs=2, batch_size=60,
     ...             latent_dim=8, cluster=thirds, cluster_name="test_thirds",
     ...             skip_unimodal_clustering=True)
     >>> res.latent["RNA"].shape, res.joint_latent.shape
@@ -563,7 +564,7 @@ def stamo(
     cluster_engine = _clustering.resolve(cluster, name=cluster_name)[1]
     cluster_rule = ("caller-supplied callable" if callable(cluster)
                     else _rule("cluster", cluster))
-    _check_scalars(n_domains, latent_dim, data_batch_size, n_epochs,
+    _check_scalars(n_domains, latent_dim, batch_size, n_epochs,
                    align_burnin)
 
     mods = _read_input(data, spatial_key, rep_key, coords)
@@ -580,7 +581,7 @@ def stamo(
     ann, gd = _assembled(mods, bundle)
     tr, hist, hyper = _train(ann, gd, bundle["idx"], int(n_epochs),
                              int(align_burnin), int(latent_dim),
-                             int(data_batch_size), int(seed))
+                             int(batch_size), int(seed))
     first, last = _loss_span(hist)
     if hist.stop == "nan" or not (np.isfinite(first) and np.isfinite(last)):
         raise ToolError(
@@ -631,7 +632,7 @@ def stamo(
             "best_epoch": hist.best_epoch,
             "restored": hist.restored,
             "align_burnin": int(align_burnin),
-            "data_batch_size": int(data_batch_size),
+            "batch_size": int(batch_size),
             "graph_batch_size": int(hyper["graph_batch_size"]),
             "patience": int(hyper["patience"]),
             "reduce_lr_patience": int(hyper["reduce_lr_patience"]),
@@ -666,7 +667,7 @@ def stamo(
             "n_epochs": int(n_epochs),
             "align_burnin": int(align_burnin),
             "latent_dim": int(latent_dim),
-            "data_batch_size": int(data_batch_size),
+            "batch_size": int(batch_size),
             "skip_unimodal_clustering": bool(skip_unimodal_clustering),
             "seed": int(seed),
             "cluster": cluster_engine,
@@ -718,7 +719,7 @@ def stamo(
         params=_params_record(
             mods, attrs, n_domains, cluster_engine, cluster_rule,
             guidance_info, {m["name"]: m["graph"] for m in mods}, n_epochs,
-            align_burnin, latent_dim, data_batch_size,
+            align_burnin, latent_dim, batch_size,
             skip_unimodal_clustering, seed, hyper, first, last),
         inputs=record_inputs,
         outputs=record_outputs,
@@ -743,7 +744,7 @@ def stamo(
     return target
 
 
-def _check_scalars(n_domains, latent_dim, data_batch_size, n_epochs,
+def _check_scalars(n_domains, latent_dim, batch_size, n_epochs,
                    align_burnin):
     """The values the schema ranges declare, checked where a crash would lie.
 
@@ -751,8 +752,8 @@ def _check_scalars(n_domains, latent_dim, data_batch_size, n_epochs,
     where the cause is invisible; a refusal before any device work says what is
     wrong. The schema carries the same bounds, so an agent sees them too.
     """
-    checks = (("latent_dim", latent_dim, 2), ("data_batch_size",
-                                             data_batch_size, 2),
+    checks = (("latent_dim", latent_dim, 2), ("batch_size",
+                                             batch_size, 2),
               ("n_epochs", n_epochs, 1), ("align_burnin", align_burnin, 0),
               ("n_domains", n_domains, 2))
     for name, value, low in checks:
@@ -1455,7 +1456,7 @@ def _assembled(mods, bundle):
 
 
 def _train(ann, graph, idx, n_epochs, align_burnin, latent_dim,
-           data_batch_size, seed, dev=None):
+           batch_size, seed, dev=None):
     """Drive the port's ``Trainer`` through the port's ``fit``; return it.
 
     The loop owns the batching, the epoch order, the schedule and the
@@ -1467,7 +1468,7 @@ def _train(ann, graph, idx, n_epochs, align_burnin, latent_dim,
     from statools.kernels.stamo import Trainer, fit, resolve_hyperparams
 
     hyper = resolve_hyperparams(
-        ann.size, data_batch_size, LR, val_split=VAL_SPLIT,
+        ann.size, batch_size, LR, val_split=VAL_SPLIT,
         graph_size=graph.size, graph_batches=GRAPH_BATCHES)
     trainer = Trainer(
         idx, seed=int(seed), H=HIDDEN, L=int(latent_dim), hd=DISC_HIDDEN,
@@ -1476,7 +1477,7 @@ def _train(ann, graph, idx, n_epochs, align_burnin, latent_dim,
         lam_gate_rec=LAM_GATE, lr=LR, rms_alpha=RMS_ALPHA, rms_eps=RMS_EPS,
         dev=dev)
     hist = fit(
-        trainer, ann, graph, data_batch_size=int(data_batch_size),
+        trainer, ann, graph, data_batch_size=int(batch_size),
         graph_batch_size=int(hyper["graph_batch_size"]),
         align_burnin=int(align_burnin), max_epochs=int(n_epochs),
         patience=int(hyper["patience"]),

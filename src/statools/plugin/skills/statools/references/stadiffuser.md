@@ -214,6 +214,8 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 
 **Cost.** GPU; 30 autoencoder epochs + 100 denoiser steps + sampling take 218.7 s at 3,431 spots (RTX 5090)
 
+**Parity with upstream.** `close` -- reconstruction 0.111 vs the authors' rerun 0.100; the radius graph is edge-identical (docs/acceptance.md, STADiffuser row).
+
 ## Parameters
 
 | name | type | default | range | what it is |
@@ -246,6 +248,18 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `z_division` -- no computable basis; name the evidence: stadiffuser/cli.py --new-spatial-z-division is read only when --denoiser-3d is on, and quantize_coordination applies it to the third axis alone.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py constructs RandomState(1234) and uses it for both halves.
 
+## What you get
+**Array/dict form** returns `StadiffuserResult`: `latent` (ndarray), `sampled_latent` (ndarray), `recon` (ndarray), `sampled` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict), `query` (dict | NoneType).
+**AnnData form** writes:
+
+- `data.obsm['STADIFFUSER']` -- the `(n_spots, 32)` sampled latent
+- `data.obsm['STADIFFUSER_latent']` -- the `(n_spots, 32)` autoencoder latent the denoiser trained on
+- `data.layers['STADIFFUSER_sampled']` -- the sampled expression at the input's width; columns outside the selected HVG set are NaN, because the models cover only that set. This is a fresh draw, not a denoised copy of `data.X`
+- `data.layers['STADIFFUSER_recon']` -- the autoencoder's reconstruction, at the input's width with the same NaN rule
+- `data.uns['STADIFFUSER_summary']` -- the same summary the array form returns -- both loss traces, the in-sample recon Pearson, the graph statistics and what is model-inferred
+- `data.uns['STADIFFUSER_query']` -- the coordinates, the fresh latent draw and the decoded expression at those points, with the query graph's statistics. It is a draw, not measured expression at those points
+- `data.uns['statools']` -- the provenance and the run record
+
 ## The tutorial's path
 
 The call sequence of the authors' single-slice tutorial (`cli.py` on DLPFC 151676), in the order it runs it. `tools/run_l2_stadiffuser.py` reproduces it on the tutorial's section; its numbers, against the authors' own `SpaAE` on one shared input file, are in `docs/acceptance.md`.
@@ -264,10 +278,6 @@ The call sequence of the authors' single-slice tutorial (`cli.py` on DLPFC 15167
    start from N(0, 1) at every spot, run the schedule, decode a fresh slice.
 
 The port trains on a normalised, 3,000-HVG matrix where the authors' `cli.py` feeds raw counts, for tens of epochs rather than 500, hands the denoiser the unnormalised latent in one whole-slice batch instead of min-max-scaled `NeighborLoader` mini-batches, and the L2 driver stops after the denoiser, so no sampled slice is drawn or scored.
-
-## Returns
-
-`Any`
 
 ## Where it lives
 

@@ -200,10 +200,10 @@ def _epochs_rule(n_epochs) -> str:
             if n_epochs == dflt else "caller")
 
 
-def _batch_rule(batch) -> str:
-    dflt = inspect.signature(stascan).parameters["batch"].default
+def _batch_rule(batch_size) -> str:
+    dflt = inspect.signature(stascan).parameters["batch_size"].default
     return ("the L2 driver's batch (32; upstream's DataLoader batch_size)"
-            if batch == dflt else "caller")
+            if batch_size == dflt else "caller")
 
 
 def _lr_rule(lr) -> str:
@@ -253,7 +253,7 @@ def _num(value):
 
 
 def _params_record(spatial_key, prior_key, crop_size, patch_size, n_epochs,
-                   batch, lr, validation_fraction, seed, split_seed,
+                   batch_size, lr, validation_fraction, seed, split_seed,
                    image_scale, weights_source, weights_file, frame_stats,
                    split_stats, history, kernels) -> dict:
     """The params half of the record, each value next to the rule behind it.
@@ -286,9 +286,9 @@ def _params_record(spatial_key, prior_key, crop_size, patch_size, n_epochs,
                  history["accuracy"][-1] if epochs_seen else None),
              "val_accuracy_last": _num(
                  history["val_accuracy"][-1] if epochs_seen else None)}),
-        "batch": _record.param(
-            int(batch), _batch_rule(batch),
-            {"batches_per_epoch": int(np.ceil(train / max(int(batch), 1)))}),
+        "batch_size": _record.param(
+            int(batch_size), _batch_rule(batch_size),
+            {"batches_per_epoch": int(np.ceil(train / max(int(batch_size), 1)))}),
         "lr": _record.param(float(lr), _lr_rule(lr)),
         "validation_fraction": _record.param(
             float(validation_fraction), _validation_rule(validation_fraction),
@@ -374,15 +374,15 @@ def stascan(
              "val_accuracy 0.8596 = 49/57"),
             ("the same driver at 50 epochs: 0.7193 (36/57), which reads as a "
              "budget, not a defect")]})] = N_EPOCHS,
-    batch: Annotated[int, Param(
+    batch_size: Annotated[int, Param(
         description="Patches per SGD step; the kernel's buffers are sized for "
                     "this many, so a smaller value lowers the device memory.",
         ge=1, le=256,
         basis={"kind": "claim", "evidence": [
             ("model.BuildModel sets batch_size = 32, and the L2 driver runs "
-             "batch 32"),
+             "batch_size 32"),
             ("kernels/stascan_net.StascanNet sizes its activations and "
-             "gradients for the batch")]})] = BATCH,
+             "gradients for the batch_size")]})] = BATCH,
     lr: Annotated[float, Param(
         description="SGD learning rate; the tutorial's optimizer is SGD with "
                     "momentum 0.9 and no weight decay.",
@@ -502,7 +502,7 @@ def stascan(
     >>> image = np.random.RandomState(1).randint(0, 256, (600, 600, 3), np.uint8)
     >>> prior = np.array(["A", "B"] * 50)
     >>> res = stascan({"coords": coords, "prior_labels": prior}, image=image,
-    ...               crop_size=20, patch_size=32, n_epochs=1, batch=8)
+    ...               crop_size=20, patch_size=32, n_epochs=1, batch_size=8)
     >>> res.labels.shape, res.probabilities.shape, res.classes.tolist()
     ((100,), (100, 2), ['A', 'B'])
     >>> res.provenance["tool"], res.provenance["seed"]
@@ -512,7 +512,7 @@ def stascan(
 
     # Cheap scalar checks before any patch is cut or any device work starts:
     # a bad dimension is cheaper to refuse than to discover after training.
-    _check_parameters(crop_size, patch_size, n_epochs, batch, lr,
+    _check_parameters(crop_size, patch_size, n_epochs, batch_size, lr,
                       validation_fraction, image_scale)
 
     coords, prior_values, target = _read_input(data, spatial_key, prior_key)
@@ -533,9 +533,9 @@ def stascan(
 
     model, history, device, kernels = _train(
         patches, class_index, train_idx, val_idx, n_class, int(n_epochs),
-        int(batch), float(lr), int(seed), int(split_seed), int(patch_size),
+        int(batch_size), float(lr), int(seed), int(split_seed), int(patch_size),
         weights_path)
-    probabilities = _predict(model, patches, int(batch))
+    probabilities = _predict(model, patches, int(batch_size))
     _require_finite(
         probabilities, "the predicted class probabilities",
         retry_with=({"n_epochs": 10} if int(n_epochs) > 10
@@ -564,7 +564,7 @@ def stascan(
     summary = _summary(
         n, classes, class_index, prior_mask, predicted, probabilities,
         train_idx, val_idx, val_correct, val_accuracy, history, frame_stats,
-        n_epochs, batch, lr, validation_fraction, device)
+        n_epochs, batch_size, lr, validation_fraction, device)
     provenance = {
         "tool": "stascan",
         "version": _package_version(),
@@ -575,7 +575,7 @@ def stascan(
             "crop_size": int(crop_size),
             "patch_size": int(patch_size),
             "n_epochs": int(n_epochs),
-            "batch": int(batch),
+            "batch_size": int(batch_size),
             "lr": float(lr),
             "validation_fraction": float(validation_fraction),
             "seed": int(seed),
@@ -604,7 +604,7 @@ def stascan(
     provenance["record"] = _record.build(
         tool="stascan",
         params=_params_record(
-            spatial_key, prior_key, crop_size, patch_size, n_epochs, batch,
+            spatial_key, prior_key, crop_size, patch_size, n_epochs, batch_size,
             lr, validation_fraction, seed, split_seed, image_scale,
             weights_source, Path(weights_path).name, frame_stats, split_stats,
             history, kernels),
@@ -639,7 +639,7 @@ def stascan(
 
 
 # ---------------------------------------------------------------- parameters
-def _check_parameters(crop_size, patch_size, n_epochs, batch, lr,
+def _check_parameters(crop_size, patch_size, n_epochs, batch_size, lr,
                       validation_fraction, image_scale):
     """Refuse a scalar outside the declared window before any device work.
 
@@ -664,8 +664,8 @@ def _check_parameters(crop_size, patch_size, n_epochs, batch, lr,
             "need a side divisible by 32")
     if not (1 <= int(n_epochs) <= 500):
         bad("n_epochs", n_epochs, N_EPOCHS, "the budget is outside [1, 500]")
-    if not (1 <= int(batch) <= 256):
-        bad("batch", batch, BATCH, "the batch is outside [1, 256]")
+    if not (1 <= int(batch_size) <= 256):
+        bad("batch_size", batch_size, BATCH, "the batch size is outside [1, 256]")
     if not np.isfinite(lr) or not (1e-5 <= float(lr) <= 1e-1):
         bad("lr", lr, LR, "the learning rate is outside [1e-5, 1e-1]")
     if not (0.05 <= float(validation_fraction) <= 0.5):
@@ -1082,9 +1082,7 @@ def _load_weights(model, path, seed):
         weights = keras_conv_weights(str(path))
     except ImportError as exc:
         # ADR 0004 decision 6: the h5py import is wrapped so a missing extra
-        # is a ToolError, not a bare ImportError. The code is in errors.CODES
-        # but still under RESERVED; this entry raising it needs that entry
-        # moved to RAISED, which is a shared-file edit reported with this one.
+        # is a ToolError, not a bare ImportError.
         raise ToolError(
             "missing_vgg16_weights",
             "reading the Keras VGG16 checkpoint needs h5py, which is not "
@@ -1123,7 +1121,7 @@ def _device_name(dev) -> str:
 
 
 # ---------------------------------------------------------------- model
-def _train(patches, class_index, train_idx, val_idx, n_class, n_epochs, batch,
+def _train(patches, class_index, train_idx, val_idx, n_class, n_epochs, batch_size,
            lr, seed, split_seed, patch_size, weights_path):
     """``(model, history, device)``: fine-tune on the shuffled prior crops.
 
@@ -1131,28 +1129,28 @@ def _train(patches, class_index, train_idx, val_idx, n_class, n_epochs, batch,
     the training order is a fresh ``permutation`` per epoch, which is what
     upstream's ``shuffle=True`` does. ``fit`` is called one epoch at a time so
     the history is the epoch's own means and the order can change between
-    them; handing ``fit`` one fixed list would repeat the tail batch under SGD
+    them; handing ``fit`` one fixed list would repeat the tail batch_size under SGD
     momentum (the failure the driver's docstring records).
     """
     from statools.kernels.stascan_net import StascanNet
 
-    model = StascanNet(int(n_class), batch=int(batch), size=int(patch_size),
+    model = StascanNet(int(n_class), batch=int(batch_size), size=int(patch_size),
                        seed=int(seed), lr=float(lr))
     kernels = _load_weights(model, weights_path, int(seed))
 
     val_batches = [
-        (patches[val_idx[s:s + int(batch)]],
-         class_index[val_idx[s:s + int(batch)]])
-        for s in range(0, int(val_idx.size), int(batch))
+        (patches[val_idx[s:s + int(batch_size)]],
+         class_index[val_idx[s:s + int(batch_size)]])
+        for s in range(0, int(val_idx.size), int(batch_size))
     ]
     rng = np.random.RandomState(int(split_seed))
     history = {"loss": [], "accuracy": [], "val_loss": [], "val_accuracy": []}
     for _ in range(int(n_epochs)):
         order = rng.permutation(train_idx)
         batches = [
-            (patches[order[s:s + int(batch)]],
-             class_index[order[s:s + int(batch)]])
-            for s in range(0, int(order.size), int(batch))
+            (patches[order[s:s + int(batch_size)]],
+             class_index[order[s:s + int(batch_size)]])
+            for s in range(0, int(order.size), int(batch_size))
         ]
         one = model.fit(batches, epochs=1,
                         val=val_batches if val_batches else None)
@@ -1161,12 +1159,12 @@ def _train(patches, class_index, train_idx, val_idx, n_class, n_epochs, batch,
     return model, history, _device_name(model.dev), kernels
 
 
-def _predict(model, patches, batch):
+def _predict(model, patches, batch_size):
     """Softmax class probabilities for every spot, in eval mode."""
     probs = np.empty((patches.shape[0], model.n_class), np.float32)
-    for s in range(0, patches.shape[0], int(batch)):
-        probs[s:s + int(batch)] = model.predict(
-            patches[s:s + int(batch)])
+    for s in range(0, patches.shape[0], int(batch_size)):
+        probs[s:s + int(batch_size)] = model.predict(
+            patches[s:s + int(batch_size)])
     return probs
 
 
@@ -1184,7 +1182,7 @@ def _require_finite(array, what, *, fix="training diverged; re-run with fewer "
 # ---------------------------------------------------------------- readouts
 def _summary(n, classes, class_index, prior_mask, predicted, probabilities,
              train_idx, val_idx, val_correct, val_accuracy, history,
-             frame_stats, n_epochs, batch, lr, validation_fraction, device):
+             frame_stats, n_epochs, batch_size, lr, validation_fraction, device):
     """What the run measured, what the model inferred, and which is which."""
     class_counts = {str(name): int(((class_index == c) & prior_mask).sum())
                     for c, name in enumerate(classes)}
@@ -1197,7 +1195,7 @@ def _summary(n, classes, class_index, prior_mask, predicted, probabilities,
         "class_counts": class_counts,
         "training": {
             "epochs": int(n_epochs),
-            "batch": int(batch),
+            "batch_size": int(batch_size),
             "lr": float(lr),
             "momentum": MOMENTUM,
             "loss_first": _num(history["loss"][0]),

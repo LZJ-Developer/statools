@@ -20,12 +20,12 @@ from statools._schema import Param, _type_name
 from statools.errors import ToolError
 from statools.stalocator import Result
 
-RANGES = {"n_genes": (500, 20000), "n_pcs": (2, 100), "n_latent": (2, 64),
+RANGES = {"n_genes": (500, 20000), "n_pcs": (2, 100), "latent_dim": (2, 64),
           "n_epochs": (100, 100000), "batch_size": (16, 4096),
           "sf_coord": (1.0, None), "rad_cutoff": (0.0, None)}
 TYPES = {"spatial_key": "str", "group_key": "str | None",
          "landmark_key": "str | None", "landmark_value": "str | None",
-         "n_genes": "int", "n_pcs": "int", "n_latent": "int",
+         "n_genes": "int", "n_pcs": "int", "latent_dim": "int",
          "n_epochs": "int", "cut_steps": "float", "batch_size": "int",
          "sf_coord": "float | None", "rad_cutoff": "float | None",
          "seed": "int"}
@@ -114,7 +114,7 @@ def check_array_form(V):
                       "genes": ref.var_names},
                      {"x": sec.X, "coords": sec.obsm["spatial"],
                       "landmark": landmark, "genes": sec.var_names},
-                     n_genes=300, n_pcs=8, n_latent=8, n_epochs=100,
+                     n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100,
                      sf_coord=500.0, rad_cutoff=60.0)
     V.claim("returns a Result dataclass", isinstance(res, Result))
     V.claim("map_A is (n_ref, 2) and finite",
@@ -159,7 +159,7 @@ def check_derived_geometry(V):
                       "genes": ref.var_names},
                      {"x": sec.X, "coords": sec.obsm["spatial"],
                       "genes": sec.var_names},
-                     n_genes=300, n_pcs=8, n_latent=8, n_epochs=100)
+                     n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100)
     geo = res.provenance["geometry"]
     span = float(np.max(np.ptp(sec.obsm["spatial"], axis=0)))
     V.claim("sf_coord defaults to half the section's longer span",
@@ -172,7 +172,7 @@ def check_derived_geometry(V):
 def check_object_form(V):
     ref, sec, _ = fixture()
     out = stalocator(ref, sec, group_key="groups", landmark_key="layer",
-                     landmark_value="LM", n_genes=300, n_pcs=8, n_latent=8,
+                     landmark_value="LM", n_genes=300, n_pcs=8, latent_dim=8,
                      n_epochs=100)
     V.claim("the object form returns the reference it wrote into", out is ref)
     V.claim("obs carries x_map / y_map / mapped",
@@ -201,28 +201,28 @@ def check_errors(V):
 
     fails("missing_spatial",
           lambda: stalocator(nothing, {"x": sec.X, "genes": sec.var_names},
-                             n_genes=300, n_pcs=8, n_latent=8, n_epochs=100),
+                             n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100),
           "a section with no coordinates raises missing_spatial")
 
     fails("coordinate_frame_mismatch",
           lambda: stalocator(nothing, {"x": sec.X,
                                        "coords": sec.obsm["spatial"][:10],
                                        "genes": sec.var_names},
-                             n_genes=300, n_pcs=8, n_latent=8, n_epochs=100),
+                             n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100),
           "coordinates shorter than the matrix raise coordinate_frame_mismatch")
 
     stacked = np.column_stack([sec.obsm["spatial"], np.arange(160.0)])
     fails("coordinate_frame_mismatch",
           lambda: stalocator(nothing, {"x": sec.X, "coords": stacked,
                                        "genes": sec.var_names},
-                             n_genes=300, n_pcs=8, n_latent=8, n_epochs=100),
+                             n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100),
           "3-D coordinates are refused, not silently sliced to x/y")
 
     other = {"x": sec.X, "coords": sec.obsm["spatial"],
              "genes": [f"X{i}" for i in range(300)]}
     exc = fails("too_few_shared_genes",
                 lambda: stalocator(nothing, other, n_genes=300, n_pcs=8,
-                                   n_latent=8, n_epochs=100),
+                                   latent_dim=8, n_epochs=100),
                 "disjoint gene panels raise too_few_shared_genes")
     if exc is not None:
         V.claim("too_few_shared_genes carries a larger n_genes to retry",
@@ -231,18 +231,18 @@ def check_errors(V):
 
     fails("missing_labels_key",
           lambda: stalocator(ref, sec, group_key="not_a_column",
-                             n_genes=300, n_pcs=8, n_latent=8, n_epochs=100),
+                             n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100),
           "an unknown group_key raises missing_labels_key")
 
     fails("missing_labels_key",
           lambda: stalocator(ref, sec, landmark_key="layer",
-                             n_genes=300, n_pcs=8, n_latent=8, n_epochs=100),
+                             n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100),
           "a landmark_key without landmark_value raises missing_labels_key")
 
     fails("missing_prior",
           lambda: stalocator(ref, sec, landmark_key="layer",
                              landmark_value="nope", n_genes=300, n_pcs=8,
-                             n_latent=8, n_epochs=100),
+                             latent_dim=8, n_epochs=100),
           "a landmark value no spot carries raises missing_prior")
 
     bad = np.array(ref.X, copy=True)
@@ -251,7 +251,7 @@ def check_errors(V):
           lambda: stalocator({"x": bad, "genes": ref.var_names},
                              {"x": sec.X, "coords": sec.obsm["spatial"],
                               "genes": sec.var_names},
-                             n_genes=300, n_pcs=8, n_latent=8, n_epochs=100),
+                             n_genes=300, n_pcs=8, latent_dim=8, n_epochs=100),
           "a NaN in the reference raises invalid_data_type")
 
 
