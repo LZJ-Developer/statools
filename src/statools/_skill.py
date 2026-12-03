@@ -56,12 +56,22 @@ DEFAULT_ROOT = Path(__file__).resolve().parent / "plugin"
 SKILL_DIR = "skills/statools"
 MANIFEST = ".claude-plugin/plugin.json"
 
-HEADER = """\
----
-name: statools
-description: Run the lab's spatial methods on a section -- spatial domains, the genes that mark those domains, cross-slice and cross-species correspondence, reference mapping -- through typed, torch-free entry points that need only numpy and wgpu. Use when the question is which domains a section has, which genes mark them, which region corresponds to which across slices or species, or where a reference label holds on a new slice, and the answer should be the lab's method rather than a scanpy or Seurat default.
----
+#: The sentence a host shows to decide when to load this skill. The frontmatter
+#: and the plugin manifest both quote it, so it is one string: the manifest
+#: used to re-split the rendered header at the first ". ", which stopped at
+#: "numpy and wgpu." -- a different width from the trigger the skill declares.
+DESCRIPTION = ("Run the lab's spatial methods on a section -- spatial domains, "
+               "the genes that mark those domains, cross-slice and "
+               "cross-species correspondence, reference mapping -- through "
+               "typed, torch-free entry points that need only numpy and wgpu. "
+               "Use when the question is which domains a section has, which "
+               "genes mark them, which region corresponds to which across "
+               "slices or species, or where a reference label holds on a new "
+               "slice, and the answer should be the lab's method rather than a "
+               "scanpy or Seurat default.")
 
+HEADER = ("---\nname: statools\ndescription: " + DESCRIPTION + "\n---\n\n"
+          + """\
 # statools
 
 The lab's spatial methods, ported off torch. Each one is a typed function,
@@ -162,7 +172,7 @@ every entry point.
 
 | The question | Entry point | Why this one |
 | --- | --- | --- |
-"""
+""")
 
 PITFALLS = """
 ## Before you report a number
@@ -227,11 +237,10 @@ REFERENCE_FOOTER = """
 def _result_block(spec: dict) -> str:
     """What the call hands back, in both forms, before the call is made.
 
-    The docstring's ``Writes`` section says what lands in an AnnData and why;
-    this block is the index an agent scans: the dataclass fields for the array
+    This block is the index an agent scans: the dataclass fields for the array
     form, the slot keys for the object form. Both are derived -- the fields
-    from the result class, the keys from the same Writes bullets the prose
-    above renders.
+    from the module's ``RESULT`` class, the keys from its ``WRITES`` table,
+    which is the same object ``publish`` consumes. Nothing here parses prose.
     """
     result = spec.get("result")
     writes = spec.get("writes") or []
@@ -244,9 +253,7 @@ def _result_block(spec: dict) -> str:
     if writes:
         lines = []
         for entry in writes:
-            slot = (f"{entry['target']}.{entry['slot']}"
-                    if entry["target"] else entry["slot"])
-            line = f"- `{slot}['{entry['key']}']`"
+            line = f"- `{entry['slot']}['{entry['key']}']`"
             if entry.get("what"):
                 line += f" -- {entry['what']}"
             lines.append(line)
@@ -366,20 +373,12 @@ def _range(param: dict) -> str:
 
 
 def _description() -> str:
-    """The one-line description from the frontmatter, which the manifest repeats.
-
-    The plugin manifest and the skill's frontmatter both describe this skill to
-    a host. Written twice they would drift, so the manifest takes the sentence
-    the frontmatter already states.
-    """
-    for line in HEADER.splitlines():
-        if line.startswith("description: "):
-            return line.split(": ", 1)[1].split(". ", 1)[0] + "."
-    raise ValueError("SKILL.md frontmatter has no description")
+    """The manifest repeats the skill's own trigger sentence, from one string."""
+    return DESCRIPTION
 
 
 def _manifest() -> str:
-    from statools import __version__
+    from statools._version import __version__
 
     return json.dumps({
         "name": "statools",

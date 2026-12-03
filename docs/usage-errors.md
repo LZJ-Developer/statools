@@ -53,7 +53,7 @@ should make checkable afterwards.
 
 | Symptom | Why | Check |
 | --- | --- | --- |
-| Two numbers for one latent | the clusterer is half the result: the same STAligner latent scores 0.3242 under k-means and 0.5743 under mclust EEE | quote the engine with the number; never compare across engines |
+| Two numbers for one latent | the clusterer is half the result: the same STAligner latent scores 0.3241 under k-means and 0.6080 under mclust EEE (four-section run of 2026-11-25 after the `_prepare` order fix; the pre-fix 0.5743 was on the subset-normalised matrix and is superseded) | quote the engine with the number; never compare across engines |
 | Raw partition vs smoothed | STAX: 0.5143 raw, 0.5407 after `mclust_R`'s radius-50 majority vote | the tutorial's readout includes smoothing; say which one a number is |
 | ARI against the wrong truth | `obs['cluster']` from a previous run is not the annotation | the truth is the tutorial's file, or an external label set that never entered the model |
 

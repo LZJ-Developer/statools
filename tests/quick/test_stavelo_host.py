@@ -431,7 +431,7 @@ def test_params_record_labels_the_defaults_and_the_measurements():
     assert rec["n_epochs"]["evidence"]["cos_ds"] == 0.660
     assert rec["n_epochs"]["evidence"]["loss_last"] == 1.9404
     assert rec["n_hvg"]["rule"] == "tool default (unchanged)"
-    assert rec["n_hvg"]["evidence"] == {"selected": 1000,
+    assert rec["n_hvg"]["evidence"] == {"requested": 1000, "selected": 1000,
                                         "genes_passing_min_shared": 6441}
     assert "Visium" in rec["min_shared_counts"]["rule"]
     assert rec["min_shared_counts"]["evidence"]["genes_in"] == 19954

@@ -47,10 +47,10 @@ UPSTREAM = ROOT / "upstream" / "stadiffuser" / "STADiffuser"
 if str(UPSTREAM) not in sys.path:
     sys.path.append(str(UPSTREAM))
 
-import torch  # noqa: E402  (after the path setup, deliberately)
-from stadiffuser import cli as up_cli  # noqa: E402
-from stadiffuser import pipeline as up_pipeline  # noqa: E402
-from torch_geometric.data import Data  # noqa: E402
+import torch
+from stadiffuser import cli as up_cli
+from stadiffuser import pipeline as up_pipeline
+from torch_geometric.data import Data
 
 
 def pearson_cols(a, b):

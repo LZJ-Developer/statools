@@ -20,28 +20,28 @@
   absence is refused rather than replaced by an expression-only path.
 - Spatial domains, marker genes or a cell-type call: use stagate,
   stamarker or stascan.
-- A slice far above 10,000 spots, or a gene axis far wider than the
-  selected set: the observed moments carry a dense `n x n` weight
-  matrix and the two layers are densified at the input's gene width, so
-  both grow with the input rather than with the model.
+- A gene axis far wider than the selected set: both layers are
+  densified at the input's gene width before the shared-count filter,
+  so peak memory grows with the input rather than with the model. The
+  spot axis is linear now (the moments accumulate along the edge
+  list), not quadratic.
 
 ## Writes
 - `data.layers['STAVelo_velocity']`: `(n_spots, n_vars)` predicted
   `ds` at the input's width; columns outside the selected gene set
-  are NaN, because the model covers only that set. Upstream's
-  `layers['velocity']`.
+  are NaN, because the model covers only that set. Upstream's own
+  velocity layer.
 - `data.obsm['STAVelo_rates']`: `(n_spots, 3*n_gene)` --
-  `alpha | beta | gamma` as three blocks, upstream's
-  `obsm['rate']`, on the selected genes in
+  `alpha | beta | gamma` as three blocks, upstream's rate
+  embedding, on the selected genes in
   `uns['STAVelo_genes']` order.
 - `data.obsm['STAVelo_latent']`: the `(n_spots, 30)` encoder
-  bottleneck (upstream's `obsm['rep_2']`).
+  bottleneck (upstream's rep_2 embedding).
 - `data.uns['STAVelo_genes']`: the selected genes' labels, or their
   column indices when the object carries no `var_names`.
 - `data.uns['STAVelo_summary']`: the same summary the array form
   returns -- the gene filter, the losses, the fit, the graph and what
   is model-inferred.
-- `data.uns['statools']`: the provenance and the run record.
   The array form returns the same arrays in a `StaveloResult`.
 
 Measured facts, and what is not claimed
@@ -52,11 +52,12 @@ Measured facts, and what is not claimed
   when the GPU was shared; the fit is unchanged). The fit is a mean cosine
   of 0.660 on `ds` and 0.942 on `du` against the observed moments, and
   the field's smoothness (the velocity against its neighbourhood mean) is
-  0.618; this entry at the defaults below gives 0.649 / 0.932 / 0.606 on
-  the same spot set, the gap being its dense float32 weight matrix against
-  the driver's sparse float64 one (the two targets differ by 1e-7
-  relative). The tutorial prints no accuracy -- it draws the
-  velocity field and a `velocity_graph` -- so this entry does not claim
+  0.618; this entry at the defaults below gives 0.655 / 0.943 / 0.612 on
+  the same spot set, the residual being its float32 training path -- the
+  observed moments are now the driver's own arithmetic (float64, edge by
+  edge), and the two targets agree to float32 rounding. The tutorial prints
+  no accuracy -- it draws the velocity field and a `velocity_graph` --
+  so this entry does not claim
   one: the cosines are the quantity the loss optimises and the smoothness
   is a property it does not ask for, and neither is an independent
   accuracy. No arrow direction, pseudotime, transition matrix or stage
@@ -129,16 +130,12 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StaveloResult`: `velocity` (ndarray), `rates` (ndarray), `latent` (ndarray), `spliced` (ndarray), `unspliced` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.layers['STAVelo_velocity']` -- `(n_spots, n_vars)` predicted `ds` at the input's width; columns outside the selected gene set are NaN, because the model covers only that set. Upstream's `layers['velocity']`
-- `layers['velocity']` -- `(n_spots, n_vars)` predicted `ds` at the input's width; columns outside the selected gene set are NaN, because the model covers only that set. Upstream's `layers['velocity']`
-- `data.obsm['STAVelo_rates']` -- `(n_spots, 3*n_gene)` -- `alpha | beta | gamma` as three blocks, upstream's `obsm['rate']`, on the selected genes in `uns['STAVelo_genes']` order
-- `obsm['rate']` -- `(n_spots, 3*n_gene)` -- `alpha | beta | gamma` as three blocks, upstream's `obsm['rate']`, on the selected genes in `uns['STAVelo_genes']` order
-- `uns['STAVelo_genes']` -- `(n_spots, 3*n_gene)` -- `alpha | beta | gamma` as three blocks, upstream's `obsm['rate']`, on the selected genes in `uns['STAVelo_genes']` order
-- `data.obsm['STAVelo_latent']` -- the `(n_spots, 30)` encoder bottleneck (upstream's `obsm['rep_2']`)
-- `obsm['rep_2']` -- the `(n_spots, 30)` encoder bottleneck (upstream's `obsm['rep_2']`)
-- `data.uns['STAVelo_genes']` -- the selected genes' labels, or their column indices when the object carries no `var_names`
-- `data.uns['STAVelo_summary']` -- the same summary the array form returns -- the gene filter, the losses, the fit, the graph and what is model-inferred
-- `data.uns['statools']` -- the provenance and the run record
+- `layers['STAVelo_velocity']` -- predicted ds at the input's gene width, NaN outside the selected genes
+- `obsm['STAVelo_rates']` -- alpha|beta|gamma as three blocks over the genes
+- `obsm['STAVelo_latent']` -- the encoder's 30-d bottleneck
+- `uns['STAVelo_genes']` -- labels (or column indices) of the modelled genes
+- `uns['STAVelo_summary']` -- the run's summary: filter, losses, fit and graph
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

@@ -19,9 +19,9 @@ import time
 
 import numpy as np
 
-from statools.kernels.stage import Stage
-from statools.kernels.stagate_epoch import Epoch
 from statools.kernels.stacame_step import JointStep
+from statools.kernels.stagate_epoch import Epoch
+from statools.kernels.stage import Stage
 from statools.kernels.stascan_net import StascanNet
 
 SUBMIT_US, DISPATCH_US, CHAIN_US = 58.0, 12.6, 81.0

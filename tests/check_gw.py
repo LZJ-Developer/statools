@@ -217,14 +217,14 @@ def fixture_case(rows, dev):
         return False
     with open(meta_path) as fh:
         meta = json.load(fh)
-    load = lambda n: np.load(os.path.join(FIXTURE, n + ".npy"))  # noqa: E731
+    load = lambda n: np.load(os.path.join(FIXTURE, n + ".npy"))
     C1, C2, M, p, plan, loss = (load(n) for n in
                                 ("C1", "C2", "M", "p", "plan", "loss"))
     print(f"  POT {meta['ot_version']}, n1={meta['n1']} n2={meta['m']}, "
           f"{meta['iters']} iterations, cost {meta['cost']:.10e}")
     s = SemirelaxedFGW(dev, C1.shape[0], C2.shape[0])
     s.set_inputs(C1, C2, M, p, alpha=meta["alpha"])
-    it, done = s.solve(k=K)
+    it, _ = s.solve(k=K)
     Gd = s.plan().astype(np.float64)
     G64, l64 = reference(C1, C2, M, p, alpha=meta["alpha"])
     # the hard one: the transcription must reproduce POT in float64, or the

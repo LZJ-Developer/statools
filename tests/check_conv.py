@@ -29,7 +29,7 @@ from statools.kernels.core import Device, U
 
 def reference(x, w, stride, pad):
     """(M, Cout) in float64, straight from the definition; x is NHWC."""
-    n, hin, win, cin = x.shape
+    n, hin, win, _ = x.shape
     cout, _, kh, kw = w.shape
     xp = np.pad(x, ((0, 0), (pad, pad), (pad, pad), (0, 0)))
     oh = (hin + 2 * pad - kh) // stride + 1

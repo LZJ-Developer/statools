@@ -29,9 +29,9 @@
   returns, including `slices_by_domain` -- how many spots of each
   section land in each domain, which is the per-section check the
   product card names.
-- `data.uns['statools']`: provenance and the run record.
   The section column named by `slice_key` is read and left as it is;
   the array form returns the same arrays in a `StalignerResult`.
+  Provenance and the run record are published in `data.uns['statools']`.
 
 The clustering engine is part of the result. `cluster` names it
 (`"mclust_eee"`, the tutorials' engine, is the default) and
@@ -204,10 +204,10 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StalignerResult`: `embedding` (ndarray), `labels` (ndarray), `slices` (ndarray), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.obs['domain']` -- the joint 0-based domain id per spot, in the input's row order. One label covers every section
-- `data.obsm['STAligner']` -- the (n, 30) joint latent, the embedding the domains were cut from
-- `data.uns['STAligner_summary']` -- the summary the array form returns, including `slices_by_domain` -- how many spots of each section land in each domain, which is the per-section check the product card names
-- `data.uns['statools']` -- provenance and the run record
+- `obs['domain']` -- the joint 0-based domain id per spot, in the input's row order; one label covers every section
+- `obsm['STAligner']` -- the (n, 30) joint latent the domains were cut from
+- `uns['STAligner_summary']` -- the summary the array form returns, with the per-section counts by domain
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

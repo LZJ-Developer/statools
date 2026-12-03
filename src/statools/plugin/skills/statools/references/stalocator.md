@@ -24,15 +24,17 @@
   does.
 
 ## Writes
-- `ref.obs['x_map']` / `ref.obs['y_map']` and `ref.obsm
-  ['STALocator']`: the predicted position per reference cell, in the
-  section's units.
+- `ref.obs['x_map']`, `ref.obs['y_map']`: the predicted position
+  per reference cell, in the section's units.
 - `ref.obs['mapped']`: whether that position is within
   `rad_cutoff` of a real spot.
-- `section.obsm['STALocator']`: the section mapped onto itself.
-- `ref.uns['statools']`: provenance.
-- `section.uns['statools']`: provenance.
-  The array form returns the same arrays in a `Result`.
+- `ref.obsm['STALocator']`: the predicted position per reference
+  cell (`map_A`).
+- `section.obsm['STALocator']`: the section mapped onto itself
+  (`map_B`).
+  The array form returns the same arrays in a `Result`; each
+  object's provenance and run record are published in its own
+  `uns['statools']`.
 
 ```python
 >>> import numpy as np
@@ -89,16 +91,14 @@ True
 | `seed` | int | `123` |  | Seeds the weight draw, the batch sampler and the sliced-Wasserstein projections. |
 
 ## What you get
-**Array/dict form** returns `Result`: `map_A` (ndarray), `map_B` (ndarray), `mapped` (ndarray), `groups` (dict), `summary` (dict), `provenance` (dict).
+**Array/dict form** returns `StalocatorResult`: `map_A` (ndarray), `map_B` (ndarray), `mapped` (ndarray), `groups` (dict), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `ref.obs['x_map']` -- the predicted position per reference cell, in the section's units
-- `ref.obs['y_map']` -- the predicted position per reference cell, in the section's units
-- `ref.obsm['STALocator']` -- the predicted position per reference cell, in the section's units
-- `ref.obs['mapped']` -- whether that position is within `rad_cutoff` of a real spot
-- `section.obsm['STALocator']` -- the section mapped onto itself
-- `ref.uns['statools']` -- provenance
-- `section.uns['statools']` -- provenance
+- `obsm['STALocator']` -- the predicted position: map_A on the reference, map_B on the section mapped onto itself
+- `obs['x_map']` -- the predicted x coordinate per reference cell
+- `obs['y_map']` -- the predicted y coordinate per reference cell
+- `obs['mapped']` -- whether that position is within rad_cutoff of a spot
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

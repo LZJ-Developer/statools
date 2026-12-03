@@ -6,9 +6,9 @@
 
 | # | 部件 | 要求 | 现状 |
 | --- | --- | --- | --- |
-| 1 | **typed 函数** | 关键字参数、`Annotated[..., Param(ge=, le=, choices=, description=)]`、默认值与卡片一致 | `stagate`（模板）/ `stalocator` / `stacame`，其余 10 个未包装 |
-| 2 | **`describe()`** | 由签名生成，不接受手写副本；`python -m statools schema --json` 可读 | 已实现，3 个工具在册 |
-| 3 | **`ToolError`** | 52 个既有 slug，带 `fix` 与 `retry_with`；未知码在构造时就报错 | 已实现 |
+| 1 | **typed 函数** | 关键字参数、`Annotated[..., Param(ge=, le=, choices=, description=)]`、默认值与卡片一致 | 14 个入口全部注册 |
+| 2 | **`describe()`** | 由签名与模块常量生成，不接受手写副本；`python -m statools schema --json` 可读 | 已实现，14 个入口在册 |
+| 3 | **`ToolError`** | 每个码都在 `errors.CODES` 且至少一处抛出（`tests.check_codes` 双向比对）；未知码在构造时就报错 | 已实现 |
 | 4 | **叙述层** | docstring 首行是摘要；含 Use when / Not for / Writes | 随 1 一起 |
 | 5 | **可执行示例** | docstring 里的 doctest，秒级完成 | 随 1 一起 |
 
@@ -21,11 +21,32 @@
 
 ```python
 ad = statools.stagate(adata, n_domains=7)      # 有 .obs/.obsm/.layers：就地写回，返回同一个对象
-res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 Result(embedding, denoised, labels, summary, provenance)
+res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 StagateResult(embedding, denoised, labels, summary, provenance)
 ```
 
 不 import anndata：只往传入的对象里写，不从零构造。所以 anndata 不是依赖，
-装了它的人得到熟悉的对象，没装的人拿到 `Result`。
+装了它的人得到熟悉的对象，没装的人拿到该工具的结果类（`StagateResult`、`SearegResult` …，
+由模块常量 `RESULT` 声明，所以页面上的类型名就是 `statools` 导出的名字）。
+
+## 每条事实只有一个来源
+
+契约有三件事要靠代码之外的东西说清楚，它们各自只定义一次：
+
+| 事实 | 唯一来源 | 派生到 |
+| --- | --- | --- |
+| 参数、范围、默认值 | 函数签名 + `Annotated[..., Param]` | `describe()`、`schema`、skill 的参数表 |
+| 这次调用写了哪些槽 | 模块常量 `WRITES`（槽 → {键: 一句话}）；条件输出另列 `OPTIONAL_WRITES` | `describe()` 的 `writes`、skill 的 "What you get"、`publish` 的清理与校验 |
+| 数组形式返回什么 | 模块常量 `RESULT = <dataclass>` | `describe()` 的 `result`、skill 的字段列表 |
+| 包版本 | `statools._version`（安装元数据，回退到 `pyproject.toml`） | `__version__`、`provenance`、插件 manifest、运行记录 |
+
+`WRITES` 是 `@tool` 装饰时就读取的，所以它必须定义在入口函数之前。`publish` 消费同一张表：
+声明了却没写出来的键会当场报错（条件输出必须列进 `OPTIONAL_WRITES`），带工具名前缀却没声明的键
+会被删掉。这样"契约说它写 X"与"代码写了 X"不可能各自演化——上一版从 docstring 解析 `Writes`
+小节，把 stavelo 说明里的"上游的 `layers['velocity']`"当成了它自己的输出，agent 页面因此凭空多了
+三条写入。
+
+参数同理：记录里的 `params` 是唯一一份，每个值旁边带产生它的规则；`provenance["params"]` 是从它
+投影出来的值表（`_record.flat`），不再是同一函数里手写的第二份。
 
 ## 找入口：search 与 list_tools
 
@@ -67,6 +88,18 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 Result(embe
 `references/<tool>.md`（"The tutorial's path"）。现在 14 条齐备；移植与教程不一致的地方
 写在列表末尾，不用"已对齐"盖过去。
 
+## 两处刻意的不同一
+
+- **域标签列的命名。** stagate / stamarker / staligner 共用 `obs['domain']`（旧约定，
+  也是 stamarker 的 `truth_key` 默认值）；stax / stamo / seareg / stacame 写各自前缀的
+  列，stascan 写 `stascan_label`。这不是遗漏的统一：共用列一旦改名，所有已有脚本与
+  `truth_key="domain"` 的调用同时失效；而"写了哪个键"已经由 `WRITES` 一处声明，
+  两套命名不会各自漂移。需要消费者时读 `describe(tool)["writes"]`，不要背键名。
+- **`n_domains` 的类型。** 能交给引擎选数的入口写 `int | None`（stagate / stax /
+  stacame / seareg）；stamarker / staligner / stamapper / stamo 要求显式整数，因为
+  它们的下游（成员分类头、联合划分、参考类词表）需要一个确定的类数。记录里两者都归一为
+  `{value, rule}`，agent 读记录而不是签名来比较不同工具对同一件事的说法。
+
 ## 一次运行在对象上留下什么
 
 ```python
@@ -76,13 +109,14 @@ adata.uns["statools"]["runs"]["stagate"] # 按工具存的历史记录
 ```
 
 - 重跑是幂等的：本次不再产出的键（SEAREG 的 `seareg_motif`、STAVAG 的模块表）会被
-  删掉，不会留着上一次的测量；共享键（`obs['domain']`）只覆盖、不删除，因为名字不指向
-  某个工具。
+  删掉，不会留着上一次的测量；清理覆盖 `obsm` / `obs` / `uns` / `layers` / `obsp` 五个槽。
+  共享键（`obs['domain']`）只覆盖、不删除，因为名字不指向某个工具。
 - 三个工具都往 `obs['domain']` 写，所以顶层 `uns['statools']` 描述的是最近一次运行；
   一个对象上跑过几个工具，各自的记录在 `runs` 里，重跑同一工具时原位替换。
 - `run.manifest.json` 写的是顶层 `record`，不把历史塞进 manifest。
 - 记录里有 `upstream_runs`：`{工具: 那次记录 JSON 的 sha256}`，指向产出这份输入的运行。
-  只存指针，不复制上游记录——链可以一直往回走，体积不随历史增长。
+  只存指针，不复制上游记录——链可以一直往回走，体积不随历史增长。指针必须能解析：上游工具
+  重跑会替换它的记录，指向旧记录的下游指针随之删除，而不是留一个查不到的哈希。
 - `--out` 目录里已经有运行产物（`run.manifest.json`、`results.h5ad` 或 `arrays.npz`）时
   **不覆盖**：这一次写进 `<out>/<UTC 时间戳>/` 并在 stderr 说明。没有这些文件的目录照常复用。
 - 因此把 `--out` 指到工作台为这次运行建的账本目录（`runs/<run-id>/`）下，这次运行的
@@ -121,6 +155,8 @@ raise ToolError("empty_graph", f"median degree {deg} outside [2, 30]",
 
 ## 每工具的完成定义
 
-一个工具算"封装完"= 上面五件齐 + `tests/check_<tool>_api.py` 通过（现有 `check_stagate_api` 54 项、`check_stalocator_api` 79 项、`check_stacame_api` 64 项）。后者至少验证：
+一个工具算"封装完"= 上面五件齐 + `tests/check_<tool>_api.py` 通过。14 个入口各有
+一个，`scripts/ci_local.sh` 用 glob 跑全部（此前只列了三个，其余十一个不在默认路径上，
+等于没人保证它们还符合契约）；每项的条数由脚本自己打印，不抄在这里。它至少验证：
 schema 与签名一致、每类失败码按契约抛出、一次合成数据端到端跑通、provenance
 字段齐全。科学正确性另由 `acceptance.md` 的 L0/L2 保证——**接口测试不替代对拍**。

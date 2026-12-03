@@ -19,9 +19,15 @@ WGSL 在调用时编译成 **SPIR-V**，由 Vulkan 驱动在运行时编译执�
 `python -m statools doctor` 会指名失败项。Python ≥ 3.11。
 
 **状态**：14 个入口都能调用，每次调用都把输入摘要、参数规则与确定性类别写进
-`uns['statools']['record']`。其中 10 个在作者教程的数据和参数上跑出了作者的数字；STALocator、
-STAVelo、STAVAG 的教程本身不印数字，只核对了结构与规模；STAMO 目前只对拍过一步前向与
-host 循环（`check_stamo_loop`），端口还没在教程数据上跑过。逐条证据、缺口与下一步见
+`uns['statools']['record']`。`docs/acceptance.md` 为 14 条各记了一次教程级 L2 运行；其中
+7 条有作者侧的数字可直接对照（教程或论文印出的数、教程提交的输出，或上游重跑）：
+STAGATE、STAligner、STACAME、STAX、STAMarker、STASCAN、STAMapper。差值逐条写在该行，有高有低
+（例如 STAGATE 0.5814 对 0.5147，STAX 0.5143 对教程 0.5763，STAligner 0.6080 对 0.6260，
+STAMarker 0.5124 对 0.5282）。其余 7 条的教程本身不印数字：STALocator、STAVelo、STAVAG 只核对
+结构与规模；STAGE 只印图（参照是上游重跑），STADiffuser、STAMO、SEAREG 的参照是上游重跑或记录值。STAMO 的端口
+自己在 2026-11-30 跑过教程级（同一输入，早停 225/300、7 个域、跨模态 latent ARI
+0.7057）；它与上游同输入运行（0.5029）不是 like-for-like——一次拟合 vs 预训练→FGW→微调、
+log1p peak vs LSI、mclust EEE vs tied GMM、早停轮数不同，只作量级参考。逐条证据、缺口与下一步见
 [移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md)，每个数的复算口径见
 [验收记录](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md)。
 

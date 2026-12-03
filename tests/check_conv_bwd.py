@@ -35,8 +35,8 @@ bottom-right) order and the reference uses the same rule.
 """
 import numpy as np
 
-from tests.check_conv import reference as ref_conv
 from statools.kernels.core import Device, U
+from tests.check_conv import reference as ref_conv
 
 
 # ---------------------------------------------------------------- references
@@ -67,7 +67,7 @@ def ref_dx(x, w, dy, stride, pad):
 
 def ref_dw(x, w, dy, stride, pad):
     """dW by contracting the same padded patches the forward multiply read."""
-    n, hin, win, cin = x.shape
+    n, hin, win, _ = x.shape
     cout, _, kh, kw = w.shape
     oh, ow = out_size(hin, win, kh, kw, stride, pad)
     dyp = dy.reshape(n, oh, ow, cout)
@@ -141,7 +141,7 @@ def run_dx(dev, x, w, dy, shape, stride, pad):
 
 def im2col(x, shape, stride, pad):
     """(M, K) with the forward's k = ic*ksz + t, in float32 like the buffer."""
-    n, hin, win, cin, cout, kh, kw = shape
+    n, hin, win, cin, _, kh, kw = shape
     oh, ow = out_size(hin, win, kh, kw, stride, pad)
     ksz = kh * kw
     xp = np.pad(x, ((0, 0), (pad, pad), (pad, pad), (0, 0)))
@@ -372,7 +372,7 @@ def main_cross(dev, rng):
     a = im2col(x, shape, stride, pad)
     alt = gemm_route(dev, a, dy, (k, cout), k, cout, m, (1, k), (cout, 1))
     e_dw = np.abs(alt - got_dw).max() / np.abs(want_dw).max()
-    print(f"{'dW vs gemm(im2col)':<20} {str(shape):<24} {'':<11} {'':<8} "
+    print(f"{'dW vs gemm(im2col)':<20} {shape!s:<24} {'':<11} {'':<8} "
           f"{'':<10} agrees {e_dw:8.2e}  {'ok' if e_dw < 2e-5 else 'FAIL'}",
           flush=True)
 
@@ -382,7 +382,7 @@ def main_cross(dev, rng):
     alt = gemm_route(dev, g, wred, (mi, cin), mi, cin, kh * kw * cout,
                      (kh * kw * cout, 1), (cin, 1))
     e_dx = np.abs(alt.reshape(got_dx.shape) - got_dx).max() / np.abs(want_dx).max()
-    print(f"{'dX vs gemm(operand)':<20} {str(shape):<24} {'':<11} {'':<8} "
+    print(f"{'dX vs gemm(operand)':<20} {shape!s:<24} {'':<11} {'':<8} "
           f"{'':<10} agrees {e_dx:8.2e}  {'ok' if e_dx < 2e-5 else 'FAIL'}",
           flush=True)
     return max(e_dw, e_dx) / 2e-5
@@ -435,7 +435,7 @@ def fd_witness(rng):
     ex = np.abs(gx - ax).max() / np.abs(ax).max()
     ew = np.abs(gwr - aw).max() / np.abs(aw).max()
     ok = max(ex, ew) < 2e-6
-    print(f"{'finite diff (float64)':<20} {str(shape):<24} {'':<11} {'':<8} "
+    print(f"{'finite diff (float64)':<20} {shape!s:<24} {'':<11} {'':<8} "
           f"{'':<10} dX {ex:8.2e}  dW {ew:8.2e}  {'ok' if ok else 'FAIL'}",
           flush=True)
     return max(ex, ew) / 2e-6

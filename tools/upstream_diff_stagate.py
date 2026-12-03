@@ -86,7 +86,7 @@ def port(xn, coords):
     ep = Epoch(xn, src.astype(np.int32), dst.astype(np.int32), H=512, L=30, seed=7)
     for _ in range(150):
         ep.epoch()
-    return np.asarray(ep.dev.read("z", (len(xn), 30))), int(len(src))
+    return np.asarray(ep.dev.read("z", (len(xn), 30))), len(src)
 
 
 def main() -> int:
@@ -98,8 +98,10 @@ def main() -> int:
     args = ap.parse_args()
 
     if args.side == "compare":
-        a = json.load(open(args.out))["port"]
-        b = json.load(open(args.b))["upstream"]
+        with open(args.out) as fh:
+            a = json.load(fh)["port"]
+        with open(args.b) as fh:
+            b = json.load(fh)["upstream"]
         worst = max(abs(a["centroid_dist"][p][q] - b["centroid_dist"][p][q])
                     for p in range(3) for q in range(3))
         # Upstream stores G; PyG adds the self-loops inside message passing, and

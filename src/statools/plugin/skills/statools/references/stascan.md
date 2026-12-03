@@ -31,7 +31,6 @@
   returns -- the class counts, the train/validation split, the
   epoch trace and the held-out accuracy -- so the object form does not
   lose it.
-- `data.uns['statools']`: the provenance and the run record.
   The array form returns the same arrays in a `StascanResult`.
 
 Measured facts, and what is not claimed
@@ -119,11 +118,11 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StascanResult`: `labels` (ndarray), `class_index` (ndarray), `probabilities` (ndarray), `classes` (ndarray), `history` (dict), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.obs['stascan_label']` -- the predicted class name per spot, for every spot in the input (read off the prior class set)
-- `data.obs['stascan_class']` -- the 0-based index into `classes`
-- `data.obsm['STASCAN_probabilities']` -- the `(n_spots, n_classes)` softmax the label was read from
-- `data.uns['STASCAN_summary']` -- the same summary the array form returns -- the class counts, the train/validation split, the epoch trace and the held-out accuracy -- so the object form does not lose it
-- `data.uns['statools']` -- the provenance and the run record
+- `obs['stascan_label']` -- the predicted class name per spot
+- `obs['stascan_class']` -- the 0-based class index per spot
+- `obsm['STASCAN_probabilities']` -- the (n_spots, n_classes) softmax
+- `uns['STASCAN_summary']` -- the run's summary: split, trace, held-out accuracy
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

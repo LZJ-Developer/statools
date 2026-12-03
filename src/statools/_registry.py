@@ -25,6 +25,11 @@ def tool(fn):
     that drifts.
     """
     spec = describe(fn)
+    if not spec["writes"]:
+        raise RuntimeError(
+            f"{fn.__module__} registers {fn.__name__} without a WRITES table: "
+            "every entry point declares the slots it writes once, next to the "
+            "code that writes them")
     spec["module"] = fn.__module__
     spec["card"] = card_for(fn.__name__).as_dict(not_for_of(spec["doc"]))
     TOOLS[fn.__name__] = spec

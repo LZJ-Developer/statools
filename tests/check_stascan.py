@@ -62,6 +62,7 @@ would be noise. A cost claim below is a flop count, not seconds.
 import os
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 
@@ -292,7 +293,7 @@ class StrideAudit:
     dropping the field is a one-character edit.
     """
 
-    SLOT = {"act": 2, "actg": 2, "mul": 1, "bias": 2}
+    SLOT: ClassVar[dict] = {"act": 2, "actg": 2, "mul": 1, "bias": 2}
 
     def __init__(self, dev):
         self.dev, self.seen, self.bad = dev, [], []
@@ -681,7 +682,7 @@ def keras_case(dev, path=KERAS_H5):
     kw)`` and only the real file proves the shapes it produces.
     """
     try:
-        import h5py  # noqa: F401, PLC0415
+        import h5py  # noqa: F401
     except ImportError:
         print("\nreal Keras weights: SKIPPED (no h5py; "
               "`uv run --with numpy --with wgpu --with h5py`) -- not a pass")

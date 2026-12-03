@@ -36,7 +36,7 @@ import time
 import numpy as np
 
 from statools.kernels.core import Device
-from statools.kernels.stacame import STRIDE_SLOT, Discriminator, MMD
+from statools.kernels.stacame import MMD, STRIDE_SLOT, Discriminator
 
 MULTS = np.array([0.25, 0.5, 1.0, 2.0, 4.0])
 

@@ -127,6 +127,50 @@ def select_hvg(counts, k: int, flavor: str = "seurat",
     return np.sort(idx).astype(np.intp)
 
 
+def hvg_matrix(counts, k, flavor: str = "seurat",
+               target_sum: float = TARGET_SUM, *, whole: bool = False
+               ) -> tuple[np.ndarray, np.ndarray]:
+    """``(model_matrix, gene_indices)``: normalise and subset in upstream's order.
+
+    The order is not a preference, and it is not the same for every tool:
+
+    * ``whole=False`` (stamarker, stage, stadiffuser, stagate): rank HVGs on
+      the raw counts, subset, then normalise the subset -- upstream's
+      ``dataset.py``.
+    * ``whole=True`` (stax): rank on the raw counts, normalise the **whole**
+      matrix, then subset -- ``process_adata``. Normalising the subset instead
+      divides by a smaller library total and is a different matrix.
+
+    Both were four byte-identical copies with the same ``too_few_hvgs``
+    refusal spelled out inside each; the copies are how a fifth tool acquires
+    a fifth order.
+    """
+    x = np.asarray(counts, np.float32)
+    idx = select_hvg(x, int(k), flavor, target_sum)
+    if flavor == "seurat_v3" and not whole:
+        matrix = normalise(x[:, idx], target_sum)
+    else:
+        matrix = normalise(x, target_sum)[:, idx]
+    return np.ascontiguousarray(matrix), idx
+
+
+#: Spellings a label column uses for "no label". One set, because the same CSV
+#: read by two tools must not produce two domains: stamapper treated "none" and
+#: "N/A" as missing while stamarker and stax scored them as real classes, so an
+#: ARI depended on which tool read the column.
+BLANK_LABELS = frozenset({"", "nan", "NaN", "None", "none", "NA", "N/A"})
+
+
+def as_labels(column) -> np.ndarray:
+    """One string per row, from a pandas Series or a plain array.
+
+    ``astype(str)`` is the contract's own step, not an optimisation: an int
+    label array and its string form digest differently, and a downstream
+    tool that compares the two sees a different partition input.
+    """
+    return np.asarray(getattr(column, "values", column)).astype(str)
+
+
 def _seurat_v3(x, k: int) -> np.ndarray:
     try:
         import scanpy as sc
@@ -306,12 +350,12 @@ def prepare(
     accident.
     """
     x, coords, genes = _unpack(data, spatial_key)
-    idx = select_hvg(x, n_hvg, hvg_flavor, target_sum)
-    counts = np.ascontiguousarray(x[:, idx])
     # normalise the **full** matrix, then subset -- upstream's order
     # (`normalize_total` -> `log1p` -> HVG -> subset). Normalising the subset
     # instead divides by a different row total and is a different matrix.
-    x = normalise(x, target_sum)[:, idx]
+    raw = x
+    x, idx = hvg_matrix(raw, n_hvg, hvg_flavor, target_sum, whole=True)
+    counts = np.ascontiguousarray(raw[:, idx])
     if scale:
         from scanpy.preprocessing import scale as sc_scale
 

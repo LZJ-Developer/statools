@@ -5,11 +5,73 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **每条契约事实只有一个来源。** 输出的 `result` 与 `writes` 不再从 docstring 解析：
+  每个工具在模块里声明 `RESULT = <结果类>` 与 `WRITES = {槽: {键: 一句话}}`，
+  `describe()` 与 `_state.publish` 消费同一张表。声明了却没写出来的键会让发布失败，
+  带工具名前缀却没声明的键会被清理——契约与写入不可能各自演化。上一版从散文解析，
+  把 stavelo 说明里的"上游的 `layers['velocity']`"当成了它自己的输出，agent 页面因此
+  多了三条不存在的写入。
+- 运行记录的 `params` 是唯一一份（值 + 规则）；`provenance["params"]` 由 `_record.flat`
+  从它投影，不再是同一函数里手写的第二份裸值表。`_record.build` 拒绝裸值。
+- 版本只有一个来源（`statools._version`：安装元数据，回退到 `pyproject.toml`）；
+  十四个模块内的 `_package_version` 副本删除，未安装 checkout 上记录不再写 `0+unknown`。
+- 清理覆盖 `obsm`/`obs`/`uns`/`layers`/`obsp` 五个槽，不再漏掉 layer 输出；空标签
+  集合统一为 `_prep.BLANK_LABELS`（`none`/`N/A` 也算缺失）；`_as_labels`、HVG+归一化
+  顺序、半径图的拒绝与重试各收成一份实现。
+- `python -m statools acceptance` 的文本输出补上证据指针；删掉永远不可能命中的类别检查
+  （`Fidelity` 在 import 时已拒绝非法类别）。
+
+- 按编码规范迭代的第一轮（《CLAUDE.md》「编码规范」）：
+  - `stamapper` 从 1,810 行的单文件拆成包：`__init__`（入口，368 行）、`_input`、
+    `_features`、`_train`、`_pipeline`（summary / provenance）、`_record_params`、
+    `_write`、`_contract`（Result 与 WRITES）、`_notes`（常量与实测说明）。
+    入口体从 430 行降到约 250 行，summary 与记录各自成函数。行为不变：
+    `check_stamapper` 0.08x 条差、`check_stamapper_api` 126/126、单元 451 条全过。
+  - `stascan` 从 1,253 行的单文件拆成包：`__init__`（入口，381 行）、`_input`（图像与
+    先验契约）、`_frame`（裁剪与最近邻重采样）、`_split`（按类划分）、`_weights`、
+    `_train`、`_readout`、`_record_params`、`_write`、`_contract`、`_notes`。
+    行为不变：`check_stascan` 0.37x 条差、`check_stascan_api` 113/113、宿主测试全过。
+  - 另外五个入口同样拆包，旧的单文件删除：`stavelo`（1,142 → 入口 387）、
+    `stamarker`（1,015 → 472）、`staligner`（1,003 → 386）、`stage`（976 → 417）、
+    `stax`（918 → 434）。每个包沿用同一组职责：`_notes`（长说明 + 常量）、`_contract`
+    （Result 与 WRITES）、`_record_params`（延迟导入入口的规则表）、`_input`/`_features`
+    （输入、预处理与图）、`_train`、`_readout`、`_write`。包内最大文件 472 行。
+    纯搬运：stamarker 与 stage 的 `.pyc` 比对显示除 `_params_record` 的延迟入口查询外，
+    代码对象逐字节一致。差分检查 `check_stavelo` 5.29e-07、`check_stamarker` 1.71e-06、
+    `check_staligner` 1.13e-07、`check_stage` 3.59e-03、`check_stax` 8.47e-07
+    （还有 `check_stax_steps` 0.00e+00）；API 检查 90/90、108/108、113/113、90/90、
+    99/99；宿主测试 21/21、28/28、23/23、18/18、30/30。`staligner` 的 API 检查断言
+    包 `__doc__` 含实测数字，`__init__` 因此把 `_notes` 的那份说明接到自己的短说明前，
+    不复制第二份。
+  - 内核层十个模块同样拆包（`kernels/core.py` 仍是文档化例外）：`stamo`（2,925 →
+    最大 457）、`stadiffuser`（2,732 → 437）、`stamapper`（2,261 → 457）、`seareg`
+    （1,639 → 367）、`stalocator`（1,433 → 316）、`gw`（667 → 311）、`stavag`
+    （658 → 138）、`seareg_gate`（584 → 178）、`stacame`（552 → 276）、
+    `stascan_net`（542 → 411）。WGSL 字符串按段集中到 `_shaders_a/_b/...`，`SHADERS`
+    与 `attach` 只定义一次；超大的 `Step`、`LightGCN`、`Autoencoder` 按方法组拆成
+    build/forward/backward mixin，主类保留 `__init__` 与编排方法——`set(dir(cls))`
+    与全部签名和拆分前一致。行为验收：`check_stamo` 0.31x、`check_stadiffuser`
+    0.38x、`check_stamapper` 0.08x、`check_seareg` 1e-07 级、`check_stalocator`
+    0.13x、`check_gw`、`check_seareg_gate`、`check_stacame` 0.50x、`check_stascan`
+    0.37x 条差全过；API 检查 129/129、126/126、96/96、80/80、118/118、72/72、
+    113/113；`check_stavag` 因缺 `STAVAG_SRC` 跳过，未伪造通过。`stamo` 的
+    `_spatial_edges` 改为经 `_graph_host` 模块属性调用，`tools/profile_stamo_step.py`
+    的计时补丁仍能命中。
+  - `_device_name` 在九个工具里逐字复制，合并为 `statools._device.device_name`；
+    seareg 原来的 `except Exception: return "wgpu"` 一并去掉——名称查询不该吞错。
+  - 分层检查与 agent 契约扫描改为把「工具包」当作工具模块（`stamapper/__init__.py`），
+    不再只认 `*.py`。
+  - ruff 固定为 0.17.6（`pyproject.toml` 的 dev 组与 `scripts/ci_local.sh` 同一版本），
+    全仓 `ruff check src tests tools` 清到 0 告警：未用解包、`dict()`、多余 noqa、
+    隐式字符串拼接、裸 `except`、`open()` 无上下文等逐条修掉。此前告警随 ruff 版本漂移，
+    「干净」没有确定含义。
+
 ### Added
 
-- 输出契约现在**机器可读**：`describe()` 从结果 dataclass 发射 `result`（字段名与
-  类型），并从 docstring 的 `Writes` 段发射 `writes`（`obs`/`obsm`/`layers`/`uns`
-  的键与目标对象）。skill 的每个工具页新增 `## What you get`，agent 不必解析散文
+- 输出契约**机器可读**：`describe()` 发射 `result`（字段名与类型）与 `writes`
+  （槽与键）。skill 的每个工具页新增 `## What you get`，agent 不必解析散文
   才知道一次调用会留下什么。
 - 每张卡片新增 `fidelity`：与上游的保真类别（`exact` / `close` / `within_spread` /
   `structural` / `partial`）、一句结论和 `docs/acceptance.md` 的证据指针；
@@ -17,6 +79,9 @@
 - run record 的 `environment` 补上 `wgpu` 版本，以及本次实际导入的可选引擎版本
   （scanpy / scikit-misc / pymclustR / scikit-learn / lightgbm / h5py / anndata /
   pandas / scipy）。同一输入换环境后摘要变了，记录能指出是哪一个。
+- 运行记录的血缘现在是函数而不是参考对象的状态：多段工具共用的 provenance 不再把
+  上一段的 `upstream_runs` 带进下一段；上游工具重跑后，指向被替换记录的指针会被删除
+  而不是留下一个查不到的哈希。
 - `tests/check_chains.py`：两条可执行的组合链（跨物种对齐 → 标记基因；域 →
   标记基因），并断言第二条记录通过输入摘要指向前一条的 `upstream_runs`。
 
@@ -112,6 +177,35 @@
   `RAISED`，`tests/check_codes.py` 的双向检查不变：抛了没声明、声明了没抛，
   都失败。
 
+### Fixed
+
+- `stacame` 的物种特异块现在按物种各占一段列：上游是
+  `specific_start_col = n_homo_genes + sp_idx * max_specific_genes`，块宽是
+  `n_homo + max_spec * n_species`。移植版此前丢掉 `sp_idx`，所有物种的特异基因写进
+  同一段列、后半恒为零，再交给 `scale`/PCA；两物种时总宽度碰巧相等，所以从不报错。
+  三物种时还会少一整个物种的宽度。**该修复改变 STACAME 的所有 ARI**，L2 数字在重测后
+  更新；受影响的旧数字保留在 `docs/acceptance.md` 的历史说明里。
+- `stacame` 的联合步在 `resample_mmd=True`（工具自己的路径）下，MMD 的梯度被散射到
+  **第一次抽样**的行上：损失值按本轮抽到的行算，`srow` 读的 `i1_k`/`i2_k` 索引缓冲却
+  只在构造时上传过一次，此后每轮都是首轮的索引。训练照样收敛，损失看不出异常，只有
+  索引缓冲能暴露它。现在每轮重抽样后把索引写回（`JointStep._set_rows`），
+  `tests/check_stacame_step.py` 的 `check_resample` 逐步比对缓冲与本轮 `mmd_pairs`，
+  并断言抽样在轮次之间确实变了。L2 驱动不重抽样，0.111 那一批数字不受影响。
+- `stavelo` 的两处邻域平均不再展开 `n x n`：观测矩（`_moments`）和
+  `_fit_summary` 的邻域均值都改为沿边表逐基因累加（`_edge_sum`，内部 float64）。
+  稠密版在 3,430 spot 时是 47 MB float32 加一份 n² 的 float64 `bincount`，在
+  61,605 spot 时要 45 GB（n² 的 float64 索引数组加 float32 矩阵），实测直接跑不动；边表版同规模（1,000 基因、37 万条边）
+  6.1 s、峰值 RSS 1.27 GB。数值随之与驱动的 sparse float64 对到 float32 舍入
+  （教程切片上最大 |差| 1.1e-5，量级到 1.2e2），STAVelo 的拟合从
+  0.649/0.932/0.606 变为 0.655/0.943/0.612（驱动 0.660/0.942/0.618），
+  `docs/acceptance.md` 的 STAVelo 一行已按复测结果更新。
+- `stamarker` 的单成员路径不再为 `n_members=1` 先建 `n x n` 的共联矩阵：结果只用到
+  成员自己的划分，矩阵随即被丢弃（61,605 spot 时是 30 GB float64）。多成员路径仍需
+  这个矩阵交给 sklearn 的 average linkage，规模上限不变。
+- `stacame` 的 run record 现在记下解析后的 MMD 块大小（`mmd_batch`）：它是最小切片的
+  spot 数（教程的调用方式，T4 是 986），不是上游默认的 2,048；这个值决定了
+  `(own, rest)` Gram 的宽度，此前没有出现在记录里。
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
@@ -150,8 +244,10 @@
 - STAMapper head 的 attention dropout 反向：梯度先乘 mask 是对的，但 softmax 的
   Jacobian 之前拿了 dropout **之后**的系数。dropout 在 softmax 之后，Jacobian 必须用
   原概率；用 mask 后的 `ATm` 会让 attn_drop=0.6 的训练退化（0.6 → 0.5183、0.3 → 0.7621、
-  0 → 0.8554）。改用 `AT` 后默认配置回到 **0.8379 / 0.5560**（dropout=0 为
-  0.8642 / 0.6153，上游 0.86495 / 0.59467）。
+  0 → 0.8554）。改用 `AT` 后这次对照里默认配置测得 **0.8379 / 0.5560**（dropout=0 为
+  0.8642 / 0.6153，上游 0.86495 / 0.59467）。这组默认配置的数没有写进
+  `docs/acceptance.md`；验收记录里的当前口径仍是 dropout=0 的数，默认配置没有进入该记录
+  （2026-12-03 核对）。
 - `tools/run_l2_stadiffuser.py` 子采样后按子采样自身的最近邻间距重算半径。此前沿用
   教程的 150，500 spots 时 median degree 1，图构建报 `empty_graph`；改后半径 276、
   median degree 2，冒烟跑通。
@@ -197,7 +293,7 @@
 - `STATOOLS_EVENT_LOG` 与 `tools/ttfsc.py`：包自己的调用日志，以及"到达第一次成功运行
   用了几轮"（TTFSC）的读数；`--write-task` 生成一次冷启动测量的工作目录。
 - `src/statools/recipes/` 补齐到 14 条：每条入口自带它的教程调用序列，渲染进 skill 的
-  "The tutorial's path"，并把与教程不一致的地方写在末尾（stamo 的教程级运行跑的是上游包、
+  "The tutorial's path"，并把与教程不一致的地方写在末尾（stamo 的教程级基线跑的是上游包、
   stadiffuser 在 denoiser 之后停等）。
 - `seareg` / `stacame` / `stalocator` 补 `_record.build`：14 个入口全部写出
   `run.manifest.json`，就地运行与 CLI 一致。
@@ -253,8 +349,10 @@
 - STAMapper 特征归一化保持上游 `normalize_default(target_sum=None)`（各 block 中位数后
   log1p，再逐基因 z-score）。1e4 的消融（整图 0.4362、2,000 步 0.8316）是在旧哨兵协议下
   测的，未在新协议下重测，不再当作当前差距。
-- 文档按评审（GitHub issue #1）F4 更正（`docs/acceptance.md`、`PORTING.md`）：STAMO 的教程级运行执行的是
-  上游 torch 包，是上游基线，不是端口在教程规模上的证据；端口教程级 L2 列为未跑。
+- 文档按评审（GitHub issue #1）F4 更正（`docs/acceptance.md`、`PORTING.md`）：截至 2026-11-29 的教程级
+  运行执行的是上游 torch 包，是上游基线，不是端口在教程规模上的证据，端口教程级 L2 当时列为未跑。
+  这一状态已被 2026-11-30 端口自己的教程级运行取代（见上方「STAMO 的教程级 L2 改由端口自己跑通」，
+  2026-12-03 核对）。
 - README 对外链接改为绝对 URL；包元数据指向本仓库的 Homepage/Source/Issues/Documentation/Changelog。
 - `statools run --out` 不再静默覆盖已有运行：目录里已有 `run.manifest.json`、`results.h5ad`
   或 `arrays.npz` 时写进 `<out>/<UTC 时间戳>/` 并在 stderr 说明；都不存在的目录照常复用。

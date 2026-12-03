@@ -8,14 +8,14 @@ input without changing any number the L2 driver compares.
 """
 import numpy as np
 
-from statools.seareg import (
+from statools.seareg._input import (
     _block_adjacency,
     _coo,
     _filter_peaks,
     _interval,
-    _readout,
-    _Sampler,
 )
+from statools.seareg._readout import _readout
+from statools.seareg._train import _Sampler
 
 
 def test_interval_accepts_the_three_spellings():
@@ -117,7 +117,7 @@ def test_readout_is_row_normalised_then_projected():
 
 # ------------------------------------------------------------ multislice
 from statools.errors import ToolError
-from statools.seareg import (
+from statools.seareg._multislice import (
     _CSR,
     _multislice_spatial,
     _selected_shards,

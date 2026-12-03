@@ -120,8 +120,6 @@ def _dispatch(cmd: str, rest: list[str]) -> int:
         # in docs/acceptance.md; this is the one query an agent or a reviewer
         # runs to see which claims are exact, which are inside a spread, and
         # which are structural or partial.
-        from statools._cards import Fidelity
-
         rows = [{"tool": tid, **TOOLS[tid]["card"]["fidelity"]}
                 for tid in sorted(TOOLS)]
         if "--json" in rest:
@@ -130,12 +128,12 @@ def _dispatch(cmd: str, rest: list[str]) -> int:
         else:
             width = max(len(r["tool"]) for r in rows)
             for row in rows:
+                # The evidence pointer is the command's reason to exist: an
+                # agent that sees "close" has to reach the numbers behind it.
+                # The class itself needs no re-check here -- Fidelity refuses
+                # an unknown one at import, so a bad row cannot exist.
                 print(f"{row['tool']:<{width}}  {row['class']:<14}  "
-                      f"{row['note']}")
-        bad = [r["tool"] for r in rows if r["class"] not in Fidelity.CLASSES]
-        if bad:
-            print(f"no fidelity class: {', '.join(bad)}", file=sys.stderr)
-            return 1
+                      f"{row['note']}  [{row['evidence']}]")
         return 0
     if cmd == "schema":
         which = rest[0] if rest else None

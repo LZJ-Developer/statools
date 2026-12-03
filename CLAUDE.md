@@ -45,7 +45,7 @@ Rules of use:
 - The MCP tools are deferred: load their schemas first with
   `ToolSearch("select:mcp__codebase-memory__search_graph,...")`.
 - Names repeat across modules (`select_hvg` exists in `prep.py` and in
-  `kernels/stavag.py`). Copy the full `qn` from `search_graph` when calling
+  `kernels/stavag/`). Copy the full `qn` from `search_graph` when calling
   `get_code_snippet` or `trace_path`; a short name can resolve to the wrong
   symbol.
 - `kernels/core.py` is the largest file (2.6k lines) and `tools/` is excluded
@@ -87,7 +87,7 @@ python -m tests.check_epoch                     # one L0 differential check (nee
 python -m tests.check_all                       # every tests/check_*.py, 900 s each
 python -m tests.check_all --only conv 6         # substring filter + timeout override
 
-uvx ruff check src tests tools                  # lint (ruff is not installed in .venv)
+uvx ruff@0.17.6 check src tests tools            # lint (the version ci_local pins)
 ./scripts/ci_local.sh                           # lint + unit + contract checks (~minutes)
 ./scripts/ci_local.sh --full                    # also every L0 differential (~15 min)
 ```
@@ -240,3 +240,49 @@ size the paper ran it.
 - The package is 0.x: renaming public functions is allowed, but once something
   is used it follows NEP 23 (two minor releases of `DeprecationWarning` with
   `stacklevel` set).
+
+## 编码规范
+
+计划阶段以理想架构为目标：先明确目标、领域边界、模块职责、依赖方向和数据流，再进入编码；
+不因短期实现便利牺牲整体设计。设计要完整，实现要克制——不做推测性抽象，抽象延迟到第二个
+真实用例出现时才引入，单一场景直接实现。
+
+1. **架构与领域优先**：计划阶段以理想架构为目标，明确业务目标、领域边界、模块职责、依赖
+   方向和数据流，形成符合领域规律、面向长期维护且可持续演进的设计后再进入编码。
+2. **追求优雅的代码模块**：模块高内聚、低耦合，用精简稳定的接口封装内部复杂度；按单一
+   职责拆分，单个文件不超过 500 行，接近上限时先重构模块边界。本仓库的已知例外是
+   `kernels/core.py`（设备层，约 2.6k 行）：改动触到它时优先抽子模块，不要继续往里堆。
+3. **保持边界与数据流清晰**：协议模型、领域模型、持久化模型和视图模型不得相互泄漏；数据
+   在边界处完成校验和独立转换，不跨层共享可变状态。本仓库的对应边界是
+   `/<tool>.py`（输入校验、预处理、写回）与 `kernels/<tool>.py`（设备计算）；`Result`
+   是返回契约，`uns['statools']` 是持久化契约，二者不互相借用字段。
+4. **安全与隔离默认开启**：功能按多租户、多用户场景设计，明确认证、授权和数据隔离边界；
+   最小权限；外部输入一律视为不可信，敏感信息不得进入代码、日志或响应。本仓库没有服务端
+   身份层，对应要求落在：输入在入口校验（`ToolError` + 已声明的 code）、记录里不写本机
+   绝对路径和凭据、日志与 `provenance` 不含输入数据内容。
+5. **面向并发与故障设计**：后端考虑幂等性、竞态、事务边界、超时、取消、重试、背压和资源
+   释放；不用无边界重试、吞错或隐式共享状态掩盖问题。在本仓库：重跑必须幂等
+   （`_state.publish` 的清理与逐工具记录）、失败分 `refused`/`failed` 且带 `retry_with`、
+   设备缓冲显式 `release()`（见 stadiffuser 小批量路径的记录）。
+6. **保障完整前端体验**：前端控制渲染成本、异步状态和并发请求，保持清晰的 UI 结构；用户
+   流程覆盖加载、空状态、错误、重试、反馈和可访问性。本仓库不含前端；对外呈现是
+   `python -m statools skill` 渲染出的 agent 页面，改动注册表后必须重新渲染并 `--check`。
+7. **复用稳定的业务语义**：优先复用已有模块和能力，但不因代码外形相似而过早抽象；确需
+   重复时注释说明其独立演进或暂不抽象的原因。新增依赖前先核查现有依赖能否满足（本仓库
+   运行时只有 numpy + wgpu，其余见 `[knn]` 等可选项），不得臆断已有库缺少功能；确需引入
+   时选成熟维护的库，不重复实现通用功能。
+8. **为未来维护者保留上下文**：非显然的设计决策、兼容约束、已知缺陷和临时方案，必须记录
+   原因、影响范围、潜在风险及移除条件；技术债关联可追踪任务，关键架构决策同步到 ADR，
+   不留缺少上下文的 `TODO`。
+9. **确保变更可验证、可观测、可回滚**：每项改动行为可测试、运行状态可观测、故障可定位，
+   兼顾向后兼容和回滚路径；错误与日志保留诊断上下文，但不泄露敏感信息。
+10. **删除优于兼容**：内部路径重构时直接删除过时实现，不新增兼容层、deprecated shim 或
+    双写逻辑。对外契约（`@tool` 签名与 schema、`Result` 字段、`uns['statools']` 记录
+    形状、skill 页面）的兼容性按协议契约单独评估——这是一条合同义务，不是迁就旧代码；
+    已发布并被使用的公开函数仍按上文 NEP 23 的两版弃用期处理。
+
+可测试性不是测试阶段单独创造出来的能力，而是软件架构赋予测试系统的能力。与其不断增强
+检测系统，不如从源头设计出更容易被检测的系统：逻辑与界面（或设备）分离后，测试直接构造
+状态、执行一次更新、断言结果，不必起浏览器、截图、再让模型看图判断。本仓库的对应做法是
+`tests/quick` 的无设备单元层与 `tests/check_*` 的 float64 参考实现；纯函数优先，设备层
+只保留"真起 GPU 才能看"的部分。

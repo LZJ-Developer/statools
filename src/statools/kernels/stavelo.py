@@ -19,7 +19,7 @@ message pass, its backward and the attention path exist once.
 """
 import numpy as np
 
-from statools.kernels.core import Device, Graph, fbits, U
+from statools.kernels.core import Device, Graph, U, fbits
 
 
 class Veloc:

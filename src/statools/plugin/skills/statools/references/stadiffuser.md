@@ -241,7 +241,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `radius` -- 1.1--3 x the measured `nn_p50`; aim 1.5--2.5.
 - `n_epochs` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py: 30 epochs is its default; at 2,000 the port's median per-gene recon Pearson is 0.111 against the authors' 0.100 and a PCA(32) ceiling of 0.132; stadiffuser/cli.py --autoencoder-max-epochs defaults to 500.
 - `n_denoise_steps` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py measured loss 1.3336 -> 0.2793 in 100 steps, against a predict-zero score of ~1.003; stadiffuser/cli.py --denoiser-max-epochs defaults to 1000.
-- `n_sampling_steps` -- no computable basis; name the evidence: DDPMScheduler(num_train_timesteps=1000) is the tutorial's scheduler, and pipeline.simulate iterates its timesteps; kernels/stadiffuser.py set_timesteps: 1000 // n, descending.
+- `n_sampling_steps` -- no computable basis; name the evidence: DDPMScheduler(num_train_timesteps=1000) is the tutorial's scheduler, and pipeline.simulate iterates its timesteps; kernels/stadiffuser/ set_timesteps: 1000 // n, descending.
 - `n_hvg` -- no computable basis; name the evidence: the tutorial h5ad already carries 3,000 HVGs; tools/run_l2_stadiffuser.py prepares 3,000 with stagate._prepare(..., 'seurat'); the L2 row's 0.111 is a 3,000-gene number.
 - `hvg_flavor` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py calls _prepare(..., 'seurat'); the tutorial's h5ad arrives already subset to 3,000 HVGs.
 - `division` -- no computable basis; name the evidence: stadiffuser/cli.py --new-spatial-division defaults to 125; tools/run_l2_stadiffuser.py quantizes with division 125 and prints the largest code against pos_enc's 1000 rows.
@@ -252,13 +252,13 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StadiffuserResult`: `latent` (ndarray), `sampled_latent` (ndarray), `recon` (ndarray), `sampled` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict), `query` (dict | NoneType).
 **AnnData form** writes:
 
-- `data.obsm['STADIFFUSER']` -- the `(n_spots, 32)` sampled latent
-- `data.obsm['STADIFFUSER_latent']` -- the `(n_spots, 32)` autoencoder latent the denoiser trained on
-- `data.layers['STADIFFUSER_sampled']` -- the sampled expression at the input's width; columns outside the selected HVG set are NaN, because the models cover only that set. This is a fresh draw, not a denoised copy of `data.X`
-- `data.layers['STADIFFUSER_recon']` -- the autoencoder's reconstruction, at the input's width with the same NaN rule
-- `data.uns['STADIFFUSER_summary']` -- the same summary the array form returns -- both loss traces, the in-sample recon Pearson, the graph statistics and what is model-inferred
-- `data.uns['STADIFFUSER_query']` -- the coordinates, the fresh latent draw and the decoded expression at those points, with the query graph's statistics. It is a draw, not measured expression at those points
-- `data.uns['statools']` -- the provenance and the run record
+- `obsm['STADIFFUSER']` -- the (n_spots, 32) sampled latent.
+- `obsm['STADIFFUSER_latent']` -- the (n_spots, 32) autoencoder latent the denoiser trained on.
+- `layers['STADIFFUSER_sampled']` -- the sampled expression at the input's width; columns outside the HVG set are NaN.
+- `layers['STADIFFUSER_recon']` -- the autoencoder's reconstruction, at the input's width with the same NaN rule.
+- `uns['STADIFFUSER_summary']` -- both loss traces, the in-sample recon Pearson, the graph statistics and the evidence labels.
+- `uns['STADIFFUSER_query']` -- the fresh latent draw and the decoded expression at the query coordinates.
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

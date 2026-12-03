@@ -18,6 +18,10 @@ just the optimizer. The full 500-epoch tutorial is a different question -- it
 is checked by ``tools/run_l2_seareg.py`` against the shipped history table.
 
     python -m tests.check_seareg_multislice [--data DIR] [--epochs 2]
+
+The dataset root is resolved through ``tools/_data.py`` (``STATOOLS_DATA``,
+then ``tools/.data_root``); if the tutorial counts are absent the check prints
+what is missing and exits 77 (SKIP).
 """
 from __future__ import annotations
 
@@ -30,26 +34,47 @@ import numpy as np
 
 from statools import seareg
 
-DEFAULT = Path("/disk1/dabiao/axiomics-projects/viewer-datasets")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from _data import data as data_path
+
+from tests import SKIP
+
 REL = "tutorial/seareg/Embryo_multislice/counts.h5ad"
 # Driver log, printed to 6 decimals.
 WANT = {1: (0.680126, 32.970), 2: (0.555086, 3.401)}
 TOL = 1e-6
 
 
+def _dataset_root(arg):
+    if arg is not None:
+        return Path(arg)
+    try:
+        return Path(data_path())
+    except SystemExit as exc:
+        print(f"SKIP: {exc.code}")
+        raise SystemExit(SKIP) from None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", type=Path, default=DEFAULT)
+    ap.add_argument("--data", type=Path, default=None,
+                    help="dataset root (default: STATOOLS_DATA / tools/.data_root)")
     ap.add_argument("--epochs", type=int, default=2)
     args = ap.parse_args(argv)
 
+    counts = _dataset_root(args.data) / REL
+    if not counts.exists():
+        print(f"SKIP: missing {counts}")
+        print("SKIP: configure STATOOLS_DATA or write tools/.data_root")
+        raise SystemExit(SKIP)
+
     import anndata as ad
 
-    a = ad.read_h5ad(args.data / REL)
+    a = ad.read_h5ad(counts)
     t0 = time.time()
     res = seareg(
         a, slice_key="sample_id", n_domains=7, n_epochs=args.epochs,
-        dim=64, seed=1234, lr=1e-3, decay=1e-3,
+        latent_dim=64, seed=1234, lr=1e-3, decay=1e-3,
         spatial_weight=0.3, spatial_neighbors=4, shards=10, pn_r=5,
         updates_per_epoch=20, slice_shards=[10, 10, 20, 20],
         gate_permutations=1000,

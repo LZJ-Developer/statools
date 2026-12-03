@@ -44,6 +44,7 @@ import numpy as np
 from statools.kernels.core import Device
 from statools.kernels.stalocator import Discriminator, JointStep, OTPlan, SlicedW
 
+
 # ------------------------------------------------------------------ helpers
 def relerr(a, b):
     a = np.asarray(a, np.float64).ravel()
@@ -260,7 +261,7 @@ def disc_case(rows, dev):
     # the same generator term evaluated against the PRE-step D: how far the
     # step moves the score and the generator's input gradient
     Ff = ref["Ff"]
-    ypre, dzpre = gan_ref(Ff["z"], -1, True, np.float64)
+    _, dzpre = gan_ref(Ff["z"], -1, True, np.float64)
     spre = Ff["s"]
     dspre = dzpre * ((spre >= -np.float64(50)) & (spre <= np.float64(50)))
     bpre = bwd_ref(xf, ref["P"], Ff, dspre, np.float64)

@@ -1,7 +1,9 @@
 """Arithmetic or launch: how much of an epoch is FLOPs and how much is the
 cost of submitting a dispatch at these shapes?"""
 import time
+
 import numpy as np
+
 from statools.kernels.stagate_epoch import Epoch
 from tools.run_stagate import graph
 

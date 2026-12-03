@@ -146,13 +146,13 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StamarkerResult`: `labels` (ndarray), `member_labels` (ndarray), `embeddings` (ndarray), `saliency` (ndarray | NoneType), `gene_index` (ndarray), `markers` (dict), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.obs['domain']` -- the consensus domain id per spot, 0-based
-- `data.obsm['STAMarker_member_labels']` -- `(n_spots, n_members)`, each member's partition, in member order
-- `data.obsm['STAMarker_members']` -- `(n_spots, n_members*30)`, the member embeddings concatenated in member order
-- `data.layers['STAMarker_saliency']` -- the mean relu-clipped saliency at the input's width; columns outside the selected HVG set are NaN, because no member's classifier covers them
-- `data.uns['STAMarker_markers']` -- `{domain: [gene label, ...]}`; gene labels when the object carries `var_names`, column indices otherwise
-- `data.uns['STAMarker_summary']` -- the same summary the array form returns -- every member's ARI, the consensus ARI, the domain sizes, the marker counts, the marker loss, and each member's classifier argmax class counts -- so the object form does not lose it
-- `data.uns['statools']` -- provenance
+- `obs['domain']` -- the consensus domain id per spot, 0-based
+- `obsm['STAMarker_member_labels']` -- each member's partition, (n_spots, n_members)
+- `obsm['STAMarker_members']` -- the member embeddings concatenated in member order, (n_spots, n_members*30)
+- `layers['STAMarker_saliency']` -- the mean relu-clipped saliency at the input's width (NaN outside the HVGs)
+- `uns['STAMarker_markers']` -- {domain: [gene label, ...]}; column indices when the object carries no var_names
+- `uns['STAMarker_summary']` -- the summary the array form returns
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

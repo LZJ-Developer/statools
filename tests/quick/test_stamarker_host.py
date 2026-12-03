@@ -196,8 +196,9 @@ def test_one_member_is_its_own_consensus():
     labels = np.array([[1, 1, 0, 0, 2, 2]])
     consensus, agree = _consensus(labels, 3)
     assert consensus.tolist() == labels[0].tolist()
-    assert agree.shape == (6, 6)
-    assert agree[0, 1] == 1.0 and agree[0, 2] == 0.0
+    # nothing to co-associate: building the n x n matrix for a single member
+    # is 30 GB at 61,605 spots for a value the caller discards
+    assert agree is None
 
 
 def test_two_identical_members_keep_their_partition():
@@ -207,7 +208,10 @@ def test_two_identical_members_keep_their_partition():
         return
     labels = np.array([[0, 0, 0, 0, 1, 1, 1, 1],
                        [0, 0, 0, 0, 1, 1, 1, 1]])
-    consensus, _ = _consensus(labels, 2)
+    consensus, agree = _consensus(labels, 2)
+    # the co-association: identical members -> both rows agree entirely
+    assert agree.shape == (8, 8)
+    assert agree[0, 3] == 1.0 and agree[3, 4] == 0.0
     # Agglomerative label ids are arbitrary; the partition is what it claims.
     assert len(set(consensus[:4].tolist())) == 1
     assert len(set(consensus[4:].tolist())) == 1

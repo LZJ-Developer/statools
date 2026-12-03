@@ -317,14 +317,19 @@ def check_input_refusals(V):
         V.claim("fewer than 100 spots raises too_few_spots", False)
 
     three = np.column_stack([data["coords"], np.zeros(225)])
+    res3 = _run({"x": data["x"], "coords": three})
+    V.claim("a three-column frame takes the 3-D positional encoding",
+            res3.latent.shape == (225, 32)
+            and np.isfinite(res3.latent).all(), res3.latent.shape)
+    four = np.column_stack([data["coords"], np.zeros(225), np.zeros(225)])
     try:
-        _run({"x": data["x"], "coords": three})
+        _run({"x": data["x"], "coords": four})
     except ToolError as exc:
-        V.claim("a 3-D coordinate frame is refused, not silently truncated",
-                exc.code == "invalid_data_type" and "2-D" in exc.fix,
+        V.claim("a four-column frame is refused, not silently truncated",
+                exc.code == "invalid_data_type" and "three" in exc.fix,
                 (exc.code, exc.fix))
     else:
-        V.claim("a 3-D coordinate frame is refused, not silently truncated",
+        V.claim("a four-column frame is refused, not silently truncated",
                 False)
 
     negative = data["x"].copy()

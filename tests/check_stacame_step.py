@@ -25,7 +25,11 @@ The checks, in the order a mistake would appear:
 Two witnesses keep the test honest: the GAN gradient the step uses differs
 measurably from the one the *initial* classifier would give (so the update
 order is actually exercised), and the joint clip factor differs from either
-model's own (so the joint reduction is actually exercised).
+model's own (so the joint reduction is actually exercised). A third
+(`check_resample`) runs with ``resample_mmd`` and asserts the scatter's row
+indices are the epoch's own draw, not the constructor's: the MMD value and the
+``srow`` that backpropagates it have to describe the same rows, and a stale
+index buffer still trains, so only the buffer comparison can see it.
 """
 import numpy as np
 
@@ -278,7 +282,41 @@ def main(n=48, G=12, Ga=8, H=8, Ha=4, L=4, epochs=3):
           f"{'ok' if not blind else 'BLIND'}")
     worst = max(worst, blind)
     print(f"\nworst deviation is {worst:.2f}x its bar")
+    worst = max(worst, check_resample(step.dev))
     return worst
+
+
+def check_resample(dev, n=48, G=12, Ga=8, H=8, Ha=4, L=4):
+    """The scatter must read the epoch's own MMD draw, not the constructor's.
+
+    With ``resample_mmd`` the (own, rest) blocks are redrawn every epoch, and
+    the ``srow`` that scatters the MMD gradient reads its row indices from the
+    device. Value and scatter then have to describe the same draw. Uploading
+    the indices once at construction sends every later epoch's gradient to the
+    *first* epoch's rows -- and the run still trains, so the loss cannot show
+    it; only the index buffers can.
+    """
+    x, aux, src, dst, labels, mnn, cross = make_data(n, G, Ga)
+    step = JointStep(x, aux, src, dst, labels, mnn, cross=cross, H=H, Ha=Ha,
+                     L=L, seed=42, mmd_batch=24, dev=dev, resample_mmd=True)
+    first = [(i1.copy(), i2.copy()) for i1, i2 in step.mmd_pairs]
+    print("\nresampled MMD rows reach the scatter:")
+    stale = 0
+    for e in range(2):
+        step.step(update=False)
+        for k, (i1, i2) in enumerate(step.mmd_pairs):
+            m = step.mmd[(len(i1), len(i2))]
+            for tag, want in ((f"i1_{k}", i1), (f"i2_{k}", i2)):
+                got = dev.read(tag, (len(want),), m.b).view(np.uint32)
+                same = np.array_equal(got, want)
+                stale += not same
+                print(f"  e{e + 1} {tag:<19} "
+                      f"{'matches the draw' if same else 'STALE'}")
+    moved = any(not np.array_equal(a[0], b[0]) or not np.array_equal(a[1], b[1])
+                for a, b in zip(first, step.mmd_pairs))
+    print(f"  witness: the draw moved between epochs  "
+          f"{'ok' if moved else 'BLIND'}")
+    return 2.0 if (stale or not moved) else 0.0
 
 
 if __name__ == "__main__":

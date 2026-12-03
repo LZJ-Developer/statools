@@ -17,34 +17,39 @@
 端点就在作者一侧），有的差说明端口略逊（SEAREG 的 bpr、STASCAN 少对 1 个）。读那一行的数，
 别只看状态标签。验收记录里另有一张阈值提议表，尚未逐条落成判据。
 
-## 现状（2026-11-29）
+## 现状（2026-12-03）
 
-14 条算法各有一个公开入口，全部可以从 `import statools` 调到；其中 10 条通过了 L2，3 条跑通
-但没有作者数值可对（教程本身不印数字），STAMO 的教程级运行 2026-11-30 由端口自己跑通，但对手
-是上游 2026-11-29 的同输入运行、两边的口径有四处不同，只对形状与跨模态 ARI。每一次调用都写出
-输入摘要、参数规则和确定性类别，不写判决。
+每条算法各有一个公开入口，全部可以从 `import statools` 调到。L2 的对照逐条写在表里：
+STAGATE、STAMarker、STAligner、STACAME、STAMapper、STASCAN、SEAREG 七行对的是作者给出的数
+（教程、论文或随附的教程结果）；STAX、STAGE、STADiffuser 三行对的是同一协议下上游一侧的重跑
+（STAX 的教程数只作参照，STAGE 与 STADiffuser 的教程不印数字）；STALocator、STAVelo、STAVAG
+三行跑通，但教程只给形状与规模，没有可对的数；STAMO 的教程级运行 2026-11-30 由端口自己跑通，
+但对手是上游 2026-11-29 的同输入运行、两边的口径有四处不同，只对形状与跨模态 ARI。每一次调用
+都写出输入摘要、参数规则和确定性类别，不写判决。
 
 下表 L2 一栏除非注明，都是 ARI（聚类与作者标注的一致度，1 为完全一致）；151673 / 151676 是
 DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印数字，只能核对形状与规模。
 
 | 算法 | 公开入口 | 对拍对象 | L2 参照 → 结果 | 状态 |
 | --- | --- | --- | --- | --- |
-| STAGATE | `stagate` | 设备端一个训练 epoch 与 numpy 参考逐张量比对（`check_epoch`） | 教程 0.60 → **0.6163**（151676） | 已复现 |
-| STAX | `stax` | 一步前向 + 全部参数梯度（`check_stax`），跨步（`check_stax_steps`） | 12 切片均值，上游 `Model.fit` 0.5305 → **0.5143**（平滑后 0.5579 / 0.5407） | 已复现 |
+| STAGATE | `stagate` | 设备端一个训练 epoch 与 numpy 参考逐张量比对（`check_epoch`） | 教程 0.60 → **0.6163**（151676）；151673 上 **0.5814** vs 上游 0.5147 | 已复现 |
+| STAX | `stax` | 一步前向 + 全部参数梯度（`check_stax`），跨步（`check_stax_steps`） | 教程 0.5763；12 切片均值，上游 `Model.fit` 0.5305 → **0.5143**（平滑后 0.5579 / 0.5407） | 已复现 |
 | STAMarker | `stamarker` | 分类器一步 + 显著性（`check_stamarker`） | 教程五成员 0.5282 → 成员均值 **0.5124**、共识 **0.5229**；marker 表的两个损失档都测：上游 batch 损失下分类器塌缩（每成员把 63–88% 的 spot 判给同一个类），表 AUC 0.740；换类轴交叉熵 **0.909**，域不变（两档 ARI 1.0000） | 已复现 |
 | STAligner | `staligner` | triplet 与整个 epoch（`check_staligner`）；MNN 对上游 `create_dictionary_mnn`（`check_mnn`） | 教程 0.6260 → **0.6080**；同一 latent 换 k-means 是 0.3241 | 已复现 |
-| STACAME | `stacame` | MMD/判别器（`check_stacame`），联合步 vs float64（`check_stacame_step`） | 教程 0.644（mouse）/ 0.423（human）→ 三 seed：mouse **0.7335**、human **0.4766**（均值） | 已复现（差在 seed 波动内） |
+| STACAME | `stacame` | MMD/判别器（`check_stacame`），联合步 vs float64（`check_stacame_step`） | 教程 0.644（mouse）/ 0.423（human）→ 三 seed 均值：mouse **0.7532**、human **0.5000**（2026-12-03 MNN fix 后；同驱动 `--mnn-pca 0` 的 raw-block 对照 0.6767 / 0.4507） | 已复现（差在 seed 波动内） |
 | STAMapper | `stamapper` | 有监督模块一步，含 minibatch 掩码（`check_stamapper`） | 教程 0.869 / 0.596；上游同数据 0.86495 / 0.59467（500 epochs）→ 端口 seed 1234（准确率 / macro F1）：整图 500 步 **0.8642 / 0.6153**；minibatch 8192 500 步（125 epochs）0.8589 / 0.5374；2,000 minibatch 步 × h_dim 512（4 步/epoch，即 500 epochs）**0.8765 / 0.6096**，seed 1/2/3 为 0.8756/0.6518、0.8757/0.5757、0.8742/0.6034 | 已复现：2,000 步四 seed 准确率均高于作者实测；macro F1 三高一低 |
 | STALocator | `stalocator` | 对抗核心（`check_stalocator`）、localization 半（`check_stalocator_site`）、GW 对 POT（`check_gw`） | 教程不印数字：两半各 5,000 步跑通，输出是到最近 spot 的映射与距离表 | 已测·无对照 |
 | STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 循环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字。端口 2026-11-30 教程级实跑（同输入、300 epoch 上限）：**7 个域**、两模态 latent ARI **0.7057**、早停在 **225/300**（best 194）、训练 3,871.9 s。上游 2026-11-29 同输入跑的是**上游 torch 包**（`omics-stamo-1.0.0`）：7 个域、ARI 0.5029、91/300、1,371 s。两边口径四处不同（一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM、225 vs 91 epoch），ARI 不作高下比较 | 已对拍·教程级已跑（口径不同） |
-| STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch，读数是逐基因 Pearson：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现 |
-| STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`）；NeighborLoader 批次与 PyG 2.7.0 记录的批次逐项一致（`test_neighbor_batches_match_the_recorded_loader_batches`：种子、两跳节点顺序、遍历序边表） | 作者模型同矩阵，逐基因重建 Pearson 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现 |
+| STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch，读数是逐基因 Pearson：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现（对上游同协议重跑；教程不印数字） |
+| STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`）；NeighborLoader 批次与 PyG 2.7.0 记录的批次逐项一致（`test_neighbor_batches_match_the_recorded_loader_batches`：种子、两跳节点顺序、遍历序边表） | 作者模型同矩阵，逐基因重建 Pearson 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现（对上游重跑；教程不印数字） |
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
 | STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程一致；`filter_and_normalize` 按 scvelo 0.2.5 重做（1,000 基因取自 6,441 个过筛基因，拟合 cos(ds) **0.660** / cos(du) **0.942**） | 已测·无对照 |
 | STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，两路各 78 / 67 个 DVG，去重后 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
 | SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`），多切片公开路径 vs L2 驱动（`check_seareg_multislice`：2 epoch 的 bpr 序列 0.680126 / 0.555086，打印精度一致），peak–gene 表 vs 图脚本 JSON（`check_peak_gene_p22`：9,205 基因 / 39,898 对 / 13,147 对 BH<0.05 / 最佳 0.185 对空模型中位 0.015） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 是 Bayesian Personalized Ranking 损失，越低越好；T1–T6 是教程里的任务编号）；motif 传播与逐域对比已导出 | 已复现 |
 
-**10 条已复现，3 条有测量但没有作者数值可对，STAMO 教程级已跑但口径与上游不同。**
+**对的是作者给出的数的七行：STAGATE、STAMarker、STAligner、STACAME、STAMapper、STASCAN、
+SEAREG。STAX、STAGE、STADiffuser 对的是上游重跑。STALocator、STAVelo、STAVAG 只有形状与
+规模可对。STAMO 教程级已跑但口径与上游不同。**
 
 STAMapper 的 scRNA 参考已在本机自己的环境里跑通，剩下的差异是模型结构与选轮判据，不是流程
 （逐项见下表）。STAMO 的教程级运行 2026-11-30 由端口自己跑通；上游那一行是 2026-11-29 用

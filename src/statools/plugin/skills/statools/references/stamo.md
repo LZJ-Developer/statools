@@ -120,7 +120,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `spatial_key` -- by `the input's obsm keys`: spatial -> the workbench adapter's coordinates.
 - `rep_key` -- by `the workbench adapter's obsm keys`: X_feat -> configure_dataset(use_rep='X_feat'), None -> derive the representation from the counts.
 - `n_domains` -- no computable basis; name the evidence: tools/run_l2_stamo.py: n_domains=7, the product card's default; the tutorial's Tutorial1_RNA_H3K27ac.ipynb clusters the joint latent with leiden at 1.3 and fixes no G, so no published ARI count exists to default to.
-- `n_features` -- no computable basis; name the evidence: tools/run_l2_stamo.py: TUTORIAL n_hvg=5000, n_peak=100000, both selected by the workbench adapter; kernels/stamo.py's module docstring: HVG selection, LSI/PCA and the spatial graph stay the caller's.
+- `n_features` -- no computable basis; name the evidence: tools/run_l2_stamo.py: TUTORIAL n_hvg=5000, n_peak=100000, both selected by the workbench adapter; kernels/stamo/'s module docstring: HVG selection, LSI/PCA and the spatial graph stay the caller's.
 - `hvg_flavor` -- no computable basis; name the evidence: the workbench's _hvg_order ranks raw counts with highly_variable_genes(flavor='seurat_v3').
 - `radius` -- 1.1--3 x the measured `nn_p50`; aim 1.5--2.5.
 - `n_epochs` -- no computable basis; name the evidence: tools/run_l2_stamo.py: max_epochs=300, align_burnin=50, batch_size=128; upstream models/__init__.py:190-250 runs the same fit_kws twice (pretrain with align_burnin=inf, then fine-tune).
@@ -135,11 +135,11 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StamoResult`: `latent` (dict), `joint_latent` (ndarray), `labels` (dict), `own_labels` (dict | NoneType), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data[m].obsm['STAMO']` -- that modality's `(n_spots, latent_dim)` posterior mean
-- `data[m].obs['STAMO_domain']` -- that modality's slice of the joint partition, 0-based
-- `data[m].obs['STAMO_domain_own']` -- the independent partition of that modality's own latent, absent when `skip_unimodal_clustering` is set
-- `data[m].uns['STAMO_summary']` -- the domain sizes, the between-modality ARI and `summary['evidence']`, which labels every model output as model-inferred
-- `data[m].uns['statools']` -- the provenance and the run record
+- `obsm['STAMO']` -- that modality's (n_spots, latent_dim) posterior mean.
+- `obs['STAMO_domain']` -- that modality's slice of the joint partition, 0-based.
+- `obs['STAMO_domain_own']` -- the independent partition of that modality's own latent.
+- `uns['STAMO_summary']` -- the domain sizes, the between-modality ARI and the evidence labels.
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

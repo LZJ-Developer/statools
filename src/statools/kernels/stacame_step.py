@@ -123,9 +123,7 @@ class JointStep:
             key = (len(i1), len(i2))
             if key not in self.mmd:
                 self.mmd[key] = stacame.MMD(self.dev, key[0], key[1], L)
-            m = self.mmd[key]
-            m.b[f"i1_{k}"] = self.dev.up(i1)
-            m.b[f"i2_{k}"] = self.dev.up(i2)
+            self._set_rows(self.mmd[key], k, i1, i2)
         self.dzA = self.dev.buf((n, L))   # d(objective)/dz: what the epoch
         self.dzB = self.dev.buf((n, L))   # hands the backward, and what the
         self.dzCA = self.dev.buf((n, L))  # torch diff compares
@@ -210,6 +208,12 @@ class JointStep:
                 (np.asarray(i1, np.uint32), np.asarray(i2, np.uint32))
                 for i1, i2 in self.sample_blocks(self.labels_mmd, self.mmd_batch,
                                                  self._mmd_rng)]
+            # The value is computed on these rows, so the gradient must be
+            # scattered to these rows: the buffers the scatter reads are the
+            # same ones the loss does not. Uploading them once at construction
+            # sent every epoch after the first to the *first* draw's rows.
+            for k, (i1, i2) in enumerate(self.mmd_pairs):
+                self._set_rows(self.mmd[(len(i1), len(i2))], k, i1, i2)
         self.terms["mmd"] = 0.0
         for k, (i1, i2) in enumerate(self.mmd_pairs):
             m = self.mmd[(len(i1), len(i2))]
@@ -248,6 +252,20 @@ class JointStep:
         B.apply("jstat")
 
     # ---- device plumbing -----------------------------------------------
+    def _set_rows(self, m, k, i1, i2):
+        """Put this epoch's row indices where the scatter reads them.
+
+        The pair sizes are fixed by ``mmd_batch``, so the buffers are reused
+        and overwritten; allocating a new one per epoch would leak one pair of
+        ``uint32`` buffers into wgpu's cache every step.
+        """
+        for tag, idx in ((f"i1_{k}", i1), (f"i2_{k}", i2)):
+            buf = m.b.get(tag)
+            if buf is not None and getattr(buf, "size", 0) >= idx.nbytes:
+                self.dev.queue.write_buffer(buf, 0, idx.tobytes())
+            else:
+                m.b[tag] = self.dev.up(idx)
+
     def _clear(self, buf, nbytes):
         enc = self.dev.create_command_encoder()
         enc.clear_buffer(buf, 0, nbytes)

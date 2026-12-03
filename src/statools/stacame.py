@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
 
 import numpy as np
@@ -31,6 +30,7 @@ from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
+from statools._version import __version__
 from statools.errors import ToolError
 
 LATENT = 30
@@ -57,11 +57,14 @@ class StacameResult:
     provenance: dict = field(default_factory=dict)
 
 
-def _package_version() -> str:
-    try:
-        return version("statools")
-    except PackageNotFoundError:
-        return "0+unknown"
+WRITES = {
+    "obsm": {"X_stacame": "the joint latent, one row per spot of that section"},
+    "obs": {"stacame_domain": "domain label per spot, comparable across "
+                              "sections rather than numbered within one"},
+}
+OPTIONAL_WRITES = {}
+
+RESULT = StacameResult
 
 
 @tool
@@ -178,9 +181,9 @@ def stacame(
           section.
         - ``obs['stacame_domain']``: domain label per spot, comparable across
           sections rather than numbered within one.
-        - ``uns['statools']``: provenance.
         The AnnData form returns the same objects; the array form returns a
-        :class:`StacameResult` with those arrays keyed by section.
+        :class:`StacameResult` with those arrays keyed by section. The run's
+        provenance and record are published in ``uns['statools']``.
 
     The clustering engine is part of the result. ``cluster`` names it
     (``"mclust_eee"``, the tutorials' engine, is the default) and
@@ -223,7 +226,10 @@ def stacame(
     homo, spec = _blocks(sections, names, table, n_hvg, n_homo, hvg_flavor,
                          target_sum)
     max_spec = max(v.shape[1] for v in spec.values())
-    width = len(homo[order[0]][0]) + max_spec * 2
+    # One window per species, not two: `STACAME_trainer.py:428` sizes the
+    # block as `n_homo + max_spec * n_species`, and every section's specific
+    # genes go to its own window by `sp_idx`.
+    width = len(homo[order[0]][0]) + max_spec * len(order)
     if width < 4:
         raise ToolError(
             "too_few_shared_genes",
@@ -231,7 +237,8 @@ def stacame(
             fix="pass a homolog table with more genes shared by every section",
         )
 
-    merged = {s: _merge_block(sections[s], homo[s][1], spec[s], max_spec, width)
+    merged = {s: _merge_block(homo[s][1], spec[s], max_spec,
+                              order.index(s), width)
               for s in order}
     graph = {s: _spatial_graph(sections[s], _per(radius, s))
              for s in order}
@@ -276,7 +283,12 @@ def stacame(
     step = JointStep(x, aux_x, src, dst, labels, mnn, tri_beta=tri_beta,
                      species_beta=tri_beta * 0.1, mmd_beta=mmd_beta,
                      gan_beta=gan_beta, gan_epoch=gan_epoch,
-                     mmd_batch=max(batch, 8), seed=seed, tgt_x=tgt,
+                     # The tutorial's own call passes `mmd_batch_size` = the
+                     # smaller section's spot count (T4's 986; see
+                     # `tools/run_l2_stacame.py`), not the upstream default
+                     # 2048. The draw is without replacement, so the block
+                     # cannot exceed the smallest section anyway.
+                     mmd_batch=max(8, batch), seed=seed, tgt_x=tgt,
                      resample_mmd=True)
     for _ in range(int(n_epochs)):
         step.step(update=True)
@@ -296,25 +308,62 @@ def stacame(
     # Asked for or chosen per section: the same distinction the stagate record
     # makes with its params, kept here in the provenance this tool writes.
     domains_origin = ({} if n_domains is not None else {
-        "n_domains_rule": out_k[order[0]].get("n_domains_rule"),
-        "n_domains_resolved": {s: out_k[s].get("resolved") for s in order},
+        "n_domains_rule": _record.param(
+            out_k[order[0]].get("n_domains_rule"),
+            "the engine's own account of how it chose the count"),
+        "n_domains_resolved": _record.param(
+            {s: out_k[s].get("resolved") for s in order},
+            "the count the engine settled on, per section"),
     })
+    params = {
+        "n_domains": _record.param(
+            recorded_domains, _record.domains_rule(stacame, n_domains)),
+        **domains_origin,
+        "n_epochs": _record.param(
+            int(n_epochs), _record.rule_for(stacame, "n_epochs", n_epochs)),
+        "pretrain_epochs": _record.param(
+            int(pretrain_epochs),
+            _record.rule_for(stacame, "pretrain_epochs", pretrain_epochs)),
+        "n_hvg": _record.param(
+            int(n_hvg), _record.rule_for(stacame, "n_hvg", n_hvg)),
+        "n_homo": _record.param(
+            int(n_homo), _record.rule_for(stacame, "n_homo", n_homo)),
+        "hvg_flavor": _record.param(
+            hvg_flavor, _record.rule_for(stacame, "hvg_flavor", hvg_flavor)),
+        "mnn_k": _record.param(
+            int(mnn_k), _record.rule_for(stacame, "mnn_k", mnn_k)),
+        "mnn_pca_dim": _record.param(
+            int(mnn_pca_dim),
+            _record.rule_for(stacame, "mnn_pca_dim", mnn_pca_dim)),
+        "tri_beta": _record.param(
+            float(tri_beta), _record.rule_for(stacame, "tri_beta", tri_beta)),
+        "mmd_beta": _record.param(
+            float(mmd_beta), _record.rule_for(stacame, "mmd_beta", mmd_beta)),
+        "gan_beta": _record.param(
+            float(gan_beta), _record.rule_for(stacame, "gan_beta", gan_beta)),
+        "gan_epoch": _record.param(
+            int(gan_epoch), _record.rule_for(stacame, "gan_epoch", gan_epoch)),
+        "mmd_batch": _record.param(
+            max(8, batch),
+            "the smallest section's spot count, which is what the tutorial "
+            "passes (T4's 986), because the blocks are drawn without "
+            "replacement; upstream's own default is 2048"),
+        "concate_pca_dim": _record.param(
+            int(concate_pca_dim),
+            _record.rule_for(stacame, "concate_pca_dim", concate_pca_dim)),
+        "aux_pca_dim": _record.param(
+            int(aux_pca_dim),
+            _record.rule_for(stacame, "aux_pca_dim", aux_pca_dim)),
+        "cluster": _record.param(
+            cluster_engine,
+            "caller-supplied callable" if callable(cluster)
+            else _record.rule_for(stacame, "cluster", cluster)),
+    }
     provenance = {
         "tool": "stacame",
-        "version": _package_version(),
+        "version": __version__,
         "seed": int(seed),
-        "params": {"n_domains": recorded_domains, **domains_origin,
-                   "n_epochs": int(n_epochs),
-                   "pretrain_epochs": int(pretrain_epochs), "n_hvg": int(n_hvg),
-                   "n_homo": int(n_homo), "hvg_flavor": hvg_flavor,
-                   "mnn_k": int(mnn_k),
-                   "mnn_pca_dim": int(mnn_pca_dim),
-                   "tri_beta": float(tri_beta),
-                   "mmd_beta": float(mmd_beta), "gan_beta": float(gan_beta),
-                   "gan_epoch": int(gan_epoch),
-                   "concate_pca_dim": int(concate_pca_dim),
-                   "aux_pca_dim": int(aux_pca_dim),
-                   "cluster": cluster_engine},
+        "params": _record.flat(params),
         "sections": {s: sections[s]["state"] for s in order},
         "homolog": {"requested": int(n_homo), "used": len(homo[order[0]][0]),
                     "mnn_pairs": int(mnn[0].size)},
@@ -329,7 +378,7 @@ def stacame(
             np.asarray(out_l[s], np.int64))
     provenance["record"] = _record.build(
         tool="stacame",
-        params=provenance["params"],
+        params=params,
         inputs=record_inputs,
         outputs=record_outputs,
         model_inferred=("embedding", "labels"),
@@ -354,8 +403,7 @@ def stacame(
             obj.obs["stacame_domain"] = out_l[s]
             if hasattr(obj, "uns"):
                 _state.publish(obj, "stacame", provenance,
-                               obsm=("X_stacame",),
-                               obs=("stacame_domain",))
+                               writes=WRITES, optional=OPTIONAL_WRITES)
             written += 1
     return data if written == len(order) else result
 
@@ -467,11 +515,20 @@ def _per(value, key):
     return value[key] if isinstance(value, dict) else value
 
 
-def _merge_block(section, homo_x, spec_x, max_spec, width):
-    """``[homolog | own specific | zeros]`` -- `STACAME_trainer.py:429-445`."""
+def _merge_block(homo_x, spec_x, max_spec, sp_idx, width):
+    """``[homolog | own specific | zeros]`` -- `STACAME_trainer.py:429-445`.
+
+    The trainer writes species ``sp_idx`` at
+    ``specific_start_col = n_homo_genes + sp_idx * max_specific_genes``. Without
+    the ``sp_idx`` offset every species' specific block landed in the same
+    window: two species' different genes shared a PCA column, the rest of the
+    block stayed identically zero, and ``scale`` then mixed them. The width is
+    ``n_homo + max_spec * n_species`` for the same reason -- a literal 2 was
+    right only for a two-species run.
+    """
     block = np.zeros((homo_x.shape[0], width), np.float32)
     block[:, :homo_x.shape[1]] = homo_x
-    start = homo_x.shape[1]
+    start = homo_x.shape[1] + sp_idx * max_spec
     block[:, start:start + spec_x.shape[1]] = spec_x
     return block
 

@@ -26,8 +26,8 @@
 - `data.uns['STAMAPPER_classes']`: the class vocabulary the columns
   of `STAMAPPER` and the strings in `celltype_pred` name.
 - `data.uns['STAMAPPER_summary']`: the array form's summary.
-- `data.uns['statools']`: provenance.
-  The array form returns the same arrays in a `StamapperResult`.
+  The array form returns the same arrays in a `StamapperResult`;
+  provenance and the run record are published in `data.uns['statools']`.
 
 With a reference this is the tutorial's transfer task, and the port runs
 it: on T1's pair (30,370-cell scRNA reference, 18,586 MERFISH spots, 154
@@ -120,11 +120,11 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StamapperResult`: `predicted` (ndarray), `classes` (ndarray), `probabilities` (ndarray), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.obs['celltype_pred']` -- the argmax class name per spot
-- `data.obsm['STAMAPPER']` -- `(n_spots, n_classes)` float32 class probabilities from the classifier's softmax
-- `data.uns['STAMAPPER_classes']` -- the class vocabulary the columns of `STAMAPPER` and the strings in `celltype_pred` name
-- `data.uns['STAMAPPER_summary']` -- the array form's summary
-- `data.uns['statools']` -- provenance
+- `obs['celltype_pred']` -- the argmax class name per spot
+- `obsm['STAMAPPER']` -- the (n_spots, n_classes) class probabilities from the classifier's softmax
+- `uns['STAMAPPER_classes']` -- the class vocabulary the probability columns and the predicted names use
+- `uns['STAMAPPER_summary']` -- the array form's summary
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

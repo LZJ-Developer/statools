@@ -23,10 +23,10 @@ import time
 
 import numpy as np
 
-from statools.kernels.stage import Stage
-from statools.kernels.stagate_epoch import Epoch
-from statools.kernels.stascan_net import StascanNet
 from statools.kernels.stacame_step import JointStep
+from statools.kernels.stagate_epoch import Epoch
+from statools.kernels.stage import Stage
+from statools.kernels.stascan_net import StascanNet
 from statools.kernels.stax import Stax
 
 
@@ -157,14 +157,14 @@ ROWS = {
     "stage": (6.06, "step", 6.06,
               "run 242.6 s / 40,000 steps (5000 ep x 8 batches of 512)"),
     "stage455": (6.06, "step", 6.06,
-                 "same run, but measured at its own average batch (455 rows: "
-                 "7 x 512 + 1 x 55 over 3639 spots)"),
+                 ("same run, but measured at its own average batch (455 rows: "
+                  "7 x 512 + 1 x 55 over 3639 spots)")),
     "stacame": (343.0, "epoch", 343.0,
-                "measured on the card, same shape: both models, the four MMD "
-                "blocks, 3+3 classifier steps and the generator's read"),
+                ("measured on the card, same shape: both models, the four MMD "
+                 "blocks, 3+3 classifier steps and the generator's read")),
     "stascan": (50.60, "step", 52.39,
-                "measured on the card in FP32, 224^2 x 32; the recorded run "
-                "ran bf16 (30.1 ms) and its pipeline was 51.7 ms/step"),
+                ("measured on the card in FP32, 224^2 x 32; the recorded run "
+                 "ran bf16 (30.1 ms) and its pipeline was 51.7 ms/step")),
 }
 
 

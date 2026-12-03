@@ -11,6 +11,7 @@ the training functions, never at module import.
 """
 import numpy as np
 
+from statools._numeric import pearson_cols
 from statools.errors import ToolError
 from statools.prep import normalise
 from statools.stadiffuser import (
@@ -19,7 +20,6 @@ from statools.stadiffuser import (
     _neighbor_batches,
     _neighbor_subgraph,
     _params_record,
-    _pearson_cols,
     _prepare,
     _quantise,
     _read_input,
@@ -240,10 +240,10 @@ def test_prepare_slices_the_normalised_full_matrix_and_clamps_hvg():
 def test_pearson_is_one_for_a_copy_and_nan_for_a_constant_column():
     rng = np.random.RandomState(0)
     a = rng.randn(30, 5)
-    assert np.allclose(_pearson_cols(a, a), 1.0)
+    assert np.allclose(pearson_cols(a, a), 1.0)
     b = a.copy()
     b[:, 2] = 7.0                    # zero variance: 0/0 must be NaN
-    r = _pearson_cols(a, b)
+    r = pearson_cols(a, b)
     assert np.isnan(r[2]) and np.allclose(np.delete(r, 2), 1.0)
 
 

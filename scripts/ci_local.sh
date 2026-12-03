@@ -15,37 +15,46 @@ cd "$(dirname "$0")/.."
 say() { printf '\n=== %s\n' "$*"; }
 
 say "dataset manifest"
-# 只校验清单本身的形状，不要求本机有数据。放在 ruff 之前：它比 lint 还便宜，
-# 而且 ruff 现在有既有告警，排在它后面就永远跑不到。
+# 只校验清单本身的形状，不要求本机有数据。放在 ruff 之前：它比 lint 还便宜。
 python tools/data_check.py --lint
 
 say "ruff"
 if command -v uvx >/dev/null 2>&1; then
-  uvx ruff check src tests tools
+  uvx ruff@0.17.6 check src tests tools
 else
-  ruff check src tests tools
+  python -m ruff check src tests tools
 fi
 
 say "unit tests (no device)"
 python -m tests.quick
 
 say "contracts (device)"
-for f in tests/check_stagate_api.py tests/check_stalocator_api.py \
-         tests/check_stacame_api.py; do
-  [ -f "$f" ] || continue
+# Every registered entry point has one; a hard-coded list of three let the
+# other eleven drop out of the contract tier without anyone noticing. A file
+# that is missing is now a failure, not a silent `continue`.
+skipped=0
+for f in tests/check_*_api.py; do
+  [ -f "$f" ] || { echo "  no contract checks found" >&2; exit 1; }
   printf '  %s\n' "$f"
   rc=0
   python "$f" >/dev/null || rc=$?
   case "$rc" in
     0)  ;;
-    77) echo "    skipped -- a reference it needs is absent; not a pass" ;;
+    77) skipped=$((skipped + 1))
+        echo "    skipped -- a reference it needs is absent; not a pass" ;;
     *)  echo "    FAILED: $f (exit $rc)"; exit 1 ;;
   esac
 done
 
 if [ "${1:-}" = "--full" ]; then
   say "L0 differentials (device, slow)"
-  python -m tests.check_all
+  # --strict is the release gate: a SKIP there is a hole in the evidence, and
+  # without it the full run printed ok while checks had not compared anything.
+  python -m tests.check_all --strict
 fi
 
-say "ok"
+if [ "$skipped" -gt 0 ]; then
+  say "ok -- $skipped contract check(s) skipped; this is not a release pass"
+else
+  say "ok"
+fi

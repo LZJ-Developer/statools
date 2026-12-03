@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
 
 import numpy as np
@@ -42,8 +41,10 @@ import numpy as np
 from statools import _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
+from statools._device import device_name
 from statools._registry import tool
 from statools._schema import Param
+from statools._version import __version__
 from statools.errors import ToolError
 
 # The vendored source this reproduces (algorithms/MANIFEST.json): tagaligned at
@@ -74,7 +75,7 @@ MIN_SHARED_GENES = 100        # model.py:120's own floor
 
 
 @dataclass
-class Result:
+class StalocatorResult:
     """What the array form returns: ``map_A`` is the answer, the rest is check.
 
     ``map_A`` is one predicted coordinate per reference cell, in the section's
@@ -92,17 +93,23 @@ class Result:
     provenance: dict
 
 
-def _package_version() -> str:
-    try:
-        return version("statools")
-    except PackageNotFoundError:  # a checkout that was never installed
-        return "0+unknown"
+WRITES = {
+    "obsm": {"STALocator": "the predicted position: map_A on the reference, "
+                           "map_B on the section mapped onto itself"},
+    "obs": {"x_map": "the predicted x coordinate per reference cell",
+            "y_map": "the predicted y coordinate per reference cell",
+            "mapped": "whether that position is within rad_cutoff of a spot"},
+}
+# The reference receives all three obs columns; the section receives only the
+# obsm mapping, so the obs keys are conditional on which object is published.
+OPTIONAL_WRITES = {
+    "obs": {"x_map": "written on the reference only",
+            "y_map": "written on the reference only",
+            "mapped": "written on the reference only"},
+}
 
-
-def _device_name(dev) -> str:
-    """The adapter's own name, recorded so a timing can be traced to a card."""
-    info = getattr(dev.adapter, "info", {})
-    return str(info.get("device")) if hasattr(info, "get") else str(info)
+Result = StalocatorResult   # the name the API checks import
+RESULT = StalocatorResult
 
 
 @tool
@@ -193,15 +200,17 @@ def stalocator(
           does.
 
     Writes
-        - ``ref.obs['x_map']`` / ``ref.obs['y_map']`` and ``ref.obsm
-          ['STALocator']``: the predicted position per reference cell, in the
-          section's units.
+        - ``ref.obs['x_map']``, ``ref.obs['y_map']``: the predicted position
+          per reference cell, in the section's units.
         - ``ref.obs['mapped']``: whether that position is within
           ``rad_cutoff`` of a real spot.
-        - ``section.obsm['STALocator']``: the section mapped onto itself.
-        - ``ref.uns['statools']``: provenance.
-        - ``section.uns['statools']``: provenance.
-        The array form returns the same arrays in a :class:`Result`.
+        - ``ref.obsm['STALocator']``: the predicted position per reference
+          cell (``map_A``).
+        - ``section.obsm['STALocator']``: the section mapped onto itself
+          (``map_B``).
+        The array form returns the same arrays in a :class:`Result`; each
+        object's provenance and run record are published in its own
+        ``uns['statools']``.
 
     >>> import numpy as np
     >>> rng = np.random.RandomState(0)
@@ -259,21 +268,48 @@ def stalocator(
         "mapped_fraction": round(float(mapped.mean()), 6),
         "self_map_median": float(np.median(_nearest(map_b, coords))),
         "groups": groups,
-        "device": _device_name(dev),
+        "device": device_name(dev),
+    }
+    params = {
+        "spatial_key": _record.param(
+            spatial_key, _record.rule_for(stalocator, "spatial_key",
+                                          spatial_key)),
+        "group_key": _record.param(
+            group_key, _record.rule_for(stalocator, "group_key", group_key)),
+        "landmark_key": _record.param(
+            landmark_key,
+            _record.rule_for(stalocator, "landmark_key", landmark_key)),
+        "landmark_value": _record.param(
+            landmark_value,
+            _record.rule_for(stalocator, "landmark_value", landmark_value)),
+        "n_genes": _record.param(
+            int(n_genes), _record.rule_for(stalocator, "n_genes", n_genes)),
+        "shared_genes": _record.param(int(genes.size), "measured on this call"),
+        "n_pcs": _record.param(
+            C, _record.rule_for(stalocator, "n_pcs", n_pcs)),
+        "latent_dim": _record.param(
+            L, _record.rule_for(stalocator, "latent_dim", latent_dim)),
+        "n_epochs": _record.param(
+            int(n_epochs), _record.rule_for(stalocator, "n_epochs", n_epochs)),
+        "cut_steps": _record.param(
+            float(cut_steps),
+            _record.rule_for(stalocator, "cut_steps", cut_steps)),
+        "batch_size": _record.param(
+            n, _record.rule_for(stalocator, "batch_size", batch_size)),
+        "sf_coord": _record.param(
+            float(sf), "caller" if sf_coord is not None else
+            "half the section's longer span, measured on this section"),
+        "rad_cutoff": _record.param(
+            float(rad), "caller" if rad_cutoff is not None else
+            "the section's measured median nearest-neighbour spacing"),
+        "seed": _record.param(
+            int(seed), _record.rule_for(stalocator, "seed", seed)),
     }
     provenance = {
         "tool": "stalocator",
-        "version": _package_version(),
+        "version": __version__,
         "seed": int(seed),
-        "params": {
-            "spatial_key": spatial_key, "group_key": group_key,
-            "landmark_key": landmark_key, "landmark_value": landmark_value,
-            "n_genes": int(n_genes), "shared_genes": int(genes.size),
-            "n_pcs": C, "latent_dim": L,
-            "n_epochs": int(n_epochs), "cut_steps": float(cut_steps),
-            "batch_size": n, "sf_coord": float(sf),
-            "rad_cutoff": float(rad), "seed": int(seed),
-        },
+        "params": _record.flat(params),
         "model": {"hidden": HIDDEN, "lr": LR, "ot": False,
                   "lamGAN": LAMGAN, "lamcos": LAMCOS, "lamAE": LAMAE,
                   "lamLA": LAMLA, "lamSWD": LAMSWD,
@@ -291,7 +327,7 @@ def stalocator(
     }
     provenance["record"] = _record.build(
         tool="stalocator",
-        params=provenance["params"],
+        params=params,
         inputs={"ref_x": _record.digest(ref_x),
                 "sec_x": _record.digest(sec_x),
                 "coords": _record.digest(coords)},
@@ -469,12 +505,7 @@ def _column(obj, key):
             f"ref.obs has no {key!r}; it has {sorted(obj.obs)}",
             fix="pass group_key= with the cell-type column's name",
         )
-    return _as_labels(obj.obs[key])
-
-
-def _as_labels(column):
-    """One string per row, from a pandas Series or a plain array."""
-    return np.asarray(getattr(column, "values", column)).astype(str)
+    return _prep.as_labels(obj.obs[key])
 
 
 def _col_in(obs, key, value):
@@ -491,9 +522,9 @@ def _col_in(obs, key, value):
             "missing_labels_key",
             f"landmark_key={key!r} was given without landmark_value",
             fix=f"pass landmark_value=, one of "
-                f"{sorted(set(_as_labels(obs[key]).tolist()))}",
+                f"{sorted(set(_prep.as_labels(obs[key]).tolist()))}",
         )
-    return _as_labels(obs[key]) == str(value)
+    return _prep.as_labels(obs[key]) == str(value)
 
 
 # ---------------------------------------------------------------- prep
@@ -525,24 +556,30 @@ def _prepare(ref_x, sec_x, names, n_genes, n_pcs):
                 f"{ref_x.shape[1]}/{sec_x.shape[1]} columns",
                 fix="pass an object whose var_names matches its X width",
             )
-        ha = names_a[_hvg(ref_x, min(int(n_genes), ref_x.shape[1]))]
-        hb = names_b[_hvg(sec_x, min(int(n_genes), sec_x.shape[1]))]
+    elif ref_x.shape[1] != sec_x.shape[1]:
+        raise ToolError(
+            "incompatible_experiment",
+            f"the reference has {ref_x.shape[1]} genes and the section "
+            f"{sec_x.shape[1]}, and the dict form carries no gene names "
+            "to join on",
+            fix="pass 'genes' on both sides, or align the matrices to a "
+                "shared gene list first",
+        )
+    # Rank and cut each object on its own raw counts, then normalise the
+    # selected columns: upstream's per-object order (subset, then normalise).
+    mat_a, idx_a = _prep.hvg_matrix(ref_x, int(n_genes), "seurat_v3",
+                                    TARGET_SUM, whole=False)
+    mat_b, idx_b = _prep.hvg_matrix(sec_x, int(n_genes), "seurat_v3",
+                                    TARGET_SUM, whole=False)
+    if names is not None:
+        ha, hb = names_a[idx_a], names_b[idx_b]
         shared = np.intersect1d(ha, hb)          # sorted, as pandas returns
-        ia = _positions(names_a, shared)
-        ib = _positions(names_b, shared)
+        pa = _positions(ha, shared)
+        pb = _positions(hb, shared)
     else:
-        if ref_x.shape[1] != sec_x.shape[1]:
-            raise ToolError(
-                "incompatible_experiment",
-                f"the reference has {ref_x.shape[1]} genes and the section "
-                f"{sec_x.shape[1]}, and the dict form carries no gene names "
-                "to join on",
-                fix="pass 'genes' on both sides, or align the matrices to a "
-                    "shared gene list first",
-            )
-        k = min(int(n_genes), ref_x.shape[1])
-        shared = np.intersect1d(_hvg(ref_x, k), _hvg(sec_x, k))
-        ia = ib = shared
+        shared = np.intersect1d(idx_a, idx_b)
+        pa = _positions(idx_a, shared)
+        pb = _positions(idx_b, shared)
     if shared.size < MIN_SHARED_GENES:
         raise ToolError(
             "too_few_shared_genes",
@@ -553,8 +590,8 @@ def _prepare(ref_x, sec_x, names, n_genes, n_pcs):
                 "and assay",
             retry_with={"n_genes": int(min(20000, int(n_genes) * 2))},
         )
-    a = _standardise(_normalise(ref_x[:, ia]))
-    b = _standardise(_normalise(sec_x[:, ib]))
+    a = _standardise(np.ascontiguousarray(mat_a[:, pa]))
+    b = _standardise(np.ascontiguousarray(mat_b[:, pb]))
     both = np.concatenate([a, b], axis=0)
     emb = _pca(both, int(n_pcs))
     n_a = a.shape[0]
@@ -574,20 +611,6 @@ def _positions(names, wanted):
             fix="pass an object whose var_names match its X columns",
         )
     return np.array([where[n] for n in wanted], np.int64)
-
-
-def _hvg(x, k):
-    """Column indices of the top-``k`` genes, ranked on *raw counts*."""
-    try:
-        return _prep._seurat_v3(np.asarray(x, np.float32), int(k))
-    except ToolError as exc:
-        raise ToolError(
-            "hvg_failed",
-            f"seurat_v3 ranking failed: {exc.message}",
-            fix="pip install statools[prep] (scanpy + scikit-misc); both "
-                "objects are ranked on raw counts, which is the tutorial's "
-                "flavour",
-        ) from exc
 
 
 def _normalise(x):
@@ -744,7 +767,8 @@ def _write(ref_obj, sec_obj, map_a, map_b, mapped, provenance):
     ref_obj.obsm["STALocator"] = map_a.astype(np.float32)
     if sec_obj is not None:
         sec_obj.obsm["STALocator"] = map_b.astype(np.float32)
-    _state.publish(ref_obj, "stalocator", provenance, obsm=("STALocator",))
+    _state.publish(ref_obj, "stalocator", provenance,
+                   writes=WRITES, optional=OPTIONAL_WRITES)
     if sec_obj is not None:
         _state.publish(sec_obj, "stalocator", provenance,
-                       obsm=("STALocator",))
+                       writes=WRITES, optional=OPTIONAL_WRITES)

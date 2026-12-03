@@ -201,12 +201,12 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StageResult`: `recovered` (ndarray), `roundtrip` (ndarray), `latent` (ndarray), `train_index` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.obsm['STAGE_latent']` -- the `(n_spots, 2)` encoder latent
-- `data.layers['STAGE_recovered']` -- `decoder(coords)` at every spot, at the input's width; columns outside the selected HVG set are NaN, because the decoder covers only that set
-- `data.layers['STAGE_roundtrip']` -- `decoder(encoder(X))` at the same width and with the same NaN rule
-- `data.obs['STAGE_trained']` -- True for the spots the model trained on and False for the held-out half
-- `data.uns['STAGE_summary']` -- the same summary the array form returns -- the split, the loss endpoints, both Pearson readouts, the held-out half and the latent error
-- `data.uns['statools']` -- the provenance and the run record
+- `obsm['STAGE_latent']` -- the (n_spots, 2) encoder latent
+- `layers['STAGE_recovered']` -- decoder(coords) at every spot, at the input's width (NaN outside the selected HVGs)
+- `layers['STAGE_roundtrip']` -- decoder(encoder(X)) at the same width
+- `obs['STAGE_trained']` -- True for the spots the model trained on, False for the held-out half
+- `uns['STAGE_summary']` -- the summary the array form returns
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

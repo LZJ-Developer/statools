@@ -138,3 +138,71 @@ def require_radius(coords, radius):
         fix="supply coordinates in the slice's own unit, or pass radius "
             "explicitly if the spots really sit on one point",
     )
+
+
+def landed_radius(coords, radius, median_degree, p50, *, hi=1000):
+    """A radius whose measured median degree is inside [2, 30].
+
+    Degree grows roughly with r^2, so ``r * sqrt(6 / degree)`` aims at six
+    neighbours -- the Visium hex lattice -- and each following probe corrects
+    with the degree just measured. Every candidate is verified by building the
+    graph, because a retry that fails the same check is worse than no retry.
+
+    ``hi`` bounds the candidate in the slice's coordinate unit. It was 1000 in
+    six of the seven copies and 2000 in stavelo's, which also returned the
+    value as a float while the others returned an int; the retry is what an
+    agent re-calls with, so the same diagnosis has to give the same parameter.
+    """
+    target, lo = 6.0, 1
+    n = coords.shape[0]
+    cand = int(np.clip(round(radius * np.sqrt(target / max(median_degree, 0.25))),
+                       lo, hi))
+    measured = median_degree
+    for _ in range(4):
+        src, _, _ = radius_edges(coords, cand)
+        if src is None:  # still far too dense
+            measured = float(EDGE_LIMIT)
+            nxt = int(np.clip(round(cand * np.sqrt(target / measured)), lo, hi))
+        else:
+            measured = float(np.median(np.bincount(src, minlength=n)))
+            if 2 <= measured <= 30:
+                return cand
+            nxt = int(np.clip(round(cand * np.sqrt(target / max(measured, 0.25))),
+                              lo, hi))
+        if nxt == cand:
+            break
+        cand = nxt
+    return int(np.clip(round(2.0 * p50), lo, hi))
+
+
+def refuse_graph(coords, radius, median_degree, overflow, total, *,
+                 where="this slice", retry_cast=int):
+    """Refuse a radius whose graph is empty or too dense, with a retry.
+
+    The diagnosis is one function because it is one diagnosis: every tool that
+    builds a radius graph had its own copy of this block, and stavelo's had
+    already drifted (a different clamp, a float retry). ``where`` is the only
+    per-tool part -- stamapper reads a reference block as well as a section.
+    ``retry_cast`` follows the caller's own parameter type: an int radius
+    (stagate) and a float one (stavelo) are both legitimately int and float,
+    and the retry has to be admissible to the same signature.
+    """
+    p50 = nn_spacing(coords)
+    if not np.isfinite(p50) or p50 <= 0:
+        raise ToolError(
+            "empty_graph",
+            f"radius {radius} gives median degree {median_degree:g} and the "
+            "spots coincide, so no radius separates them",
+            fix="check the coordinate unit; every spot sits on one point",
+        )
+    retry = landed_radius(coords, radius, median_degree, p50)
+    detail = (f"more than {total} directed edges" if overflow
+              else f"median degree {median_degree:g}")
+    raise ToolError(
+        "empty_graph",
+        f"radius {radius} gives {detail} on {where}; the admissible window "
+        "is [2, 30]",
+        fix="pass radius in retry_with: it is derived from this slice's "
+            f"measured nearest-neighbour spacing (nn_p50 {p50:.4g})",
+        retry_with={"radius": retry_cast(retry)},
+    )

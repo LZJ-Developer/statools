@@ -22,7 +22,7 @@ The authors' pipeline is three host-side stages, all in ``STAVAG.py``:
 This module is the host side ``tools/run_l2_stavag.py`` did by hand for one
 fixed case: read counts + coordinates, normalise and log-transform, cap the
 gene universe by variance, run both detection passes, cut the linkage. The
-statistic itself is ``kernels/stavag.py``; ``tests/check_stavag.py`` holds it
+statistic itself is ``kernels/stavag/``; ``tests/check_stavag.py`` holds it
 against upstream's own ``DVG_detection`` / ``TVG_detection`` / ``gene_modules``
 in-process at a pinned seed. There is no WGSL kernel and no device: the whole
 cost is LightGBM's C++ fits on the host.
@@ -78,7 +78,6 @@ from __future__ import annotations
 import inspect
 import time
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
 
 import numpy as np
@@ -88,6 +87,7 @@ from statools import _state
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
+from statools._version import __version__
 from statools.errors import ToolError
 
 # The driver's recipe: library-size normalise to 1e4, then log1p.
@@ -125,17 +125,27 @@ class StavagResult:
     provenance: dict
 
 
-def _package_version() -> str:
-    try:
-        return version("statools")
-    except PackageNotFoundError:  # a checkout that was never installed
-        return "0+unknown"
+# What this run leaves on the object, one entry per slot and key: the table
+# ``_state.publish`` sweeps against and ``_schema.describe`` renders.
+WRITES = {
+    "uns": {
+        "STAVAG_dvgs": "per-axis gene tables (Feature, Importance, ...)",
+        "STAVAG_tvgs": "the temporal-axis gene table",
+        "STAVAG_modules": "the module pass: genes, linkage, corr, labels, sizes",
+        "STAVAG_summary": "the run's summary: per-axis counts, module cut",
+    },
+}
 
+# Two keys are written only on some runs: the temporal table needs a
+# temporal_key, the module block needs modules=True.
+OPTIONAL_WRITES = {
+    "uns": {
+        "STAVAG_tvgs": "written only when temporal_key names a column",
+        "STAVAG_modules": "written only when modules=True",
+    },
+}
 
-def _rule(name, value) -> str:
-    """Whether ``value`` is the signature's default, carried through unchanged."""
-    dflt = inspect.signature(stavag).parameters[name].default
-    return "tool default (unchanged)" if value == dflt else "caller"
+RESULT = StavagResult
 
 
 def _threshold_rule(threshold) -> str:
@@ -204,8 +214,8 @@ def _params_record(spatial_key, n_hvg, selected, genes_in, threshold, n_dvgs,
     from statools.kernels.stavag import LGBM_PARAMS
 
     return {
-        "spatial_key": _record.param(spatial_key,
-                                     _rule("spatial_key", spatial_key)),
+        "spatial_key": _record.param(
+            spatial_key, _record.rule_for(stavag, "spatial_key", spatial_key)),
         "n_hvg": _record.param(
             int(n_hvg), _n_hvg_rule(n_hvg),
             {"selected": int(selected), "genes_in": int(genes_in)}),
@@ -328,7 +338,7 @@ def stavag(
         basis={"kind": "claim", "evidence": [
             "tools/run_l2_stavag.py passes seed=0",
             ("upstream sets np.random.seed(0) for the shuffles and passes no "
-             "random_state to the booster (kernels/stavag.py's module "
+             "random_state to the booster (kernels/stavag/'s module "
              "docstring)")]})] = 0,
 ) -> Any:
     """Rank genes by how much they help a boosted model predict each spatial axis, then cluster them into modules.
@@ -367,7 +377,6 @@ def stavag(
         - ``data.uns['STAVAG_summary']``: the same summary the array form
           returns -- the per-axis DVG counts, the module cut and sizes, and
           which quantities are model-inferred.
-        - ``data.uns['statools']``: the provenance and the run record.
         The array form returns the same tables in a :class:`StavagResult`.
         ``data.X`` is never written.
 
@@ -506,32 +515,22 @@ def stavag(
         },
         "device": device,
     }
+    params = _params_record(
+        spatial_key, n_hvg_int, k, int(x.shape[1]), thr, n_dvgs, num_perm,
+        sps, temporal_key, modules, n_module_genes, module_genes,
+        n_modules, module_sizes, seed)
     provenance = {
         "tool": "stavag",
-        "version": _package_version(),
+        "version": __version__,
         "seed": int(seed),
-        "params": {
-            "spatial_key": spatial_key,
-            "n_hvg": k,
-            "threshold": thr,
-            "num_perm": int(num_perm),
-            "sps": bool(sps),
-            "temporal_key": temporal_key,
-            "modules": bool(modules),
-            "n_module_genes": int(n_module_genes),
-            "n_modules": int(n_modules),
-            "seed": int(seed),
-        },
+        "params": _record.flat(params),
         "device": device,
         "upstream_commit": UPSTREAM_COMMIT,
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
     provenance["record"] = _record.build(
         tool="stavag",
-        params=_params_record(
-            spatial_key, n_hvg_int, k, int(x.shape[1]), thr, n_dvgs, num_perm,
-            sps, temporal_key, modules, n_module_genes, module_genes,
-            n_modules, module_sizes, seed),
+        params=params,
         inputs={"x": _record.digest(x), "coords": _record.digest(coords)},
         outputs=_record_outputs(result, module_labels),
         device=device,
@@ -686,23 +685,12 @@ def _prepare(x, n_hvg):
     """``(matrix, gene_index)``: the normalised, variance-capped input.
 
     The driver's order: normalise the full matrix first, then rank variance on
-    that matrix and slice the columns. Ranking on the raw matrix and
-    normalising the subset is a different gene set (``stagate._prepare``
-    documents the same distinction). The ranking is the kernel's own
-    ``select_hvg``, so the entry and ``kernels.stavag`` cannot disagree about
-    which genes the tables cover.
+    that matrix and slice the columns -- ``prep.hvg_matrix``'s ``whole=True``.
+    Ranking on the raw matrix and normalising the subset is a different gene
+    set (``stagate._prepare`` documents the same distinction).
     """
-    from statools.kernels.stavag import select_hvg
-
-    normalised = _prep.normalise(np.asarray(x, np.float32), TARGET_SUM)
-    idx = select_hvg(normalised, int(n_hvg))
-    if idx.size < 2:
-        raise ToolError(
-            "too_few_hvgs", f"only {idx.size} gene(s) were selected",
-            fix="raise n_hvg or pass a matrix with more genes",
-            retry_with={"n_hvg": 2},
-        )
-    return np.ascontiguousarray(normalised[:, idx]), idx
+    return _prep.hvg_matrix(np.asarray(x, np.float32), int(n_hvg), "seurat",
+                            TARGET_SUM, whole=True)
 
 
 # ---------------------------------------------------------------- modules
@@ -802,9 +790,5 @@ def _write(adata, result, module_labels, module_sizes, summary, provenance):
             "sizes": list(module_sizes),
         }
     adata.uns["STAVAG_summary"] = summary
-    kept = ["STAVAG_dvgs", "STAVAG_summary"]
-    if result.tvgs is not None:
-        kept.append("STAVAG_tvgs")
-    if result.modules is not None:
-        kept.append("STAVAG_modules")
-    _state.publish(adata, "stavag", provenance, uns=kept)
+    _state.publish(adata, "stavag", provenance,
+                   writes=WRITES, optional=OPTIONAL_WRITES)

@@ -26,7 +26,7 @@ floats (4 KB) are the whole host traffic.
 """
 import numpy as np
 
-from statools.kernels.core import Device, fbits, U
+from statools.kernels.core import Device, U, fbits
 
 ENC = (1000, 500, 50, 10)
 DEC = (10, 50, 500, 1000)

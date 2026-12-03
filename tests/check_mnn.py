@@ -141,9 +141,13 @@ def _upstream():
         (s for s in STALIGNER_CANDIDATES
          if os.path.isfile(os.path.join(s, "STAligner", "mnn_utils.py"))), None)
     if path is None:
-        raise SystemExit("set STALIGNER_SRC to the outer STAligner directory; "
-                         "the MNN construction is compared against upstream's "
-                         "own create_dictionary_mnn")
+        # No upstream checkout: the comparison cannot run. SKIP (77), not a
+        # failure -- the check_all gate treats a skip as unverified, which is
+        # what it is, and a machine without the reference still runs the rest.
+        print("SKIP: set STALIGNER_SRC to the outer STAligner directory; the "
+              "MNN construction is compared against upstream's own "
+              "create_dictionary_mnn")
+        raise SystemExit(SKIP)
     file = os.path.join(path, "STAligner", "mnn_utils.py")
     spec = importlib.util.spec_from_file_location("staligner_mnn_utils", file)
     mu = importlib.util.module_from_spec(spec)

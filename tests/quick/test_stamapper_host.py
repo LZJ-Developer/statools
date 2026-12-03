@@ -14,28 +14,33 @@ import numpy as np
 from statools import prep as _prep
 from statools._runrecord import build as build_record
 from statools.errors import ToolError
-from statools.stamapper import (
+from statools.stamapper._features import (
     _align_genes,
-    _ami,
     _assemble_edges,
-    _class_weights,
-    _epoch_batches,
     _feature_matrix,
     _knn_pattern,
-    _label_setup,
-    _macro_f1,
     _normalise,
-    _params_record,
-    _predict_names,
-    _read_input,
-    _read_reference,
-    _score,
     _similar_to_edges,
     _standardise,
     _subsample_reference,
+)
+from statools.stamapper._input import (
+    _read_input,
+    _read_reference,
     _valid_label_mask,
     _validate_scalars,
 )
+from statools.stamapper._record_params import _params_record
+from statools.stamapper._train import (
+    _ami,
+    _class_weights,
+    _epoch_batches,
+    _label_setup,
+    _macro_f1,
+    _predict_names,
+    _score,
+)
+from tests.quick._runner import require
 
 GRID = np.array([[i, j] for i in range(3) for j in range(3)], np.float64)
 
@@ -335,6 +340,7 @@ def test_subsample_reference_keeps_every_class_and_refuses_a_small_cap():
 
 # ---------------------------------------------------------------- graph
 def test_knn_pattern_is_k_neighbours_and_never_the_point_itself():
+    require('sklearn')  # the product path builds a k-NN graph
     # Upstream's 5-NN comes from scanpy's connectivities, which carry no
     # diagonal: the search's self entry is dropped before the ranking.
     rng = np.random.RandomState(0)
@@ -346,6 +352,7 @@ def test_knn_pattern_is_k_neighbours_and_never_the_point_itself():
 
 
 def test_similar_to_is_block_diagonal_and_keeps_reference_edges_same_label():
+    require('sklearn')  # the product path builds a k-NN graph
     # The tutorial block-diagonals the two datasets' expression networks and
     # then filters the reference's to same-type pairs (filter_celltype_KNN).
     rng = np.random.RandomState(1)

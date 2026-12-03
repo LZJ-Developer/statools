@@ -10,6 +10,7 @@ never here.
 """
 import numpy as np
 
+from statools._numeric import require_finite
 from statools.errors import ToolError
 from statools.prep import normalise
 from statools.stage import (
@@ -22,7 +23,6 @@ from statools.stage import (
     _pearson_summary,
     _prepare,
     _read_input,
-    _require_finite,
     _scale_coords,
     _split_train,
 )
@@ -278,11 +278,11 @@ def test_latent_error_is_the_drivers_max_abs_per_spot_reading():
 
 
 def test_require_finite_refuses_a_diverged_readout_with_a_retry():
-    _require_finite(np.zeros((3, 2)), "the latent")
+    require_finite(np.zeros((3, 2)), "the latent")
     bad = np.zeros((3, 2))
     bad[0, 0] = np.inf
     try:
-        _require_finite(bad, "the latent", retry_with={"n_epochs": 10})
+        require_finite(bad, "the latent", retry_with={"n_epochs": 10})
     except ToolError as exc:
         assert exc.code == "nonfinite_embedding"
         assert "the latent" in exc.message

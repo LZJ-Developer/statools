@@ -30,7 +30,7 @@ parameter gradient against a float64 reference written from these formulae.
 """
 import numpy as np
 
-from statools.kernels.core import Device, Graph, fbits, U
+from statools.kernels.core import Device, Graph, U, fbits
 
 # (tag, input buffer) -> output width, built in __init__ from the dimensions
 LAYERS = ("e1", "e2", "m", "v", "d", "o")
@@ -356,7 +356,7 @@ class Stax:
         lr = self.lr * lam
         enc = dev.create_command_encoder()
         cp = dev.pass_(enc)
-        for tag, g in self.grads.items():
+        for tag in self.grads:
             for name in ("g_W", "g_al", "g_ar", "g_b"):
                 ln = int(np.prod(self.shape[f"{tag}_{name[2:]}"]))
                 dev.dispatch(cp, "sq", [f"{tag}_{name}", f"{tag}_part_{name[2:]}"],
@@ -389,7 +389,7 @@ class Stax:
         c1, c2 = 1 - 0.9 ** self.t, 1 - 0.999 ** self.t
         enc = dev.create_command_encoder()
         cp = dev.pass_(enc)
-        for tag, g in self.grads.items():
+        for tag in self.grads:
             for name in ("W", "al", "ar", "b"):
                 ln = int(np.prod(self.shape[f"{tag}_{name}"]))
                 dev.dispatch(cp, "adam", [f"{tag}_{name}", f"{tag}_m_{name}",

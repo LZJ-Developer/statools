@@ -77,7 +77,7 @@ check = [
 
 # PEP 735: developer-only, never published in the wheel's metadata.
 [dependency-groups]
-dev = ["ruff>=0.6"]
+dev = ["ruff==0.17.6"]  # the version ci_local pins; its rule set is what "clean" means
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/statools"]

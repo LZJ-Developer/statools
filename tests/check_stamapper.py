@@ -44,7 +44,7 @@ import time
 import numpy as np
 
 from statools.kernels.core import Device
-from statools.kernels.stamapper import CGGC, GATHead, STRIDE_SLOT
+from statools.kernels.stamapper import CGGC, STRIDE_SLOT, GATHead
 
 
 # ----------------------------------------------------------------- reference
@@ -63,7 +63,7 @@ def ref_forward(par, dat, dt=np.float64):
     GAM = np.asarray(par["GAM"], dt)
     BET = np.asarray(par["BET"], dt)
     BS = np.asarray(par["BS"], dt)
-    ng, H = hg.shape
+    ng, _ = hg.shape
     nc = hc.shape[0]
     NH, C = AL.shape
     HC = NH * C
@@ -119,7 +119,7 @@ def ref_backward(par, dat, fw, dt=np.float64):
     GAM = np.asarray(par["GAM"], dt)
     hg = np.asarray(dat["hg"], dt)
     hc = np.asarray(dat["hc"], dt)
-    ng, H = hg.shape
+    ng, _ = hg.shape
     nc = hc.shape[0]
     NH, C = AL.shape
     HC = NH * C
@@ -858,7 +858,7 @@ def main():
     rows = Rows()
 
     case = make_case(seed=1)
-    head, par, dat, want_g = head_case(rows, dev, case, seed=3)
+    _, par, dat, want_g = head_case(rows, dev, case, seed=3)
     witness(rows, par, dat, want_g)
 
     # ragged in-degree: a constant 10-genes-per-spot graph cannot distinguish a

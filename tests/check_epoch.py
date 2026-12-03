@@ -12,8 +12,8 @@ Two things are checked, and they fail differently:
 """
 import numpy as np
 
-from statools.kernels.core import SHADERS  # noqa: E402
-from statools.kernels.stagate_epoch import Epoch  # noqa: E402
+from statools.kernels.core import SHADERS
+from statools.kernels.stagate_epoch import Epoch
 
 # the bar for every absolute deviation in this check
 BAR = 2e-4
@@ -102,7 +102,8 @@ def reference(x, src, dst, params, dz_extra=None):
     da1d = xp1.T @ dud
     dxp1 = dxp1 + np.outer(dus, a1s) + np.outer(dud, a1d)
     dw1 = x.T @ dxp1
-    fwd = dict(xp1=xp1, h1=h1, z=z, xp3=xp3, h3=h3, rec=rec, att=att, den=den)
+    fwd = {"xp1": xp1, "h1": h1, "z": z, "xp3": xp3, "h3": h3, "rec": rec,
+           "att": att, "den": den}
     return loss, fwd, (dw1, da1s, da1d, dw2, dw3, dw4)
 
 

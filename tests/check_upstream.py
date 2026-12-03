@@ -80,7 +80,7 @@ def main() -> int:
         return 77
     manifest = json.loads(MANIFEST.read_text())
     excluded = manifest["excluded"]
-    skip_dir = re.compile(excluded["dirs"], re.S)
+    skip_dir = re.compile(excluded["dirs"], re.DOTALL)
     suffixes = tuple(excluded["suffixes"])
     tracked = git_tracked(ROOT)
     if tracked is None:

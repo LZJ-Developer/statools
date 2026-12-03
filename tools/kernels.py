@@ -1,6 +1,8 @@
 """GPU time per kernel, measured by running each 20 times in one submit."""
 import time
+
 import numpy as np
+
 from statools.kernels.stagate_epoch import Epoch, U
 from tools.run_stagate import graph
 

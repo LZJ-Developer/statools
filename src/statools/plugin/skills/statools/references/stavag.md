@@ -36,7 +36,6 @@
 - `data.uns['STAVAG_summary']`: the same summary the array form
   returns -- the per-axis DVG counts, the module cut and sizes, and
   which quantities are model-inferred.
-- `data.uns['statools']`: the provenance and the run record.
   The array form returns the same tables in a `StavagResult`.
   `data.X` is never written.
 
@@ -202,17 +201,17 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `num_perm` -- no computable basis; name the evidence: STAVAG.py:211 raises for num_perm < 100 on the empirical branch; the card accepts 1 or 100..1000; tools/run_l2_stavag.py runs the single-baseline branch.
 - `n_module_genes` -- no computable basis; name the evidence: tools/run_l2_stavag.py calls stavag(..., modules=True, n_module_genes=1000); the tutorial reports 134 distinct genes across both axes, so the cap does not bind; upstream gene_modules clusters every gene it is handed (STAVAG.py:437).
 - `n_modules` -- no computable basis; name the evidence: tools/run_l2_stavag.py: fcluster(modules.linkage, 6, criterion='maxclust') gives sizes [5, 11, 17, 23, 32, 46]; upstream's gene_modules returns the linkage only; the cut is the caller's.
-- `seed` -- no computable basis; name the evidence: tools/run_l2_stavag.py passes seed=0; upstream sets np.random.seed(0) for the shuffles and passes no random_state to the booster (kernels/stavag.py's module docstring).
+- `seed` -- no computable basis; name the evidence: tools/run_l2_stavag.py passes seed=0; upstream sets np.random.seed(0) for the shuffles and passes no random_state to the booster (kernels/stavag/'s module docstring).
 
 ## What you get
 **Array/dict form** returns `StavagResult`: `dvgs` (dict), `tvgs` (any), `modules` (any), `module_labels` (ndarray | NoneType), `module_sizes` (list | NoneType), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.uns['STAVAG_dvgs']` -- `{axis: {'Feature', 'Importance', ...}}` -- the card's export columns, plus `sps` on the single-baseline branch or `null_mean`/`pval` on the empirical branch. `Feature` holds gene labels from `var_names` when present, original column indices otherwise
-- `data.uns['STAVAG_tvgs']` -- the same table for the temporal axis, when `temporal_key` is set
-- `data.uns['STAVAG_modules']` -- `{'gene', 'linkage', 'corr', 'labels', 'sizes'}` -- the genes that entered, the complete-linkage matrix, the gene-by-gene correlation, the `n_modules` labels and the sorted cluster sizes
-- `data.uns['STAVAG_summary']` -- the same summary the array form returns -- the per-axis DVG counts, the module cut and sizes, and which quantities are model-inferred
-- `data.uns['statools']` -- the provenance and the run record
+- `uns['STAVAG_dvgs']` -- per-axis gene tables (Feature, Importance, ...)
+- `uns['STAVAG_tvgs']` -- the temporal-axis gene table
+- `uns['STAVAG_modules']` -- the module pass: genes, linkage, corr, labels, sizes
+- `uns['STAVAG_summary']` -- the run's summary: per-axis counts, module cut
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

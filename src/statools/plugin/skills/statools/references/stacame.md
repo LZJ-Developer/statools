@@ -16,9 +16,9 @@
   section.
 - `obs['stacame_domain']`: domain label per spot, comparable across
   sections rather than numbered within one.
-- `uns['statools']`: provenance.
   The AnnData form returns the same objects; the array form returns a
-  `StacameResult` with those arrays keyed by section.
+  `StacameResult` with those arrays keyed by section. The run's
+  provenance and record are published in `uns['statools']`.
 
 The clustering engine is part of the result. `cluster` names it
 (`"mclust_eee"`, the tutorials' engine, is the default) and
@@ -207,7 +207,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 
 - `obsm['X_stacame']` -- the joint latent, one row per spot of that section
 - `obs['stacame_domain']` -- domain label per spot, comparable across sections rather than numbered within one
-- `uns['statools']` -- provenance
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

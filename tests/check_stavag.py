@@ -77,6 +77,7 @@ from statools.kernels.stavag import (
     stavag,
     tvg,
 )
+from tests import SKIP
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # $STAVAG_SRC is the directory containing STAVAG.py; by default the vendored
@@ -144,9 +145,10 @@ def _upstream():
         (s for s in STAVAG_CANDIDATES
          if os.path.isfile(os.path.join(s, "STAVAG.py"))), None)
     if path is None:
-        raise SystemExit(
-            "set STAVAG_SRC to the directory containing STAVAG.py; the "
-            "statistic is compared against upstream's own DVG_detection")
+        print("SKIP: set STAVAG_SRC to the directory containing STAVAG.py; "
+              "the statistic is compared against upstream's own "
+              "DVG_detection")
+        raise SystemExit(SKIP)
     spec = importlib.util.spec_from_file_location(
         "stavag_upstream", os.path.join(path, "STAVAG.py"))
     module = importlib.util.module_from_spec(spec)

@@ -95,6 +95,7 @@ import types
 import numpy as np
 
 from statools.kernels import stamo as S
+from tests import SKIP
 from tests.check_stamo import du_fwd, fwd, num_grad, rms_step
 
 BAR_MIN = 2e-6
@@ -222,9 +223,12 @@ def _upstream():
         (s for s in STAMO_CANDIDATES if os.path.isdir(os.path.join(s, "STAMO"))),
         None)
     if src is None:
-        raise SystemExit("set STAMO_SRC to the directory containing STAMO/; "
-                         "the guidance graph and the collate are compared "
-                         "against upstream's own functions")
+        # No upstream checkout: the comparison cannot run. SKIP (77), not a
+        # failure -- the gate counts it as unverified, which is what it is.
+        print("SKIP: set STAMO_SRC to the directory containing STAMO/; "
+              "the guidance graph and the collate are compared against "
+              "upstream's own functions")
+        raise SystemExit(SKIP)
     if src not in os.sys.path:
         os.sys.path.insert(0, src)
     import scipy.stats  # noqa: F401  (before the torch stand-in)

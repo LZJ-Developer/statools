@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
-import re
 import sys
 import types
 import typing
@@ -62,79 +61,45 @@ def _type_text(tp) -> str:
     return getattr(tp, "__name__", str(tp))
 
 
-#: ``obsm['X']``, ``data.obs['y']``, ``data[m].layers['z']`` -- the shapes a
-#: docstring's Writes section uses to name a slot. The target is optional:
-#: several tools write to a bare ``obsm`` and say which object in prose.
-_WRITES_KEY = re.compile(
-    r"(?:(?P<target>[A-Za-z_]\w*(?:\[[^\]]*\])?)\.)?"
-    r"(?P<slot>obsm|obs|layers|uns|var|varm|obsp)"
-    r"\s*\[\s*['\"](?P<key>[^'\"]+)['\"]\s*\]")
+def declared_writes(fn) -> list[dict]:
+    """The tool's ``WRITES`` table, as the schema and the skill render it.
 
-
-def writes_of(doc: str) -> list[dict]:
-    """The structured output slots from the docstring's ``Writes`` bullets.
-
-    The Writes section is already the one place a tool says what it left
-    behind, and the API checks require it to exist. Parsing it here means the
-    schema cannot list a different set of keys than the page an agent reads:
-    an entry the docstring does not name does not appear, and a renamed key
-    moves both at once.
+    The table is a module constant next to the code that writes the slots,
+    and ``_state.publish`` consumes the same object: one source for "what this
+    tool leaves behind", instead of a docstring paragraph the parser had to
+    guess at (it read ``upstream's layers['velocity']`` as one of stavelo's
+    own outputs) and a per-call list that had to be kept in step with it.
     """
-    entries, bullet, inside, indent = [], None, False, None
-    for line in (doc or "").splitlines():
-        stripped = line.strip()
-        if stripped == "Writes":
-            inside = True
-            continue
-        if not inside:
-            continue
-        if stripped in ("Example", "Use when", "Not for"):
-            break
-        lead = len(line) - len(line.lstrip())
-        if stripped.startswith("- "):
-            if bullet:
-                entries.append(bullet)
-            bullet = stripped[2:].strip()
-            if indent is None:
-                indent = lead
-        elif bullet and lead > (indent or 0):
-            bullet = f"{bullet} {stripped}"
-        else:
-            break
-    if bullet:
-        entries.append(bullet)
-
+    mod = sys.modules.get(fn.__module__)
+    table = getattr(mod, "WRITES", None)
+    if not table:
+        # ``describe`` is also a plain emitter for any function; the registry
+        # is where an entry point is required to declare its slots, so a toy
+        # signature stays describable while a real tool cannot ship silent.
+        return []
     out = []
-    for text in entries:
-        flat = text.replace("``", "`")
-        what = flat.split(":", 1)[1].strip() if ":" in flat else ""
-        for m in _WRITES_KEY.finditer(flat):
-            out.append({"target": m.group("target"),
-                        "slot": m.group("slot"),
-                        "key": m.group("key"),
-                        "what": what.rstrip(".")})
+    for slot, keys in table.items():
+        for key, what in keys.items():
+            out.append({"slot": slot, "key": key, "what": what})
+    # Every object form gets this one, whatever the tool computes: it is the
+    # package's key, not the tool's, so it belongs to the contract rather than
+    # to fourteen WRITES tables that could each forget it.
+    out.append({"slot": "uns", "key": "statools",
+                "what": "the provenance and the run record"})
     return out
 
 
 def result_class(fn):
-    """The dataclass a tool's array/dict form returns, found by convention.
+    """The dataclass the tool's array/dict form returns.
 
-    Every entry point is annotated ``-> Any`` on purpose: the AnnData form
-    returns the objects it was given, the array form returns this dataclass,
-    and one annotation cannot honestly name both. The class itself already
-    sits in the tool's module under ``<Tool>Result`` or ``Result``; reading it
-    from there keeps the field list derived rather than copied.
+    Declared as ``RESULT`` in the tool's module rather than guessed from the
+    function name: the guess produced "Array form returns `Result`" on pages
+    for stagate and stalocator, whose modules name the class ``Result`` and
+    export nothing by that name, and it needed a second fallback for the
+    tools that do follow the convention.
     """
     mod = sys.modules.get(fn.__module__)
-    if mod is None:
-        return None
-    want = "".join(part.capitalize() for part in fn.__name__.split("_"))
-    want += "Result"
-    found = {}
-    for name, obj in vars(mod).items():
-        if isinstance(obj, type) and dataclasses.is_dataclass(obj):
-            found[name] = obj
-    return found.get(want) or found.get("Result")
+    return None if mod is None else getattr(mod, "RESULT", None)
 
 
 def result_fields(cls) -> list[dict]:
@@ -204,5 +169,5 @@ def describe(fn, *, tool_id: str | None = None) -> dict:
         "returns": _type_name(ret),
         "result": ({"type": cls.__name__, "fields": result_fields(cls)}
                    if cls else None),
-        "writes": writes_of(doc),
+        "writes": declared_writes(fn),
     }

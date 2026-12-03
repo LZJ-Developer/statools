@@ -1,7 +1,9 @@
 """What does one dispatch actually cost: the GPU launch, the bind group, the
 uniform buffer, or the submit?"""
 import time
+
 import numpy as np
+
 from statools.kernels.stagate_epoch import Epoch, U
 from tools.run_stagate import graph
 

@@ -120,7 +120,7 @@ CARDS: dict[str, Card] = {
                   "2026-12-03); one section per call"),
         fidelity=Fidelity(
             "close",
-            "ARI 0.5814 vs upstream 0.5147 on DLPFC 151507; that row "
+            "ARI 0.5814 vs upstream 0.5147 on DLPFC 151673; that row "
             "measures no seed spread",
             "docs/acceptance.md, STAGATE row"),
         requires=(

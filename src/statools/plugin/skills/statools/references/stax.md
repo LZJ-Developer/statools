@@ -209,12 +209,12 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 **Array/dict form** returns `StaxResult`: `latent` (ndarray), `impute` (ndarray), `domain` (ndarray), `domain_smoothed` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict).
 **AnnData form** writes:
 
-- `data.obs['STAX_domain']` -- the raw mclust partition, 0-based
-- `data.obs['STAX_domain_smoothed']` -- the radius-50 majority vote over it -- the tutorial's readout, kept next to the raw partition
-- `data.obsm['STAX']` -- the `(n_spots, 16)` posterior mean (`mu`)
-- `data.layers['STAX_impute']` -- the decoder output clipped at 0, on the log-normalised scale, at the input's width; columns outside the selected HVG set are NaN, because the model covers only that set
-- `data.uns['STAX_summary']` -- the summary the array form returns -- the domain sizes, both ARIs when truth is supplied, the loss trace, the graph statistics and what is model-inferred
-- `data.uns['statools']` -- the provenance and the run record
+- `obs['STAX_domain']` -- the raw mclust partition, 0-based
+- `obs['STAX_domain_smoothed']` -- the radius-majority vote over it (the tutorial's readout)
+- `obsm['STAX']` -- the (n_spots, 16) posterior mean (mu)
+- `layers['STAX_impute']` -- the decoder output clipped at 0, at the input's width (NaN outside the selected HVGs)
+- `uns['STAX_summary']` -- the summary the array form returns
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

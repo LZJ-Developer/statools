@@ -1,5 +1,5 @@
 {
   "name": "statools",
-  "version": "0.2.1",
-  "description": "Run the lab's spatial methods on a section -- spatial domains, the genes that mark those domains, cross-slice and cross-species correspondence, reference mapping -- through typed, torch-free entry points that need only numpy and wgpu."
+  "version": "0.3.0",
+  "description": "Run the lab's spatial methods on a section -- spatial domains, the genes that mark those domains, cross-slice and cross-species correspondence, reference mapping -- through typed, torch-free entry points that need only numpy and wgpu. Use when the question is which domains a section has, which genes mark them, which region corresponds to which across slices or species, or where a reference label holds on a new slice, and the answer should be the lab's method rather than a scanpy or Seurat default."
 }

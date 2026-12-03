@@ -41,13 +41,21 @@ HERE = os.path.join(ROOT, "tests")
 sys.path.insert(0, ROOT)
 from tests import SKIP  # needs ROOT on the path when run as a file
 
+#: Checks whose release verdict needs arguments their bare invocation omits.
+#: One entry: the readouts' profile match and its 200-permutation null cost
+#: minutes, and a check that silently runs 9 of its 17 rows is not the record
+#: the acceptance page quotes (it says 17/17 plus the nulls).
+FULL_ARGS = {"check_seareg_readouts": ["--match", "--perms", "200"]}
+
 
 def run(path, timeout):
     t0 = time.perf_counter()
+    extra = FULL_ARGS.get(os.path.basename(path)[:-3], [])
     try:
         mod = f"tests.{os.path.basename(path)[:-3]}"
-        out = subprocess.run([sys.executable, "-m", mod], cwd=ROOT,
-                             capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run([sys.executable, "-m", mod, *extra], cwd=ROOT,
+                             capture_output=True, text=True, timeout=timeout,
+                             check=False)
     except subprocess.TimeoutExpired:
         return "TIMEOUT", timeout, ""
     secs = time.perf_counter() - t0

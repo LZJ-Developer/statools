@@ -22,6 +22,8 @@
 ## Writes
 - `data.obs['seareg_domain']`: 0-based domain id per spot.
 - `data.obsm['SEAREG']`: the (n, latent_dim) propagated spot embedding.
+- `data.uns['seareg']`: the run's own numbers -- the peak filter,
+  the graph statistics, the BPR history and the domain sizes.
 - `data.uns['seareg_peaks']`: the propagated peak table (one row per
   kept peak) and each peak's cosine contrast to every domain
   (`domain`/`mean_in`/`mean_out`/`delta`). Ranking a domain's
@@ -113,14 +115,15 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `spatial_neighbors` -- 2--20 x the measured `nn_min`; aim 3--4.
 
 ## What you get
-**Array/dict form** returns `Result`: `embedding` (ndarray), `labels` (ndarray), `summary` (dict), `provenance` (dict), `motif_activity` (any), `peak_activity` (any).
+**Array/dict form** returns `SearegResult`: `embedding` (ndarray), `labels` (ndarray), `summary` (dict), `provenance` (dict), `motif_activity` (any), `peak_activity` (any).
 **AnnData form** writes:
 
-- `data.obs['seareg_domain']` -- 0-based domain id per spot
-- `data.obsm['SEAREG']` -- the (n, latent_dim) propagated spot embedding
-- `data.uns['seareg_peaks']` -- the propagated peak table (one row per kept peak) and each peak's cosine contrast to every domain (`domain`/`mean_in`/`mean_out`/`delta`). Ranking a domain's peaks on `delta` is the distal / regulatory readout's first step; :mod:`statools.seareg_regulatory` does the selection and the interval gate over the annotation's own flags
-- `data.uns['seareg_motif']` -- the propagated motif table `kout`, the trained motif table, and the per-domain cosine contrast (`domain`/`mean_in`/`mean_out`/ `delta`), each motif a row
-- `data.uns['statools']` -- provenance
+- `obsm['SEAREG']` -- the (n, latent_dim) propagated spot embedding.
+- `obs['seareg_domain']` -- 0-based domain id per spot.
+- `uns['seareg']` -- the run's own numbers: peak filter, graphs, BPR, sizes.
+- `uns['seareg_peaks']` -- the propagated peak table and each peak's cosine contrast to every domain.
+- `uns['seareg_motif']` -- the propagated motif table and each motif's per-domain cosine contrast.
+- `uns['statools']` -- the provenance and the run record
 
 ## The tutorial's path
 

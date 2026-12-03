@@ -52,7 +52,7 @@ def main(argv=None) -> int:
     for name in ("_mk_params", "_mk_modalities", "_mk_guidance", "_mk_disc",
                  "_mk_cos", "_mk_noise", "_seed_opt_state", "_mk_loss_edges"):
         _wrap(K.Step, name, name.lstrip("_"))
-    _wrap(K, "_spatial_edges", "spatial_edges")
+    _wrap(K._graph_host, "_spatial_edges", "spatial_edges")
     _wrap(K.Step, "_graph", "graph_build")
     _wrap(K.Graph, "__init__", "Graph.init")
     for name in ("step", "params", "optimizer_state"):

@@ -39,7 +39,7 @@ def main():
     for _ in range(3):
         t0 = time.perf_counter()
         for _ in range(REPEAT):
-            loss, ok = net.train_step(x, y)
+            loss, _ = net.train_step(x, y)
         net.dev.sync()
         best = min(best, (time.perf_counter() - t0) / REPEAT * 1e3)
     print(f"wgpu step (fwd+loss+bwd+sgd)  {best:7.2f} ms   loss {loss:.4f}")

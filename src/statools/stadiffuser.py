@@ -16,7 +16,7 @@ The authors' pipeline is two models and one loop:
 This module is the host side the L2 driver did by hand for one fixed case: read
 counts + coordinates, prepare the matrix, build the radius graph, quantise the
 coordinates for the denoiser's positional table, train both halves, sample, and
-decode. The kernels are ``kernels/stadiffuser.py``; their diff test is
+decode. The kernels are ``kernels/stadiffuser/``; their diff test is
 ``tests/check_stadiffuser.py``.
 
 Measured facts (``docs/acceptance.md``, ``tools/run_l2_stadiffuser.py``)
@@ -80,7 +80,6 @@ import inspect
 import math
 import time
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
 
 import numpy as np
@@ -88,8 +87,11 @@ import numpy as np
 from statools import _graph, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
+from statools._device import device_name
+from statools._numeric import pearson_cols, require_finite
 from statools._registry import tool
 from statools._schema import Param
+from statools._version import __version__
 from statools.errors import ToolError
 
 # The authors' product configuration (vae.py:12-74, models.py:286-311):
@@ -148,17 +150,39 @@ class StadiffuserResult:
     query: dict | None = None
 
 
-def _package_version() -> str:
-    try:
-        return version("statools")
-    except PackageNotFoundError:  # a checkout that was never installed
-        return "0+unknown"
+#: Every slot this tool writes on the object form; ``publish`` consumes the
+#: same table, so the declared contract and the write site cannot disagree.
+WRITES = {
+    "obsm": {
+        "STADIFFUSER": "the (n_spots, 32) sampled latent.",
+        "STADIFFUSER_latent": "the (n_spots, 32) autoencoder latent the "
+                              "denoiser trained on.",
+    },
+    "layers": {
+        "STADIFFUSER_sampled": "the sampled expression at the input's width; "
+                               "columns outside the HVG set are NaN.",
+        "STADIFFUSER_recon": "the autoencoder's reconstruction, at the input's "
+                             "width with the same NaN rule.",
+    },
+    "uns": {
+        "STADIFFUSER_summary": "both loss traces, the in-sample recon Pearson, "
+                               "the graph statistics and the evidence labels.",
+        "STADIFFUSER_query": "the fresh latent draw and the decoded expression "
+                             "at the query coordinates.",
+    },
+}
 
+#: An output only some runs write: the query draw exists only when
+#: ``sample_coords`` was given.
+OPTIONAL_WRITES = {
+    "uns": {
+        "STADIFFUSER_query": "the fresh latent draw and the decoded expression "
+                             "at the query coordinates, with the query graph's "
+                             "statistics.",
+    },
+}
 
-def _rule(name, value) -> str:
-    """Whether ``value`` is the signature's default, carried through unchanged."""
-    dflt = inspect.signature(stadiffuser).parameters[name].default
-    return "tool default (unchanged)" if value == dflt else "caller"
+RESULT = StadiffuserResult
 
 
 def _radius_rule(radius) -> str:
@@ -226,8 +250,9 @@ def _params_record(spatial_key, radius, graph_stats, division, max_code,
           "loss_last": round(float(denoise_losses[-1]), 6),
           "predict_zero": round(float(predict_zero), 6)}
     return {
-        "spatial_key": _record.param(spatial_key,
-                                     _rule("spatial_key", spatial_key)),
+        "spatial_key": _record.param(
+            spatial_key,
+            _record.rule_for(stadiffuser, "spatial_key", spatial_key)),
         "radius": _record.param(
             int(radius), _radius_rule(radius),
             {"edges": int(graph_stats["edges"]),
@@ -244,10 +269,12 @@ def _params_record(spatial_key, radius, graph_stats, division, max_code,
         "n_sampling_steps": _record.param(
             int(n_sampling_steps), _sample_rule(n_sampling_steps),
             {"schedule": "DDPMScheduler.set_timesteps"}),
-        "n_hvg": _record.param(int(n_hvg), _rule("n_hvg", n_hvg),
-                               {"selected": int(selected_hvgs)}),
-        "hvg_flavor": _record.param(hvg_flavor,
-                                    _rule("hvg_flavor", hvg_flavor)),
+        "n_hvg": _record.param(
+            int(n_hvg), _record.rule_for(stadiffuser, "n_hvg", n_hvg),
+            {"selected": int(selected_hvgs)}),
+        "hvg_flavor": _record.param(
+            hvg_flavor,
+            _record.rule_for(stadiffuser, "hvg_flavor", hvg_flavor)),
         "seed": _record.param(int(seed), _seed_rule(seed)),
         "model": _record.param(
             {"autoencoder": {"hidden": [AE_HIDDEN, LATENT],
@@ -329,7 +356,7 @@ def stadiffuser(
         basis={"kind": "claim", "evidence": [
             ("DDPMScheduler(num_train_timesteps=1000) is the tutorial's "
              "scheduler, and pipeline.simulate iterates its timesteps"),
-            ("kernels/stadiffuser.py set_timesteps: 1000 // n, descending")]})] = 1000,
+            ("kernels/stadiffuser/ set_timesteps: 1000 // n, descending")]})] = 1000,
     n_hvg: Annotated[int, Param(
         description="Genes the autoencoder, the denoiser and the sampled "
                     "matrix cover; clamped to the input's gene count. Columns "
@@ -503,18 +530,18 @@ def stadiffuser(
     ae, latent, recon, ae_losses, w_ae = _train_autoencoder(
         dev, xs, src, dst, rng, int(n_epochs), batch_size)
     ae_retry = {"n_epochs": 10} if int(n_epochs) > 10 else None
-    _require_finite(latent, "the autoencoder latent", retry_with=ae_retry)
-    _require_finite(recon, "the autoencoder reconstruction", retry_with=ae_retry)
+    require_finite(latent, "the autoencoder latent", retry_with=ae_retry)
+    require_finite(recon, "the autoencoder reconstruction", retry_with=ae_retry)
 
     train, denoise_losses, predict_zero, w_dn = _train_denoiser(
         dev, latent, q, rng, int(n_denoise_steps), batch_size, src, dst)
     sampled_latent = _sample(train, n, int(seed), int(n_sampling_steps))
-    _require_finite(
+    require_finite(
         sampled_latent, "the sampled latent",
         fix="the sampler diverged; re-run with another seed",
         retry_with={"seed": int(seed) + 1})
     sampled = np.asarray(ae.decode(sampled_latent), np.float32)
-    _require_finite(
+    require_finite(
         sampled, "the decoded sample",
         fix="the decoder produced non-finite values from the sampled latent; "
             "re-run with another seed",
@@ -546,7 +573,7 @@ def stadiffuser(
         tq = Train(dev, m, _merge_trained(w_dn, train), codes_q, lr=LR,
                    wd=WEIGHT_DECAY, max_norm=GRAD_CLIP)
         query_latent = _sample(tq, m, int(seed), int(n_sampling_steps))
-        _require_finite(
+        require_finite(
             query_latent, "the sampled latent at the query coordinates",
             fix="the sampler diverged; re-run with another seed",
             retry_with={"seed": int(seed) + 1})
@@ -555,7 +582,7 @@ def stadiffuser(
                            drop=AE_DROPOUT, lr=LR, wd=WEIGHT_DECAY,
                            max_norm=GRAD_CLIP)
         query_sampled = np.asarray(ae_q.decode(query_latent), np.float32)
-        _require_finite(
+        require_finite(
             query_sampled, "the decoded sample at the query coordinates",
             fix="the decoder produced non-finite values; re-run with another "
                 "seed",
@@ -574,7 +601,7 @@ def stadiffuser(
                         "expression to compare against at them.",
         }
 
-    device = _device_name(dev)
+    device = device_name(dev)
     pearson = _pearson_summary(recon, xs)
     batch_info = None
     if batch_size is not None:
@@ -641,23 +668,22 @@ def stadiffuser(
         },
         "device": device,
     }
+    # One ruled table: the record's params are these values with the rules
+    # beside them, and ``provenance['params']`` is the same table projected
+    # back to its values.
+    params = _params_record(
+        spatial_key, radius_used, graph_stats, division,
+        spatial_stats["max_code"], n_epochs, ae_losses, pearson,
+        n_denoise_steps, denoise_losses, predict_zero, n_sampling_steps,
+        n_hvg, hvg_flavor, k, seed, batch_size)
+    params["z_division"] = _record.param(
+        None if z_division is None else float(z_division),
+        _record.rule_for(stadiffuser, "z_division", z_division))
     provenance = {
         "tool": "stadiffuser",
-        "version": _package_version(),
+        "version": __version__,
         "seed": int(seed),
-        "params": {
-            "spatial_key": spatial_key,
-            "radius": int(radius_used),
-            "division": float(division),
-            "z_division": None if z_division is None else float(z_division),
-            "n_epochs": int(n_epochs),
-            "batch_size": None if batch_size is None else int(batch_size),
-            "n_denoise_steps": int(n_denoise_steps),
-            "n_sampling_steps": int(n_sampling_steps),
-            "n_hvg": k,
-            "hvg_flavor": hvg_flavor,
-            "seed": int(seed),
-        },
+        "params": _record.flat(params),
         "model": {
             "autoencoder": {"hidden": [AE_HIDDEN, LATENT],
                             "feed_forward": AE_FEED_FORWARD,
@@ -698,11 +724,7 @@ def stadiffuser(
         inferred += ["query_latent", "query_sampled"]
     provenance["record"] = _record.build(
         tool="stadiffuser",
-        params=_params_record(
-            spatial_key, radius_used, graph_stats, division,
-            spatial_stats["max_code"], n_epochs, ae_losses, pearson,
-            n_denoise_steps, denoise_losses, predict_zero, n_sampling_steps,
-            n_hvg, hvg_flavor, k, seed, batch_size),
+        params=params,
         inputs=inputs,
         outputs=outputs,
         device=device,
@@ -859,16 +881,10 @@ def _prepare(x, n_hvg, flavor):
     ``dataset.py`` order). The L2 row was measured with ``seurat``.
     """
     x = np.asarray(x, np.float32)
-    idx = _prep.select_hvg(x, int(n_hvg), flavor)
-    if idx.size < 2:
-        raise ToolError(
-            "too_few_hvgs", f"only {idx.size} gene(s) were selected",
-            fix="raise n_hvg or pass a matrix with more genes",
-        )
-    matrix = np.ascontiguousarray(
-        _prep.normalise(x[:, idx]) if flavor == "seurat_v3"
-        else _prep.normalise(x)[:, idx])
-    return matrix, idx
+    # upstream's ``dataset.py`` order: rank on the raw counts, subset, then
+    # normalise the subset, so ``whole=False``. select_hvg raises when fewer
+    # than two genes survive.
+    return _prep.hvg_matrix(x, int(n_hvg), flavor, whole=False)
 
 
 # ---------------------------------------------------------------- graph
@@ -883,69 +899,18 @@ def _build_graph(coords, radius):
     n = coords.shape[0]
     src, dst, total = _graph.radius_edges(coords, radius)
     if src is None:
-        return _refuse_graph(coords, radius, float(total) / n, True, total)
+        return _graph.refuse_graph(coords, radius, float(total) / n, True,
+                                   total)
 
     degree = np.bincount(src, minlength=n)
     median_degree = float(np.median(degree))
     if total == 0 or not (2 <= median_degree <= 30):
-        return _refuse_graph(coords, radius, median_degree, False, total)
+        return _graph.refuse_graph(coords, radius, median_degree, False, total)
 
     loops = np.arange(n, dtype=np.uint32)
     src = np.concatenate([src, loops])
     dst = np.concatenate([dst, loops])
     return src, dst, degree, median_degree
-
-
-def _refuse_graph(coords, radius, median_degree, overflow, total):
-    p50 = _graph.nn_spacing(coords)
-    if not np.isfinite(p50) or p50 <= 0:
-        raise ToolError(
-            "empty_graph",
-            f"radius {radius} gives median degree {median_degree:g} and the "
-            "spots coincide, so no radius separates them",
-            fix="check the coordinate unit; every spot sits on one point",
-        )
-    retry = _landed_radius(coords, radius, median_degree, p50)
-    detail = (f"more than {total} directed edges" if overflow
-              else f"median degree {median_degree:g}")
-    raise ToolError(
-        "empty_graph",
-        f"radius {radius} gives {detail}; the admissible window is [2, 30]",
-        fix="pass radius in retry_with: it is derived from this slice's "
-            f"measured nearest-neighbour spacing (nn_p50 {p50:.4g})",
-        retry_with={"radius": retry},
-    )
-
-
-def _landed_radius(coords, radius, median_degree, p50):
-    """A radius whose measured median degree is inside [2, 30].
-
-    Degree grows roughly with r^2, so ``r * sqrt(6 / degree)`` aims at six
-    neighbours -- the Visium hex lattice's count -- and each probe corrects
-    with the degree just measured. Every candidate is verified by building the
-    graph; only if none converges does this fall back to the spacing-derived
-    radius.
-    """
-    target, lo, hi = 6.0, 1, 1000
-    n = coords.shape[0]
-    cand = int(np.clip(round(radius * np.sqrt(target / max(median_degree, 0.25))),
-                       lo, hi))
-    measured = median_degree
-    for _ in range(4):
-        src, _, _ = _graph.radius_edges(coords, cand)
-        if src is None:  # still far too dense
-            measured = float(_graph.EDGE_LIMIT)
-            nxt = int(np.clip(round(cand * np.sqrt(target / measured)), lo, hi))
-        else:
-            measured = float(np.median(np.bincount(src, minlength=n)))
-            if 2 <= measured <= 30:
-                return cand
-            nxt = int(np.clip(round(cand * np.sqrt(target / max(measured, 0.25))),
-                              lo, hi))
-        if nxt == cand:
-            break
-        cand = nxt
-    return int(np.clip(round(2.0 * p50), lo, hi))
 
 
 # ---------------------------------------------------------------- spatial
@@ -1251,32 +1216,13 @@ def _merge_trained(initial, model):
     return state
 
 
-def _require_finite(array, what, *, fix="training diverged; re-run with fewer "
-                                        "epochs or another seed",
-                   retry_with=None):
-    """A diverged half is a refusal, not a matrix of NaNs downstream."""
-    if not np.isfinite(array).all():
-        raise ToolError(
-            "nonfinite_embedding", f"{what} contains NaN or inf",
-            fix=fix, retry_with=retry_with,
-        )
-
 
 # ---------------------------------------------------------------- readouts
-def _pearson_cols(a, b):
-    """One Pearson per column; a constant column is NaN, not 0/0."""
-    a = np.asarray(a, np.float64)
-    b = np.asarray(b, np.float64)
-    a = a - a.mean(axis=0, keepdims=True)
-    b = b - b.mean(axis=0, keepdims=True)
-    den = np.sqrt((a ** 2).sum(axis=0) * (b ** 2).sum(axis=0))
-    den[den == 0] = np.nan
-    return (a * b).sum(axis=0) / den
 
 
 def _pearson_summary(recon, matrix):
     """The L2 driver's readout: median and IQR of the per-gene Pearson."""
-    r = _pearson_cols(recon, matrix)
+    r = pearson_cols(recon, matrix)
     q = np.nanpercentile(r, [25, 50, 75])
     return {
         "median": float(q[1]),
@@ -1291,10 +1237,6 @@ def _pearson_summary(recon, matrix):
 
 
 # ---------------------------------------------------------------- write
-def _device_name(dev) -> str:
-    info = getattr(dev.adapter, "info", {})
-    return str(info.get("device")) if hasattr(info, "get") else str(info)
-
 
 def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
            summary, provenance, query=None):
@@ -1317,7 +1259,6 @@ def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
             layer[:, gene_idx] = matrix
         adata.layers[key] = layer
     adata.uns["STADIFFUSER_summary"] = summary
-    uns_keys = ["STADIFFUSER_summary"]
     if query is not None:
         adata.uns["STADIFFUSER_query"] = {
             "coords": np.asarray(query["coords"], np.float32),
@@ -1328,7 +1269,5 @@ def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
             "graph": query["graph"],
             "evidence": query["evidence"],
         }
-        uns_keys.append("STADIFFUSER_query")
-    _state.publish(adata, "stadiffuser", provenance,
-                   obsm=("STADIFFUSER", "STADIFFUSER_latent"),
-                   uns=tuple(uns_keys))
+    _state.publish(adata, "stadiffuser", provenance, writes=WRITES,
+                   optional=OPTIONAL_WRITES)

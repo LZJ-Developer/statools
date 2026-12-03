@@ -10,6 +10,7 @@ leaves the order *within* a tie to the library; the two orders in
 import numpy as np
 
 from statools.kernels import mnn
+from tests.quick._runner import require
 
 
 def _sq(a, b):
@@ -26,6 +27,7 @@ def _brute_knn(src, dst, k):
 
 # ---------------------------------------------------------------- kneighbors
 def test_kneighbors_matches_a_brute_force_answer():
+    require('sklearn')  # the search delegates to upstream's estimator
     src = [[0.0, 0.0], [1.0, 2.0], [-3.0, 1.0], [5.0, 5.0], [0.5, -1.0]]
     dst = [[0.0, 1.0], [2.0, 2.0], [-1.0, 0.0], [4.0, 4.0], [1.0, -1.0],
            [0.0, 0.5]]
@@ -38,6 +40,7 @@ def test_kneighbors_matches_a_brute_force_answer():
 
 
 def test_kneighbors_orders_by_distance_and_leaves_ties_to_sklearn():
+    require('sklearn')  # the search delegates to upstream's estimator
     # dst = [3, 1, 2, 1] from src 0: squared distances 9, 1, 4, 1. The two
     # distance-1 rows are 1 and 3 and their order is sklearn's, not the port's
     # -- and it is not stable across versions either (1.9.1 puts 1 first,
@@ -51,6 +54,7 @@ def test_kneighbors_orders_by_distance_and_leaves_ties_to_sklearn():
 
 
 def test_kneighbors_rejects_the_same_inputs_sklearn_does():
+    require('sklearn')  # the search delegates to upstream's estimator
     for k_or_args in ((0,), (5,)):
         try:
             mnn.kneighbors([[0.0]], [[1.0], [2.0]], k_or_args[0])
@@ -68,6 +72,7 @@ def test_kneighbors_rejects_the_same_inputs_sklearn_does():
 
 # ------------------------------------------------------------------- mutual
 def test_mutual_requires_both_directions():
+    require('sklearn')  # the product path builds a k-NN graph
     # src 5's nearest is the only dst, but dst 1's nearest is src 0, so the
     # pair is half-mutual and dropped.
     src = np.array([[0.0], [5.0]])
@@ -87,6 +92,7 @@ def _dict(*args, **kws):
 
 
 def test_create_dictionary_key_order_is_itertools_combinations():
+    require('sklearn')  # the product path builds a k-NN graph
     # One spot per batch, so every pair is trivially mutual and the only thing
     # under test is the key order: batches in first-appearance order, pairs in
     # itertools.combinations(range(n), 2) order.
@@ -99,6 +105,7 @@ def test_create_dictionary_key_order_is_itertools_combinations():
 
 
 def test_create_dictionary_anchors_are_the_second_batch_seen():
+    require('sklearn')  # the product path builds a k-NN graph
     # The batches appear B then A, so the key is "B_A" -- but upstream queries
     # the *second* batch (A) against the first (B), so A's spots are the
     # anchors and B's are the partners.
@@ -113,6 +120,7 @@ def test_create_dictionary_anchors_are_the_second_batch_seen():
 
 
 def test_create_dictionary_partner_order_follows_node_order():
+    require('sklearn')  # the product path builds a k-NN graph
     # A: a0 at 0, a1 at 0.1, a2 at 10. B: b0 at 0.05, b1 at 100. k=2.
     # kneighbors passes, hand-derived:
     #   b0's two nearest in A: a0, a1 (tie at 0.05, row order)
@@ -166,6 +174,7 @@ class _Draws:
 
 
 def test_aligner_triplets_takes_the_first_partner_and_own_batch_negative():
+    require('sklearn')  # the product path builds a k-NN graph
     # a0 at 0, a1 at 1 (batch 0); b0 at 0.1, b1 at 5 (batch 1), k=1.
     # Mutual pairs: b0-a0 (b0's nearest is a0, a0's nearest is b0); b1's
     # nearest is a1 but a1's nearest is b0, so b1 has no mutual partner.
@@ -188,6 +197,7 @@ def test_aligner_triplets_takes_the_first_partner_and_own_batch_negative():
 
 
 def test_aligner_triplets_honours_iter_comb():
+    require('sklearn')  # the product path builds a k-NN graph
     # Three batches, one spot each; iter_comb names only the A/C pair, so the
     # key is "A_C". Both endpoints of a one-edge dict are anchors, visited in
     # node order: c0 then a0. Each batch has one spot, so every draw is 0.

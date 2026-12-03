@@ -1,6 +1,6 @@
 """The host side of the stamo entry point; no device and no model.
 
-``kernels/stamo.py``'s own host pieces are held against upstream by
+``kernels/stamo/``'s own host pieces are held against upstream by
 ``tests/quick/test_stamo_host.py`` and ``test_stamo_fit.py``, and the step is
 held against a float64 transcription by ``tests/check_stamo.py``. What this
 file checks is the entry's arithmetic around them: the two input forms, the
@@ -18,22 +18,16 @@ import numpy as np
 
 from statools import _runrecord as _record
 from statools.errors import ToolError
-from statools.stamo import (
-    _adjacency,
-    _assembled,
-    _between_modalities,
-    _build_graph,
-    _build_guidance,
-    _check_scalars,
+from statools.stamo._graph import _adjacency, _build_graph, _radius_value, _resolve_radius
+from statools.stamo._guidance import _build_guidance
+from statools.stamo._input import _check_scalars, _prepare, _read_input
+from statools.stamo._record_params import (
     _evidence_labels,
     _model_inferred,
     _params_record,
-    _prepare,
-    _radius_value,
-    _read_input,
-    _resolve_radius,
-    _write,
 )
+from statools.stamo._train import _assembled, _between_modalities
+from statools.stamo._write import _write
 
 
 # ------------------------------------------------------------------ fixtures

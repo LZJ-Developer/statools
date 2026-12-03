@@ -62,8 +62,13 @@ def _decorator_is_tool(node):
     return False
 
 
-def _is_tool_module(p) -> bool:
-    return len(p.parts) == 1 and p.stem in TOOL_MODULES
+def _tool_name(p):
+    """The tool a module implements: ``stagate.py`` or ``stamapper/__init__.py``."""
+    if len(p.parts) == 1:
+        return p.stem
+    if len(p.parts) == 2 and p.name == "__init__.py":
+        return p.parts[0]
+    return None
 
 
 def _module_of(p) -> str:
@@ -94,8 +99,8 @@ def _imports(tree):
 
 
 MODULES = _modules()
-TOOL_MODULES = {str(p.with_suffix("")) for p, (is_tool, _, _) in MODULES.items()
-                if is_tool and len(p.parts) == 1}
+TOOL_MODULES = {_tool_name(p) for p, (is_tool, _, _) in MODULES.items()
+                if is_tool and _tool_name(p)}
 
 
 def test_tool_modules_are_found_by_their_decorator():
@@ -114,7 +119,7 @@ def test_no_tool_imports_another_tool():
         for target, line in _imports(tree):
             parts = target.split(".")
             if len(parts) >= 2 and parts[0] == "statools" and parts[1] in TOOL_MODULES \
-                    and parts[1] != path.stem:
+                    and parts[1] != _tool_name(path):
                 violations.append(f"{path}:{line} imports {target}")
     assert not violations, (
         "a tool may not import another tool -- move the shared fact into "

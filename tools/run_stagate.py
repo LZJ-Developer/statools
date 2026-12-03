@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from statools.kernels.stagate_epoch import Epoch  # noqa: E402
+from statools.kernels.stagate_epoch import Epoch
 
 
 def graph(n, k=2, seed=1):

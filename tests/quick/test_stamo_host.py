@@ -1,6 +1,6 @@
 """STAMO's host half: the guidance graph, the schedule, the two datasets.
 
-``kernels/stamo.py`` constructs a ``Device`` only in ``Step`` and ``Trainer``;
+``kernels/stamo/`` constructs a ``Device`` only in ``Step`` and ``Trainer``;
 everything this file imports -- ``Guidance``, ``normalize_edges``,
 ``edge_triplets``, ``AnnDataset``, ``GraphDataset``, ``anneal_at``,
 ``resolve_hyperparams`` -- is numpy. The assertions are derived from the code

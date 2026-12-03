@@ -20,10 +20,8 @@ clustering uses ``mclust_py`` only when it is installed.
 """
 from __future__ import annotations
 
-import inspect
 import time
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any
 
 import numpy as np
@@ -33,6 +31,7 @@ from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
+from statools._version import __version__
 from statools.errors import ToolError
 
 # The vendored Trainer's shape (STAGATE/Train_STAGATE.py, upstream ae1158c):
@@ -49,7 +48,7 @@ TARGET_SUM = 1e4
 UPSTREAM_COMMIT = "ae1158ca8cf1eb6bb8ee198298552d44c9ac21db"
 
 @dataclass
-class Result:
+class StagateResult:
     """What the array form returns: the outputs, with no object to write into.
 
     ``embedding`` is the 30-d latent every spot was clustered on, ``denoised``
@@ -64,37 +63,22 @@ class Result:
     provenance: dict
 
 
-def _package_version() -> str:
-    try:
-        return version("statools")
-    except PackageNotFoundError:  # a checkout that was never installed
-        return "0+unknown"
+#: The slots this entry writes, in the tool's own names. ``publish`` consumes
+#: this table, ``describe`` renders it, and ``_write`` is checked against it:
+#: one source for "what this tool leaves behind".
+WRITES = {
+    "obs": {"domain": "0-based domain id per spot, as clustered, no spatial "
+                      "smoothing"},
+    "obsm": {"STAGATE": "the (n_spots, 30) graph-attention embedding"},
+    "layers": {"STAGATE_ReX": "the decoder output clipped at 0, at the input's "
+                              "width (NaN outside the selected HVGs)"},
+}
 
+#: No declared key is conditional: every run writes all of them.
+OPTIONAL_WRITES: dict = {}
 
-def _rule(name, value) -> str:
-    """Whether ``value`` is the signature's default, carried through unchanged.
-
-    Read off the signature rather than restated here: a second copy of the
-    defaults would be a second place to keep them, and the record's whole point
-    is that "this was the default, not a choice" is visible.
-    """
-    dflt = inspect.signature(stagate).parameters[name].default
-    return "tool default (unchanged)" if value == dflt else "caller"
-
-
-def _domains_rule(n_domains) -> str:
-    """What the record says about the count.
-
-    The default is the tutorial's own count, and saying "tool default" would
-    hide that it is a convention copied from one dataset rather than something
-    read off this slice. A count chosen by the engine carries its clause; a
-    count typed by the caller says so.
-    """
-    if n_domains is None:
-        return "engine's BIC sweep (see evidence)"
-    dflt = inspect.signature(stagate).parameters["n_domains"].default
-    return ("the tutorial's count (comparable to a published ARI)"
-            if n_domains == dflt else "caller")
+Result = StagateResult   # the name the API checks import
+RESULT = StagateResult
 
 
 def _params_record(spatial_key, n_domains, radius_used, p50, n_epochs, n_hvg,
@@ -126,21 +110,30 @@ def _params_record(spatial_key, n_domains, radius_used, p50, n_epochs, n_hvg,
              "resolved": clustering.get("resolved"),
              "why_unresolved": clustering.get("why_unresolved")})
     else:
-        domains = _record.param(int(n_domains), _domains_rule(n_domains))
+        domains = _record.param(
+            int(n_domains), _record.domains_rule(stagate, n_domains))
     return {
-        "spatial_key": _record.param(spatial_key,
-                                     _rule("spatial_key", spatial_key)),
+        "spatial_key": _record.param(
+            spatial_key, _record.rule_for(stagate, "spatial_key", spatial_key)),
         "n_domains": domains,
         "radius": radius,
-        "n_epochs": _record.param(int(n_epochs), _rule("n_epochs", n_epochs)),
-        "n_hvg": _record.param(int(n_hvg), _rule("n_hvg", n_hvg),
-                               {"selected": int(selected_hvgs)}),
-        "hvg_flavor": _record.param(hvg_flavor,
-                                    _rule("hvg_flavor", hvg_flavor)),
-        "seed": _record.param(int(seed), _rule("seed", seed)),
+        "n_epochs": _record.param(
+            int(n_epochs), _record.rule_for(stagate, "n_epochs", n_epochs)),
+        # The record carries the count that ran, not the one requested: on a
+        # matrix with fewer genes than n_hvg the selector caps it, and a record
+        # saying 3000 for a 300-gene fit is the kind of number that travels.
+        "n_hvg": _record.param(
+            int(selected_hvgs),
+            ("the matrix has fewer genes than n_hvg"
+             if int(selected_hvgs) < int(n_hvg)
+             else _record.rule_for(stagate, "n_hvg", n_hvg)),
+            {"requested": int(n_hvg), "selected": int(selected_hvgs)}),
+        "hvg_flavor": _record.param(
+            hvg_flavor, _record.rule_for(stagate, "hvg_flavor", hvg_flavor)),
+        "seed": _record.param(int(seed), _record.rule_for(stagate, "seed", seed)),
         "cluster": _record.param(
             cluster_engine,
-            cluster_rule or _rule("cluster", cluster_engine)),
+            cluster_rule or _record.rule_for(stagate, "cluster", cluster_engine)),
         "model": _record.param(
             {"hidden": [HIDDEN, LATENT], "lr": LR,
              "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP},
@@ -273,7 +266,7 @@ def stagate(
     # budget is spent on producing an embedding nothing will partition.
     cluster_engine = _clustering.resolve(cluster, name=cluster_name)[1]
     cluster_rule = ("caller-supplied callable" if callable(cluster)
-                    else _rule("cluster", cluster))
+                    else _record.rule_for(stagate, "cluster", cluster))
 
     x, coords, target, n_vars = _read_input(data, spatial_key)
     n = x.shape[0]
@@ -315,21 +308,16 @@ def stagate(
         },
         "device": device,
     }
+    # One ruled table: the record carries it, and ``params`` below is its
+    # values only, so a default and its rule cannot drift apart.
+    record_params = _params_record(
+        spatial_key, n_domains_requested, radius_used, p50, n_epochs, n_hvg,
+        hvg_flavor, seed, cluster_engine, k, cluster_rule, clustering)
     provenance = {
         "tool": "stagate",
-        "version": _package_version(),
+        "version": __version__,
         "seed": int(seed),
-        "params": {
-            "spatial_key": spatial_key,
-            "n_domains": int(n_domains),
-            "radius": int(radius_used),
-            "n_epochs": int(n_epochs),
-            "n_hvg": int(k),
-            "hvg_flavor": hvg_flavor,
-            "seed": int(seed),
-            "cluster": cluster_engine,
-            "coords_dim": int(coords.shape[1]),
-        },
+        "params": _record.flat(record_params),
         "model": {"hidden": [HIDDEN, LATENT], "lr": LR,
                   "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP},
         "device": device,
@@ -339,9 +327,7 @@ def stagate(
     }
     provenance["record"] = _record.build(
         tool="stagate",
-        params=_params_record(spatial_key, n_domains_requested, radius_used, p50,
-                              n_epochs, n_hvg, hvg_flavor, seed,
-                              cluster_engine, k, cluster_rule, clustering),
+        params=record_params,
         inputs={"x": _record.digest(x), "coords": _record.digest(coords)},
         outputs={"embedding": _record.digest(z),
                  "denoised": _record.digest(denoised),
@@ -478,15 +464,7 @@ def _prepare(x, n_hvg, flavor):
     instead of 6.11, and ARI 0.4533 instead of 0.6163 against the published
     layers. ``prep.prepare`` documents the same distinction.
     """
-    x = np.asarray(x, np.float32)
-    idx = _prep.select_hvg(x, int(n_hvg), flavor)
-    if idx.size < 2:
-        raise ToolError(
-            "too_few_hvgs", f"only {idx.size} gene(s) were selected",
-            fix="raise n_hvg or pass a matrix with more genes",
-        )
-    matrix = _normalise(x[:, idx]) if flavor == "seurat_v3" else _normalise(x)[:, idx]
-    return np.ascontiguousarray(matrix), idx
+    return _prep.hvg_matrix(x, int(n_hvg), flavor, whole=False)
 
 
 # ---------------------------------------------------------------- graph
@@ -500,12 +478,13 @@ def _radius_graph(coords, radius):
     src, dst, total = _graph.radius_edges(coords, radius)
     if src is None:
         overflow = total
-        return _refuse_graph(coords, radius, float(overflow) / n, True, overflow)
+        return _graph.refuse_graph(coords, radius, float(overflow) / n, True,
+                                   overflow)
 
     degree = np.bincount(src, minlength=n)
     median_degree = float(np.median(degree))
     if total == 0 or not (2 <= median_degree <= 30):
-        return _refuse_graph(coords, radius, median_degree, False, total)
+        return _graph.refuse_graph(coords, radius, median_degree, False, total)
 
     # The upstream Data object is G + I: a spot always attends to itself, so a
     # spot whose only evidence is its own expression still has a definition.
@@ -513,62 +492,6 @@ def _radius_graph(coords, radius):
     src = np.concatenate([src, loops])
     dst = np.concatenate([dst, loops])
     return src, dst, degree, median_degree
-
-
-def _refuse_graph(coords, radius, median_degree, overflow, total):
-    p50 = _graph.nn_spacing(coords)
-    if not np.isfinite(p50) or p50 <= 0:
-        raise ToolError(
-            "empty_graph",
-            f"radius {radius} gives median degree {median_degree:g} and the "
-            "spots coincide, so no radius separates them",
-            fix="check the coordinate unit; every spot sits on one point",
-        )
-    retry = _landed_radius(coords, radius, median_degree, p50)
-    detail = (f"more than {total} directed edges" if overflow
-              else f"median degree {median_degree:g}")
-    raise ToolError(
-        "empty_graph",
-        f"radius {radius} gives {detail}; the admissible window is [2, 30]",
-        fix="pass radius in retry_with: it is derived from this slice's "
-            f"measured nearest-neighbour spacing (nn_p50 {p50:.4g})",
-        retry_with={"radius": retry},
-    )
-
-
-def _landed_radius(coords, radius, median_degree, p50):
-    """A radius whose measured median degree is inside [2, 30].
-
-    Degree grows roughly with r^2, so ``r * sqrt(6 / degree)`` aims at six
-    neighbours -- what the Visium hex lattice gives and the middle of the
-    window -- and each following probe corrects with the degree just measured.
-    Every candidate is verified by building the graph, because a retry that
-    fails the same check is worse than no retry; only if none converges does
-    this return the spacing-derived radius, which the caller's graph stats then
-    show to be wrong.
-    """
-    target, lo, hi = 6.0, 1, 1000
-    n = coords.shape[0]
-    cand = int(np.clip(round(radius * np.sqrt(target / max(median_degree, 0.25))),
-                       lo, hi))
-    measured = median_degree
-    for _ in range(4):
-        src, _, _ = _graph.radius_edges(coords, cand)
-        if src is None:  # still far too dense
-            measured = float(_graph.EDGE_LIMIT)
-            nxt = int(np.clip(round(cand * np.sqrt(target / measured)), lo, hi))
-        else:
-            measured = float(np.median(np.bincount(src, minlength=n)))
-            if 2 <= measured <= 30:
-                return cand
-            nxt = int(np.clip(round(cand * np.sqrt(target / max(measured, 0.25))),
-                              lo, hi))
-        if nxt == cand:
-            break
-        cand = nxt
-    # The scaling did not converge (a clustered or lattice slice); fall back to
-    # the spacing-derived radius and leave it to the caller's audit.
-    return int(np.clip(round(2.0 * p50), lo, hi))
 
 
 # ---------------------------------------------------------------- model
@@ -622,4 +545,5 @@ def _write(adata, z, denoised, labels, gene_idx, n_vars, provenance):
     adata.obsm["STAGATE"] = z
     adata.layers["STAGATE_ReX"] = layer
     adata.obs["domain"] = labels
-    _state.publish(adata, "stagate", provenance, obsm=("STAGATE",))
+    _state.publish(adata, "stagate", provenance, writes=WRITES,
+                   optional=OPTIONAL_WRITES)

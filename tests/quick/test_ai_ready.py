@@ -18,21 +18,27 @@ from statools._registry import TOOLS, schema
 SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "statools"
 
 
+def _tool_sources(tid):
+    """Every file that implements ``tid``: one module or a package."""
+    path = SRC / f"{tid}.py"
+    if path.exists():
+        return [path]
+    return sorted((SRC / tid).glob("*.py"))
+
+
 def _raises():
     """``(tool_id, call_node)`` for every ``ToolError`` raised by a tool."""
     for tid in TOOLS:
-        path = SRC / f"{tid}.py"
-        if not path.exists():
-            continue
-        tree = ast.parse(path.read_text())
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            fn = node.func
-            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(
-                fn, "id", "")
-            if name == "ToolError":
-                yield tid, node
+        for path in _tool_sources(tid):
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                fn = node.func
+                name = fn.attr if isinstance(fn, ast.Attribute) else getattr(
+                    fn, "id", "")
+                if name == "ToolError":
+                    yield tid, node
 
 
 def test_every_refusal_carries_a_repair():
@@ -146,35 +152,33 @@ def _key_values(key, node, tree, parents):
 def test_every_retry_names_a_declared_parameter():
     seen = 0
     for tid in TOOLS:
-        path = SRC / f"{tid}.py"
-        if not path.exists():
-            continue
-        tree = ast.parse(path.read_text())
-        parents = _parents(tree)
         declared = {p["name"] for p in schema(tid)["params"]}
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            fn = node.func
-            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(
-                fn, "id", "")
-            if name != "ToolError":
-                continue
-            for keyword in node.keywords:
-                if keyword.arg != "retry_with":
+        for path in _tool_sources(tid):
+            tree = ast.parse(path.read_text())
+            parents = _parents(tree)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
                     continue
-                value = keyword.value
-                if not isinstance(value, ast.Dict):
+                fn = node.func
+                name = fn.attr if isinstance(fn, ast.Attribute) else getattr(
+                    fn, "id", "")
+                if name != "ToolError":
                     continue
-                for key in value.keys:
-                    values = _key_values(key, node, tree, parents)
-                    assert values is not None, (
-                        f"{tid}:{node.lineno} retries with a key the check "
-                        f"cannot resolve; name it literally or loop over a "
-                        f"literal table")
-                    for item in values:
-                        assert item in declared, (
-                            f"{tid}:{node.lineno} retries with {item!r}, "
-                            f"which is not a parameter of {tid}")
-                        seen += 1
+                for keyword in node.keywords:
+                    if keyword.arg != "retry_with":
+                        continue
+                    value = keyword.value
+                    if not isinstance(value, ast.Dict):
+                        continue
+                    for key in value.keys:
+                        values = _key_values(key, node, tree, parents)
+                        assert values is not None, (
+                            f"{tid}:{node.lineno} retries with a key the check "
+                            f"cannot resolve; name it literally or loop over a "
+                            f"literal table")
+                        for item in values:
+                            assert item in declared, (
+                                f"{tid}:{node.lineno} retries with {item!r}, "
+                                f"which is not a parameter of {tid}")
+                            seen += 1
     assert seen > 50, seen

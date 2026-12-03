@@ -103,6 +103,12 @@ def test_prepare_carries_counts_for_the_selected_columns():
 
 
 def test_lsi_drops_the_first_component_and_is_deterministic():
+    from tests.quick._runner import require
+
+    # LSI's sparse TF-IDF and randomized SVD are scipy's and scikit-learn's,
+    # i.e. ``statools[knn]``. Without them the comparison does not run; say so
+    # through the runner instead of failing the tier that claims numpy+wgpu.
+    require("scipy.sparse", "sklearn")
     import scipy.sparse as sp
 
     from statools.prep import reduce_lsi
@@ -133,7 +139,7 @@ def test_spatial_coords_never_narrows_a_3d_section():
 
     xy = np.array([[0.0, 0.0], [1.0, 1.0]])
     xyz = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 5.0]])
-    got2, d2 = spatial_coords(xy, 2, "t")
+    _, d2 = spatial_coords(xy, 2, "t")
     got3, d3 = spatial_coords(xyz, 2, "t")
     assert d2 == 2 and d3 == 3
     assert got3.shape == (2, 3)
@@ -142,9 +148,9 @@ def test_spatial_coords_never_narrows_a_3d_section():
     # The radius graph reads every column, so a z separation is a distance.
     from statools import _graph
 
-    src, dst, _ = _graph.radius_edges(xyz, 1.5)
+    src, _, _ = _graph.radius_edges(xyz, 1.5)
     assert src.size == 0          # 1 apart in x/y, 5 apart in z
-    src, dst, _ = _graph.radius_edges(xy, 1.5)
+    src, _, _ = _graph.radius_edges(xy, 1.5)
     assert src.size == 2
 
     for bad, code in ((np.zeros((2, 1)), "missing_spatial"),
@@ -152,7 +158,7 @@ def test_spatial_coords_never_narrows_a_3d_section():
                       (np.full((2, 2), np.nan), "missing_spatial")):
         try:
             spatial_coords(bad, 2, "t")
-        except Exception as exc:  # ToolError
+        except ToolError as exc:
             assert exc.code == code, exc
         else:
             raise AssertionError("bad coordinates were accepted")

@@ -29,6 +29,8 @@ from pathlib import Path
 
 import numpy as np
 
+from statools._version import __version__ as _pkg_version
+
 SCHEMA = "statools.run/1"
 MANIFEST_NAME = "run.manifest.json"     # the file a run leaves beside its output
 
@@ -93,6 +95,66 @@ def _one_element(v, index: int):
         f"arbitrary object has no content that is stable across processes")
 
 
+def flat(params: dict) -> dict:
+    """The ruled params table reduced to its values.
+
+    ``provenance["params"]`` is what a caller reads for a quick look; the
+    record is the same table with each value's rule beside it. Deriving the
+    first from the second is what keeps "was this a default or a choice?"
+    answerable: two hand-written tables per tool let a value and its rule
+    disagree, and let a key exist in one and not the other.
+    """
+    return {k: (v["value"] if isinstance(v, dict) and "value" in v else v)
+            for k, v in params.items()}
+
+
+def _ruled(tool: str, params: dict) -> dict:
+    """Refuse a bare value: every record param carries the rule that made it."""
+    bare = sorted(k for k, v in params.items()
+                  if not (isinstance(v, dict) and "value" in v))
+    if bare:
+        raise TypeError(
+            f"{tool}: record params {bare} carry a bare value; build the "
+            "table with `_record.param(value, rule)` so the record says why "
+            "the number is what it is")
+    return params
+
+
+def rule_for(fn, name: str, value) -> str:
+    """Whether ``value`` is the signature's default, carried through unchanged.
+
+    Read off the entry point's own signature, so the rule cannot describe a
+    default the function does not have. One copy serves all fourteen tools;
+    the per-module copies had already started to differ in wording.
+    """
+    import inspect
+
+    dflt = inspect.signature(fn).parameters[name].default
+    return "tool default (unchanged)" if value == dflt else "caller"
+
+
+def domains_rule(fn, n_domains, *, tutorial=None, detail=None) -> str:
+    """What the record says about a domain count.
+
+    The default is the tutorial's own count, and "tool default" would hide
+    that it is a convention copied from one dataset rather than something read
+    off this slice. A count chosen by the engine carries its clause; a count
+    typed by the caller says so.
+    """
+    if n_domains is None:
+        return "engine's BIC sweep (see evidence)"
+    import inspect
+
+    dflt = inspect.signature(fn).parameters["n_domains"].default
+    if n_domains != dflt:
+        return "caller"
+    # ``tutorial``/``detail`` are the tool's own fact (what its default is,
+    # and the case it does not hold for); inferring them from the tool name
+    # is how the count ends up described by a sentence about another slice.
+    base = tutorial or "the tutorial's count (comparable to a published ARI)"
+    return f"{base}; {detail}" if detail else base
+
+
 def param(value, rule: str, evidence=None) -> dict:
     """One parameter: the value, the rule that produced it, its evidence.
 
@@ -131,10 +193,10 @@ def _dist_version(dist: str):
 
 
 def environment(device=None) -> dict:
-    try:
-        pkg = version("statools")
-    except PackageNotFoundError:  # a checkout that was never installed
-        pkg = "0+unknown"
+    # The same answer ``statools.__version__`` gives, from the same module: a
+    # record that says 0+unknown while the package says 0.3.0 makes the number
+    # untraceable, and it did on every uninstalled checkout.
+    pkg = _pkg_version
     engines = {}
     for module, dist in _ENGINES.items():
         if module in sys.modules:
@@ -160,7 +222,7 @@ def build(*, tool: str, params: dict, inputs: dict | None = None,
         "schema": SCHEMA,
         "tool": tool,
         "status": status,
-        "params": _plain(params),
+        "params": _plain(_ruled(tool, params)),
         "inputs": _plain(inputs or {}),
         "outputs": _plain(outputs or {}),
         "environment": environment(device),

@@ -106,10 +106,14 @@ def main():
     # so the kept columns are not zero-mean; what they are is unit-ish scale
     sd = got.std(1, ddof=1)
     spread = np.nanmax(sd) - np.nanmin(sd)
+    dropped_one = got.shape[1] == n_components - 1
     print(f"  dropped one column: {got.shape[1]} = n_components - 1   "
-          f"{'ok' if got.shape[1] == n_components - 1 else 'FAIL'}")
+          f"{'ok' if dropped_one else 'FAIL'}")
+    ok &= dropped_one
+    tight = spread < 0.05
     print(f"  row std spread over the kept columns {spread:.3f}   "
-          f"{'ok' if spread < 0.05 else 'FAIL'}")
+          f"{'ok' if tight else 'FAIL'}")
+    ok &= tight
 
     again = reduce_lsi(x, n_components, 42).astype(np.float64)
     same = np.array_equal(again, got)
