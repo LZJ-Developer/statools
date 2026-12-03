@@ -60,6 +60,12 @@
 
 ### Changed
 
+- 14 个工具的卡片补上**实测成本**：`cost` 给出形状与单步/整跑数字（RTX 5090，
+  2026-12-03），不再是“wall-clock not measured”，agent 可以在规划阶段比较预算。
+- `tests/quick/test_ai_ready.py` 把两条 agent 契约变成检查：每次拒绝都带非空 `fix`；
+  每个 `retry_with` 键都必须是 schema 声明的参数（支持循环表与 helper 调用两种写法）。
+  `stamapper` 的两处循环拒绝改为显式字面量，检查因此能直接读值。
+
 - `stadiffuser` 的小批量路径不再**每批重建**设备状态：权重、两个 Adam 矩和转置副本
   由下一个批次模型接管（`shared=`），只有批次相关的图/布局缓冲区随本批模型
   `release()` 销毁。优化器跨批的语义没有变——原来重建时也是把 `optimizer_state()`

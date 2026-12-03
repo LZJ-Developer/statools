@@ -757,18 +757,20 @@ def _validate_scalars(per_cell, n_epochs, hidden, max_reference,
     names the value. ``invalid_experiment`` is the closest existing code: the
     configuration cannot run, and the retry is the tool's default.
     """
-    checks = (
-        ("n_epochs", n_epochs, 1, 100),
-        ("hidden", hidden, 2, HIDDEN),
-    )
-    for name, value, floor, retry in checks:
-        if int(value) < floor:
-            raise ToolError(
-                "invalid_experiment",
-                f"{name}={value!r}; the floor is {floor}",
-                fix=f"pass {name}={retry}, the L2 driver's value",
-                retry_with={name: retry},
-            )
+    if int(n_epochs) < 1:
+        raise ToolError(
+            "invalid_experiment",
+            f"n_epochs={n_epochs!r}; the floor is 1",
+            fix="pass n_epochs=100, the L2 driver's value",
+            retry_with={"n_epochs": 100},
+        )
+    if int(hidden) < 2:
+        raise ToolError(
+            "invalid_experiment",
+            f"hidden={hidden!r}; the floor is 2",
+            fix=f"pass hidden={HIDDEN}, the L2 driver's value",
+            retry_with={"hidden": HIDDEN},
+        )
     if per_cell is not None and int(per_cell) < 1:
         raise ToolError(
             "invalid_experiment",

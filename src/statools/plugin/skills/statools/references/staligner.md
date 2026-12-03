@@ -161,7 +161,7 @@ start used only when `pretrain_epochs=0` -- are in the module docstring.
 - E
 - E
 
-**Cost.** GPU, joint fit over the series; wall-clock not measured
+**Cost.** GPU; 14,364 spots x 1,000 epochs take 90.0 s (RTX 5090)
 
 ## Parameters
 

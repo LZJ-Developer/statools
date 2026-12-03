@@ -87,7 +87,7 @@ the FGW anchor mapping.
 - a lambda weight borrowed from another phase reads as a collapsed discriminator
 - a joint latent quoted without each modality's own partition
 
-**Cost.** tutorial scale (9,370 spots) took 1,371 s on the upstream torch path; the port's own tutorial-scale run is not measured yet
+**Cost.** GPU; 206 ms/step, 15.1 s/epoch at 9,370 spots; the 225-epoch run took 3,871.9 s including the clustering tail
 
 ## Parameters
 

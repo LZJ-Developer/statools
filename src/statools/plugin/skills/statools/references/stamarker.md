@@ -102,7 +102,7 @@ argmax class counts next to it as the collapse check.
 - member classifiers collapsing onto one domain while the consensus still looks reasonable; the class-axis loss is the measured fix
 - a consensus presented as an improvement on its members -- it is not assumed to be
 
-**Cost.** GPU, one classifier per member; wall-clock not measured
+**Cost.** GPU; five members x 400 epochs take 95.5 s at tutorial scale (RTX 5090)
 
 ## Parameters
 

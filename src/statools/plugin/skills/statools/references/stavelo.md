@@ -97,7 +97,7 @@ Measured facts, and what is not claimed
 - a graph built with self-loops -- W approaches I and the velocity becomes cancellation noise
 - spot filtering that changes the edge count: 19,954 edges, or 23,495 with the unannotated spots kept
 
-**Cost.** GPU; wall-clock not measured
+**Cost.** GPU; the 1,000-epoch tutorial epoch loop takes 9.4 s
 
 ## Parameters
 

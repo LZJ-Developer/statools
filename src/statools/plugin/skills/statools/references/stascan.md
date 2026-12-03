@@ -79,7 +79,7 @@ classifier head is a fresh He-normal draw, not a Keras initialisation.
 - a readout taken at 50 epochs: 0.7193 against 0.8596 at 200
 - accuracy on the spots the patch model trained on
 
-**Cost.** GPU; trains on about 231 crops; wall-clock not measured
+**Cost.** GPU; 249 ms/step at 224^2 x 32 (RTX 5090, shared card); the tutorial's 200 epochs take 273 s. Convolution-bound
 
 ## Parameters
 

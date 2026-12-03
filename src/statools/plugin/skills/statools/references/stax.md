@@ -172,7 +172,7 @@ not in this entry.
 - 7
 - )
 
-**Cost.** GPU, one model per series; wall-clock not measured
+**Cost.** GPU; 18.9 ms/epoch at 3,639 spots x 5,000 genes (RTX 5090); the tutorial runs 300 epochs per slice
 
 ## Parameters
 

@@ -173,7 +173,7 @@ True
 - e
 - s
 
-**Cost.** GPU; wall-clock not measured
+**Cost.** CPU (LightGBM); tutorial Case I, 666 spots x 17,138 genes, 17.6 s
 
 ## Parameters
 

@@ -89,7 +89,8 @@ CARDS: dict[str, Card] = {
                   "(stax uses 5 for 151669-151672 and 7 elsewhere)"),
                   ("a partition that looks plausible under any graph -- a wrong "
                   "radius changes the domains while every geometry test passes")),
-        cost="GPU, one section per call; wall-clock not measured",
+        cost=("GPU; 4.7 ms/epoch at 3,639 spots x 3,000 genes (RTX 5090, "
+                  "2026-12-03); one section per call"),
         requires=(
             ("raw counts in X, with no negative or missing values", "invalid_data_type"),
             ("spot coordinates in obsm['spatial'], or a dict with 'coords'", "missing_spatial"),
@@ -118,7 +119,8 @@ CARDS: dict[str, Card] = {
              "found, with its own confidence"),
         fails_as=("an ARI that reflects the homolog map rather than the "
                   "alignment; the record separates requested from used pairs"),
-        cost="GPU, the sections fitted jointly; wall-clock not measured",
+        cost=("GPU; 108 ms/epoch at 21,986 spots x 200/500 PCA; the MERFISH "
+                  "tutorial (1,500 epochs) about 60 s per seed (RTX 5090)"),
         requires=(
             ("two sections plus a homolog map", "incompatible_experiment"),
             ("enough homologs to build the joint block", "too_few_shared_genes"),
@@ -133,7 +135,8 @@ CARDS: dict[str, Card] = {
                   "the distance table are where this shows"),
                   ("a distance quoted without the landmark or group it was "
                   "measured to")),
-        cost="GPU, two halves per run; wall-clock not measured",
+        cost=("GPU; 5,000 integration + 5,000 localization steps take 44.5 s + "
+                  "20.6 s (human MTG -> DLPFC, RTX 5090)"),
         requires=(
             ("at least 100 spots in the section", "too_few_spots"),
             ("a reference and a section on one coordinate frame", "coordinate_frame_mismatch"),
@@ -164,7 +167,8 @@ CARDS: dict[str, Card] = {
              "decoder's imputation"),
         fails_as=("raw ARI quoted as the tutorial's: smoothing adds about 0.027 "
                   "(0.5143 -> 0.5407)"),
-        cost="GPU, one model per series; wall-clock not measured",
+        cost=("GPU; 18.9 ms/epoch at 3,639 spots x 5,000 genes (RTX 5090); the "
+                  "tutorial runs 300 epochs per slice"),
         requires=(
             ("raw counts and coordinates for every section in the series", "missing_spatial"),
             ("sections that share a gene vocabulary", "invalid_experiment"),
@@ -181,7 +185,8 @@ CARDS: dict[str, Card] = {
                   "the measured fix"),
                   ("a consensus presented as an improvement on its members -- it "
                   "is not assumed to be")),
-        cost="GPU, one classifier per member; wall-clock not measured",
+        cost=("GPU; five members x 400 epochs take 95.5 s at tutorial scale "
+                  "(RTX 5090)"),
         requires=(
             ("raw counts and coordinates", "missing_spatial"),
             ("n_domains passed explicitly: the members and the consensus cut at one k", None),
@@ -195,7 +200,7 @@ CARDS: dict[str, Card] = {
              "reports the per-section counts"),
         fails_as=("one latent quoted with two clusterers: 0.3241 under k-means, "
                   "0.6080 under mclust EEE"),
-        cost="GPU, joint fit over the series; wall-clock not measured",
+        cost=("GPU; 14,364 spots x 1,000 epochs take 90.0 s (RTX 5090)"),
         requires=(
             ("two or more sections of the same tissue", "invalid_experiment"),
             ("a gene vocabulary the sections share", "too_few_shared_genes"),
@@ -208,7 +213,8 @@ CARDS: dict[str, Card] = {
              "held-out half and the latent error reported separately"),
         fails_as=("a per-gene correlation with no ceiling: PCA(32) on the same "
                   "matrix gives 0.132"),
-        cost="GPU; the tutorial trains 10,000 epochs; wall-clock not measured",
+        cost=("GPU; 6.05 ms/step at 512 spots x 3,000 genes (RTX 5090); the "
+                  "tutorial's 40,000 steps are about 242 s"),
         requires=(
             ("counts at the coordinates it trains on", "invalid_data_type"),
             ("coordinates under obsm, or a dict with 'coords'", "missing_spatial"),
@@ -223,7 +229,8 @@ CARDS: dict[str, Card] = {
         fails_as=("an autoencoder read out at 30 epochs (per-gene Pearson "
                   "0.005) is still falling; the loss at the readout epoch says "
                   "so"),
-        cost="GPU; 2,000 epochs in the tutorial; wall-clock not measured",
+        cost=("GPU; 30 autoencoder epochs + 100 denoiser steps + sampling take "
+                  "218.7 s at 3,431 spots (RTX 5090)"),
         requires=(
             ("raw counts", "invalid_data_type"),
             ("coordinates", "missing_spatial"),
@@ -236,7 +243,8 @@ CARDS: dict[str, Card] = {
              "prior spots and reports its held-out accuracy on that prior"),
         fails_as=("a readout taken at 50 epochs: 0.7193 against 0.8596 at 200",
                   "accuracy on the spots the patch model trained on"),
-        cost="GPU; trains on about 231 crops; wall-clock not measured",
+        cost=("GPU; 249 ms/step at 224^2 x 32 (RTX 5090, shared card); the "
+                  "tutorial's 200 epochs take 273 s. Convolution-bound"),
         requires=(
             ("an image directory and a prior labelling", "missing_prior"),
             ("coordinates for the spots the image covers", "missing_spatial"),
@@ -251,7 +259,8 @@ CARDS: dict[str, Card] = {
              "correlation linkage into modules"),
         fails_as=("modules that shift when the DVG union shifts; quote the rule "
                   "that selected the genes"),
-        cost="GPU; wall-clock not measured",
+        cost=("CPU (LightGBM); tutorial Case I, 666 spots x 17,138 genes, "
+                  "17.6 s"),
         requires=(
             ("raw counts", "invalid_data_type"),
             ("coordinates for a spatial axis", "missing_spatial"),
@@ -268,7 +277,7 @@ CARDS: dict[str, Card] = {
                   "velocity becomes cancellation noise"),
                   ("spot filtering that changes the edge count: 19,954 edges, "
                   "or 23,495 with the unannotated spots kept")),
-        cost="GPU; wall-clock not measured",
+        cost=("GPU; the 1,000-epoch tutorial epoch loop takes 9.4 s"),
         requires=(
             ("spliced and unspliced layers", "missing_velocity_layers"),
             ("raw counts", "invalid_data_type"),
@@ -284,8 +293,8 @@ CARDS: dict[str, Card] = {
         fails_as=(("a lambda weight borrowed from another phase reads as a "
                   "collapsed discriminator"),
                   "a joint latent quoted without each modality's own partition"),
-        cost=("tutorial scale (9,370 spots) took 1,371 s on the upstream torch "
-              "path; the port's own tutorial-scale run is not measured yet"),
+        cost=("GPU; 206 ms/step, 15.1 s/epoch at 9,370 spots; the 225-epoch "
+              "run took 3,871.9 s including the clustering tail"),
         requires=(
             ("two modalities measured on the same spots", "invalid_data_type"),
             ("a guidance graph, or coordinates to build one", "missing_spatial"),

@@ -164,7 +164,7 @@ be named with `cluster_name`.
 - r
 - s
 
-**Cost.** GPU, the sections fitted jointly; wall-clock not measured
+**Cost.** GPU; 108 ms/epoch at 21,986 spots x 200/500 PCA; the MERFISH tutorial (1,500 epochs) about 60 s per seed (RTX 5090)
 
 ## Parameters
 

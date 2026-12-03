@@ -63,7 +63,7 @@ must be named with `cluster_name`.
 - a domain count inherited from another slice; slices differ (stax uses 5 for 151669-151672 and 7 elsewhere)
 - a partition that looks plausible under any graph -- a wrong radius changes the domains while every geometry test passes
 
-**Cost.** GPU, one section per call; wall-clock not measured
+**Cost.** GPU; 4.7 ms/epoch at 3,639 spots x 3,000 genes (RTX 5090, 2026-12-03); one section per call
 
 ## Parameters
 

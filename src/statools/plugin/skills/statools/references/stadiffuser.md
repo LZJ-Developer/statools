@@ -212,7 +212,7 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 - s
 - o
 
-**Cost.** GPU; 2,000 epochs in the tutorial; wall-clock not measured
+**Cost.** GPU; 30 autoencoder epochs + 100 denoiser steps + sampling take 218.7 s at 3,431 spots (RTX 5090)
 
 ## Parameters
 

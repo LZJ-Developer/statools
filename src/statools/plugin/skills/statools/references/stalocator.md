@@ -62,7 +62,7 @@ True
 - mapped coordinates landing off tissue; the mapped mask and the distance table are where this shows
 - a distance quoted without the landmark or group it was measured to
 
-**Cost.** GPU, two halves per run; wall-clock not measured
+**Cost.** GPU; 5,000 integration + 5,000 localization steps take 44.5 s + 20.6 s (human MTG -> DLPFC, RTX 5090)
 
 ## Parameters
 
