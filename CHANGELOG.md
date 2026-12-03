@@ -49,6 +49,14 @@
   （`--perms 200` 另对拍置换零）。它暴露并固化了一处口径：图的 profile 匹配
   记录用的是**CPM 均值**（脚本 docstring 写的是 CPM-log，代码没有取对数），
   因此 `domain_profiles` 默认 `log_cpm=False`，与图上数字同口径。
+- `seareg_regulatory.peak_gene_association`：Fig. 6c 的 peak–gene 表收进包——窗口内
+  邻近（按 TSS 距离取每基因最近的若干峰）+ 跨 spot 的 Spearman 共变（CPM-log），
+  全部配对做 BH，并按基因给一个**异染色体峰的空模型**（同基因对别处峰的 rho 中位数）。
+  `genes_from_gtf` 读 GTF 的 gene 行（protein_coding / lncRNA，重名取最长跨度）。
+  P22 上与图脚本原有的表逐项一致：9,205 个基因、39,898 对、13,147 对 BH<0.05、
+  最佳 |rho| 0.185（Plp1）对空模型中位 0.015。
+  `tests/check_peak_gene_p22.py` 用 `paper/figure/data/p22_peak_gene.json` 对拍；
+  该图脚本已改为调用这个入口，两边不再各写一份。
 
 ### Changed
 

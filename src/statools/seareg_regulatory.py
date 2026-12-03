@@ -7,7 +7,7 @@ it needs a device -- it is arithmetic over tables the model already produced --
 so it lives here, beside the tool, and the entry point calls it when the caller
 supplies the flags the analysis cannot compute for itself.
 
-Three steps, each with the upstream thresholds:
+Four steps, each with the upstream thresholds:
 
 * ``region_contrast`` -- per region (a named set of domains), the in-region and
   out-of-region centroid of the spot embedding, the feature table projected on
@@ -20,10 +20,16 @@ Three steps, each with the upstream thresholds:
 * ``interval_support`` -- how much of one selection lands within ``bp`` base
   pairs and ``fraction`` of the length of another: the gate that decides which
   ATAC peaks an H3K27ac interval supports.
+* ``peak_gene_association`` -- the element -> gene arrow: peaks within a window
+  of a gene, each pair scored by Spearman co-variation across spots and
+  BH-adjusted, beside a per-gene null against peaks on other chromosomes. The
+  null is the point: a depth-tracking gene co-varies with everything, and that
+  is where it shows up instead of in the in-window peak. Proximity is not
+  evidence by itself, so the table keeps the two halves separate.
 
-Deliberately not here: the P2G / motif->TF / PWM / RNA-evidence chain that
-turns supported peaks into TF-target edges. It consumes external evidence
-tables, so it belongs to whoever holds them, not to this package.
+Deliberately not here: the motif->TF / PWM / RNA-evidence chain that turns
+supported peaks into TF-target edges. It consumes external evidence tables, so
+it belongs to whoever holds them, not to this package.
 """
 from __future__ import annotations
 
@@ -143,6 +149,8 @@ def interval_support(candidate, subject, *, bp: int = 50,
 # figure, so a comparison against a recorded table can be exact at the last
 # digit.
 import bisect
+import gzip
+import math
 import re
 
 _INTERVAL = re.compile(r"^(chr[\w.]+)[-:](\d+)[-:](\d+)$")
@@ -529,3 +537,281 @@ def register_sections(moving, fixed, labels, *, iterations: int = 80,
     return {"numbers": numbers, "transferred": transferred,
             "residual": residual, "rotation": rotation, "scale": scale,
             "shift": shift, "landed": bool(landed)}
+
+
+# ----------------------------------------------------- element -> gene links
+_PEAK = re.compile(r"^(chr[\w.]+)[-:](\d+)[-:](\d+)$")
+
+
+def genes_from_gtf(path):
+    """``{gene_name: (chrom, start, end, strand)}`` from a GTF's gene rows.
+
+    Protein-coding and lncRNA records only -- the two classes the upstream
+    peak-to-gene table keeps. A duplicated symbol keeps its longest span: the
+    coordinates only place the window, and the shorter record would cut it.
+    """
+    genes = {}
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt") as handle:
+        for line in handle:
+            if line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if len(fields) < 9 or fields[2] != "gene":
+                continue
+            name = re.search(r'gene_name "([^"]+)"', fields[8])
+            kind = re.search(r'gene_type "([^"]+)"', fields[8])
+            if name is None:
+                continue
+            if kind is not None and kind.group(1) not in ("protein_coding",
+                                                          "lncRNA"):
+                continue
+            key = name.group(1)
+            entry = (fields[0], int(fields[3]), int(fields[4]), fields[6])
+            old = genes.get(key)
+            if old is None or (entry[2] - entry[1]) > (old[2] - old[1]):
+                genes[key] = entry
+    return genes
+
+
+def _tss(gene):
+    """The transcription start site; it decides which in-window peak is
+    nearest, so a gene whose body has many peaks keeps the TSS-proximal one."""
+    _chrom, start, end, strand = gene
+    return start if strand == "+" else end
+
+
+def _column_reader(counts):
+    """``(values_of_column, nnz_per_column, n_rows)`` for dense or sparse.
+
+    Sparse input is read column by column out of CSC storage, so a
+    9,370 x 125,158 CUT&Tag matrix never becomes dense.
+    """
+    if hasattr(counts, "obs") and hasattr(counts, "X"):
+        counts = counts.X
+    if hasattr(counts, "tocsc"):
+        m = counts.tocsc()
+        indptr = np.asarray(m.indptr, np.int64)
+        indices = np.asarray(m.indices, np.int64)
+        data = np.asarray(m.data, np.float64)
+        n_row = int(m.shape[0])
+
+        def column(c):
+            lo, hi = int(indptr[c]), int(indptr[c + 1])
+            out = np.zeros(n_row, np.float64)
+            out[indices[lo:hi]] = data[lo:hi]
+            return out
+
+        return column, np.diff(indptr), n_row
+    array = np.asarray(counts, np.float64)
+    if array.ndim != 2:
+        raise ValueError(
+            f"counts are {array.ndim}-D; expected (spots, features)")
+    return lambda c: array[:, c], (array != 0).sum(axis=0), int(array.shape[0])
+
+
+def _average_ranks(a):
+    """The Spearman transform; ties keep the mean of the ranks they span."""
+    _unique, inverse, counts = np.unique(a, return_inverse=True,
+                                         return_counts=True)
+    cumulative = np.cumsum(counts)
+    middle = cumulative - 0.5 * (counts - 1)
+    return middle[inverse]
+
+
+def _pearson(x, y):
+    x = x - x.mean()
+    y = y - y.mean()
+    denom = math.sqrt(float((x * x).sum()) * float((y * y).sum()))
+    return 0.0 if denom == 0 else float((x * y).sum() / denom)
+
+
+def _two_sided_p(rho, n):
+    """The t approximation, used only to rank pairs; rho is what is printed."""
+    if n < 4 or abs(rho) >= 1:
+        return 0.0 if abs(rho) >= 1 else 1.0
+    t = rho * math.sqrt((n - 2) / (1 - rho * rho))
+    return float(math.erfc(abs(t) / math.sqrt(2.0)))
+
+
+def _benjamini_hochberg(p):
+    p = np.asarray(p, np.float64)
+    n = p.size
+    order = np.argsort(p)
+    adjusted = p[order] * n / (np.arange(n) + 1)
+    adjusted = np.minimum.accumulate(adjusted[::-1])[::-1]
+    out = np.empty(n)
+    out[order] = np.minimum(adjusted, 1.0)
+    return out
+
+
+def peak_gene_association(rna, ct, rna_names, ct_names, genes, *,
+                          window: int = 100_000, per_gene: int = 12,
+                          min_spots: int = 200, n_null: int = 30,
+                          top: int = 25, seed: int = 0) -> dict:
+    """Peak-gene links inside a window, scored by co-variation across spots.
+
+    ``rna`` / ``ct`` are ``(spots, features)`` counts (dense, sparse, or an
+    AnnData whose ``X`` is either); ``rna_names`` / ``ct_names`` name the
+    columns; ``genes`` is :func:`genes_from_gtf`'s mapping or a GTF path.
+    Peak names must carry ``chrom-start-end`` coordinates.
+
+    For every gene with a non-zero count in ``min_spots`` spots, the nearest
+    ``per_gene`` peak midpoints inside ``window`` of the gene body are paired
+    with it (distance is to the TSS), and each pair is scored by Spearman rho between the peak's
+    CPM-log accessibility and the gene's CPM-log expression. Pairs are
+    BH-adjusted across all tested pairs. Every gene also gets a null: the same
+    statistic against ``n_null`` peaks drawn from other chromosomes, because a
+    gene tracking sequencing depth co-varies with everything.
+
+    Returns ``numbers`` (counts and leaders), ``pairs`` (the whole table, so a
+    locus choice can join against it), ``top``, ``per_gene_best`` and the
+    per-gene ``null_median_rho``. Spots are not independent draws, so the
+    p-value is a ranking device; report rho with the null beside it.
+    """
+    if isinstance(genes, (str, bytes)) or hasattr(genes, "__fspath__"):
+        genes = genes_from_gtf(genes)
+    rna_names = [str(x) for x in rna_names]
+    ct_names = [str(x) for x in ct_names]
+    rna_column, rna_nnz, n_spot = _column_reader(rna)
+    ct_column, ct_nnz, _ct_rows = _column_reader(ct)
+    if len(rna_names) != rna_nnz.size or len(ct_names) != ct_nnz.size:
+        raise ValueError("names do not match the matrix columns")
+
+    def totals(x):
+        if hasattr(x, "obs") and hasattr(x, "X"):
+            x = x.X
+        return np.asarray(x.sum(axis=1), np.float64).reshape(-1)
+
+    rna_scale = 1e4 / np.maximum(totals(rna), 1.0)
+    ct_scale = 1e4 / np.maximum(totals(ct), 1.0)
+    if rna_scale.size != n_spot:
+        raise ValueError("rna rows are not spots")
+
+    spans = []
+    for col, name in enumerate(ct_names):
+        hit = _PEAK.match(name)
+        spans.append((hit.group(1), int(hit.group(2)), int(hit.group(3)), col)
+                     if hit else None)
+    parsed = [s for s in spans if s is not None]
+    by_chrom = {}
+    for chrom, start, end, col in parsed:
+        by_chrom.setdefault(chrom, []).append(
+            (0.5 * (start + end), start, end, col))
+    for rows in by_chrom.values():
+        rows.sort()
+    mids = {chrom: np.array([r[0] for r in rows])
+            for chrom, rows in by_chrom.items()}
+
+    rna_col = {name: col for col, name in enumerate(rna_names)}
+    candidates = {}
+    for name in rna_names:
+        gene = genes.get(name)
+        if gene is None:
+            continue
+        chrom, start, end, _strand = gene
+        rows = by_chrom.get(chrom)
+        if not rows:
+            continue
+        lo, hi = start - window, end + window
+        a = int(np.searchsorted(mids[chrom], lo))
+        b = int(np.searchsorted(mids[chrom], hi))
+        if b <= a:
+            continue
+        near = sorted(rows[a:b], key=lambda r: abs(r[0] - _tss(gene)))
+        candidates[name] = [(r[3], int(r[1]), int(r[2]))
+                            for r in near[:per_gene]]
+    if not candidates:
+        raise ValueError(
+            f"no gene has a candidate peak within +-{window} bp; widen the "
+            f"window or check the peak names")
+
+    keep_genes = [name for name in candidates
+                  if rna_nnz[rna_col[name]] >= min_spots]
+    if not keep_genes:
+        raise ValueError(
+            f"no candidate gene has a non-zero count in {min_spots} spots")
+
+    rows, p_values, tested = [], [], set()
+    for name in keep_genes:
+        gene_rank = _average_ranks(
+            np.log1p(rna_column(rna_col[name]) * rna_scale))
+        for col, _pstart, _pend in candidates[name]:
+            if ct_nnz[col] < min_spots:
+                continue
+            tested.add(col)
+            rho = _pearson(
+                gene_rank,
+                _average_ranks(np.log1p(ct_column(col) * ct_scale)))
+            rows.append({"gene": name, "peak": ct_names[col], "col": col,
+                         "rho": rho})
+            p_values.append(_two_sided_p(rho, n_spot))
+    if not rows:
+        raise ValueError("no candidate pair passes the spot floor")
+    cols = sorted(tested)
+    for row, padj in zip(rows, _benjamini_hochberg(np.asarray(p_values)),
+                         strict=True):
+        row["padj"] = float(f"{padj:.3g}")
+    rows.sort(key=lambda r: -abs(r["rho"]))
+
+    by_gene = {}
+    for row in rows:
+        best = by_gene.get(row["gene"])
+        if best is None or abs(row["rho"]) > abs(best["rho"]):
+            by_gene[row["gene"]] = row
+
+    col_chrom = {}
+    for col in cols:
+        hit = _PEAK.match(ct_names[col])
+        col_chrom[col] = hit.group(1) if hit else None
+    pool = {}
+    for gene in keep_genes:
+        chrom = genes[gene][0]
+        pool.setdefault(chrom, np.asarray(
+            [c for c in cols if col_chrom[c] != chrom]))
+    rng = np.random.default_rng(seed)
+    null_all = {}
+    for name in keep_genes:
+        elsewhere = pool.get(genes[name][0])
+        if elsewhere is None or elsewhere.size == 0:
+            continue
+        pick = rng.choice(elsewhere, size=min(int(n_null), elsewhere.size),
+                          replace=False)
+        gene_rank = _average_ranks(
+            np.log1p(rna_column(rna_col[name]) * rna_scale))
+        null_all[name] = round(float(np.median(
+            [_pearson(gene_rank,
+                      _average_ranks(np.log1p(ct_column(int(c)) * ct_scale)))
+             for c in pick])), 4)
+    for row in rows:
+        row["gene_null"] = null_all.get(row["gene"])
+
+    passing = [row for row in rows if row["padj"] < 0.05]
+    numbers = {
+        "genes_with_candidates": len(candidates),
+        "genes_tested": len(keep_genes),
+        "peaks_tested": len(cols),
+        "pairs_tested": len(rows),
+        "pairs_padj_0.05": len(passing),
+        "best_rho": round(abs(rows[0]["rho"]), 4),
+        "median_abs_rho": round(float(np.median([abs(r["rho"]) for r in rows])),
+                                4),
+        "median_gene_null": round(float(np.median(list(null_all.values()))), 4)
+        if null_all else None,
+        "window_bp": int(window),
+    }
+    best = sorted(by_gene.items(), key=lambda kv: -abs(kv[1]["rho"]))
+    return {
+        "numbers": numbers,
+        "top": [{"gene": row["gene"], "peak": row["peak"],
+                 "rho": row["rho"], "padj": row["padj"]}
+                for row in rows[:top]],
+        "null_median_rho": null_all,
+        "per_gene_best": {name: {"peak": row["peak"],
+                                 "rho": round(row["rho"], 3),
+                                 "padj": row["padj"]}
+                          for name, row in best[:top]},
+        "pairs": [{"gene": row["gene"], "peak": row["peak"],
+                   "rho": round(row["rho"], 4), "padj": row["padj"],
+                   "gene_null": row["gene_null"]} for row in rows],
+    }

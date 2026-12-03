@@ -42,7 +42,7 @@ DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印�
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
 | STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程一致；`filter_and_normalize` 按 scvelo 0.2.5 重做（1,000 基因取自 6,441 个过筛基因，拟合 cos(ds) **0.660** / cos(du) **0.942**） | 已测·无对照 |
 | STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，两路各 78 / 67 个 DVG，去重后 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
-| SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`），多切片公开路径 vs L2 驱动（`check_seareg_multislice`：2 epoch 的 bpr 序列 0.680126 / 0.555086，打印精度一致） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 是 Bayesian Personalized Ranking 损失，越低越好；T1–T6 是教程里的任务编号）；motif 传播与逐域对比已导出 | 已复现 |
+| SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`），多切片公开路径 vs L2 驱动（`check_seareg_multislice`：2 epoch 的 bpr 序列 0.680126 / 0.555086，打印精度一致），peak–gene 表 vs 图脚本 JSON（`check_peak_gene_p22`：9,205 基因 / 39,898 对 / 13,147 对 BH<0.05 / 最佳 0.185 对空模型中位 0.015） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 是 Bayesian Personalized Ranking 损失，越低越好；T1–T6 是教程里的任务编号）；motif 传播与逐域对比已导出 | 已复现 |
 
 **10 条已复现，3 条有测量但没有作者数值可对，STAMO 教程级已跑但口径与上游不同。**
 

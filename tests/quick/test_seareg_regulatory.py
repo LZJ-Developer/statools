@@ -2,20 +2,23 @@
 
 ``seareg`` exports a propagated peak table and its per-domain contrast. What
 upstream's regulatory tutorial does next -- keep a region's strongest peaks,
-restrict them to the distal ones, and gate them against a second assay's
-intervals -- is arithmetic over tables the model already produced, so it lives
-in ``statools/seareg_regulatory.py`` and is checked here against hand-computed
-numbers. The P2G / motif -> TF chain that consumes the gated peaks is not
+restrict them to the distal ones, gate them against a second assay's
+intervals, and join peaks to genes by proximity plus co-variation -- is
+arithmetic over tables the model already produced, so it lives in
+``statools/seareg_regulatory.py`` and is checked here against hand-computed
+numbers. The motif -> TF / PWM chain that consumes the gated peaks is not
 ported: it needs external evidence tables, which this package does not carry.
 """
 import numpy as np
 
 from statools.seareg_regulatory import (
     domain_profiles,
+    genes_from_gtf,
     interval_map,
     interval_support,
     match_domains,
     peak_contrast,
+    peak_gene_association,
     rank_agreement,
     region_contrast,
     register_sections,
@@ -232,3 +235,62 @@ def test_register_sections_refuses_a_length_mismatch():
     _refused(lambda: register_sections(np.zeros((3, 2)), np.zeros((4, 2)),
                                        np.zeros(3, np.int64)),
              "labels for")
+
+
+def test_peak_gene_association_scores_the_peak_that_tracks_the_gene():
+    rng = np.random.RandomState(0)
+    n = 300
+    # Gene 0's expression and peak 0's accessibility share a draw; peak 1 is
+    # noise in the same window. The other two genes are there for the null.
+    shared = rng.negative_binomial(3, 0.2, n).astype(np.float64)
+    rna = rng.negative_binomial(3, 0.2, (n, 3)).astype(np.float64)
+    rna[:, 0] = shared
+    ct = rng.negative_binomial(3, 0.2, (n, 5)).astype(np.float64)
+    ct[:, 0] = shared + rng.poisson(1, n)
+    genes = {"g0": ("chr1", 1000, 2000, "+"),
+             "g1": ("chr1", 5000, 6000, "+"),
+             "g2": ("chr2", 1000, 2000, "+")}
+    ct_names = ["chr1-1500-1600", "chr1-1700-1800", "chr1-5200-5300",
+                "chr2-1500-1600", "chr2-1700-1800"]
+    out = peak_gene_association(
+        rna, ct, ["g0", "g1", "g2"], ct_names, genes, window=1000,
+        per_gene=4, min_spots=10, n_null=2, seed=0)
+    assert out["numbers"]["pairs_tested"] == 5
+    assert out["per_gene_best"]["g0"]["peak"] == "chr1-1500-1600"
+    assert out["top"][0]["gene"] == "g0"
+    assert out["pairs"][0]["rho"] > 0.5
+    assert out["numbers"]["genes_tested"] == 3
+
+
+def test_peak_gene_association_keeps_the_peak_nearest_the_tss():
+    rna = np.ones((10, 2))
+    ct = np.ones((10, 2))
+    genes = {"minus": ("chr1", 1000, 2000, "-"),
+             "plus": ("chr1", 1000, 2000, "+")}
+    # Both peaks sit in the body's +-1,000 bp window; the minus-strand TSS is
+    # 2,000 (nearest peak 2,600) and the plus-strand one is 1,000 (1,100).
+    out = peak_gene_association(
+        rna, ct, ["minus", "plus"], ["chr1-2600-2700", "chr1-1100-1200"],
+        genes, window=1000, per_gene=1, min_spots=1, n_null=0, seed=0)
+    assert out["per_gene_best"]["minus"]["peak"] == "chr1-2600-2700"
+    assert out["per_gene_best"]["plus"]["peak"] == "chr1-1100-1200"
+
+
+def test_genes_from_gtf_keeps_the_two_classes_and_the_longest_span():
+    body = (
+        'chr1\tsrc\tgene\t100\t200\t.\t+\t.\tgene_id "a"; gene_name "A"; '
+        'gene_type "protein_coding";\n'
+        'chr1\tsrc\tgene\t100\t400\t.\t+\t.\tgene_id "b"; gene_name "A"; '
+        'gene_type "protein_coding";\n'
+        'chr1\tsrc\tgene\t500\t600\t.\t+\t.\tgene_id "c"; gene_name "C"; '
+        'gene_type "miRNA";\n'
+        'chr1\tsrc\texon\t100\t200\t.\t+\t.\tgene_id "a"; gene_name "A";\n')
+    import gzip
+    import tempfile
+    from pathlib import Path
+    path = Path(tempfile.mkdtemp()) / "genes.gtf.gz"
+    with gzip.open(path, "wt") as handle:
+        handle.write(body)
+    genes = genes_from_gtf(path)
+    assert set(genes) == {"A"}
+    assert genes["A"] == ("chr1", 100, 400, "+")
