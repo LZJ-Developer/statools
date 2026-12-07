@@ -3,6 +3,7 @@
 import math
 
 from statools.kernels.core import U, fbits
+from statools.kernels.stadiffuser import _opt
 
 
 class _AEBackward:
@@ -131,9 +132,7 @@ class _AEBackward:
         dev = self.dev
         enc = dev.create_command_encoder()
         cp = enc.begin_compute_pass()
-        for i, k in enumerate(self.keys):
-            dev.dispatch(cp, "sd_sq1", [f"g:{k}", "gpart"],
-                         U(self.size[k], i), 1, scope=self.b)
+        _opt.grad_norm(cp, dev, self._chunks, self.b)
         dev.dispatch(cp, "sd_final", ["ploss", "gpart", "stat"],
                      U(self.PLOSS, fbits(self.max_norm), len(self.keys),
                        self.n * self.G), 1, scope=self.b)
@@ -143,16 +142,10 @@ class _AEBackward:
     def apply(self):
         dev = self.dev
         self.step_no += 1
-        c1 = 1.0 - 0.9 ** self.step_no
-        c2 = 1.0 - 0.999 ** self.step_no
         enc = dev.create_command_encoder()
         cp = enc.begin_compute_pass()
-        for k in self.keys:
-            ln = self.size[k]
-            dev.dispatch(cp, "sd_adamw",
-                         [f"w:{k}", f"m:{k}", f"v:{k}", f"g:{k}", "stat"],
-                         U(ln, fbits(self.lr), fbits(self.wd), fbits(c1),
-                           fbits(c2)), (ln + 63) // 64, scope=self.b)
+        _opt.adamw(cp, dev, self._chunks, self.size, self.lr, self.wd,
+                   self.step_no, self.b)
         for k in self.tpose:
             s = self.shape[k]
             n = s[0] * s[1]

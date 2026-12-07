@@ -1,6 +1,6 @@
 """The remaining backward and optimiser WGSL: resampling, sums, AdamW."""
 
-from statools.kernels.stadiffuser._notes import HDR1
+from statools.kernels.stadiffuser._notes import B1, B2, HDR1, SLOTS
 
 # Downsample1d backward: dX[m] += K[j] dY[o] for every (o, j) whose reflect-
 # mapped tap 2o+j-3 lands on m. A gather (not a scatter) because two taps of
@@ -109,29 +109,91 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 """
 
-# Sum of squares of one parameter's gradient into PART[offset]. One workgroup
-# per tensor: the largest tensor here is 20k floats, and 64 threads sweep it.
-SQ1 = HDR1 + r"""
-@group(0) @binding(0) var<uniform> p: P;   // a = len, b = offset
-@group(0) @binding(1) var<storage, read> G: array<f32>;
-@group(0) @binding(2) var<storage, read_write> PART: array<f32>;
+def adamw8() -> str:
+    """``sd_adamw8``: torch's AdamW update over ``SLOTS`` tensors at once.
+
+    The step spends 316 dispatches on the optimiser because every parameter is
+    its own buffer and descriptor arrays are not available here (naga rejects
+    ``STORAGE_BUFFER_BINDING_ARRAY``: "Capability STORAGE_BUFFER_BINDING_ARRAY
+    is not supported"). What *is* available is a lot of bindings per group, so
+    a chunk of ``SLOTS`` keys becomes one dispatch whose grid's y picks the
+    slot. Slots past the chunk's size bind a scratch buffer with length 0 and
+    retire immediately. ``Train`` and ``Autoencoder`` share this table and
+    ``_opt``'s launcher, so the denoiser and stage 1 run one update rule.
+    """
+    b1, b1m = f"{B1:g}", f"{1 - B1:g}"
+    b2, b2m = f"{B2:g}", f"{1 - B2:g}"
+    binds = ['@group(0) @binding(0) var<uniform> p: P;   // b = ff(lr), c = ff(wd), d = ff(1-b1^t), e = ff(1-b2^t)',
+             '@group(0) @binding(1) var<storage, read> LEN: array<u32>;',
+             '@group(0) @binding(2) var<storage, read> S: array<f32>;   // S[2] = clip scale']
+    update = (
+        '    if (i >= LEN[{k}u]) {{ return; }}\n'
+        '    let gr = G{k}[i] * S[2];\n'
+        f'    let m = {b1} * M{{k}}[i] + {b1m} * gr;\n'
+        f'    let v = {b2} * V{{k}}[i] + {b2m} * gr * gr;\n'
+        '    M{k}[i] = m;\n'
+        '    V{k}[i] = v;\n'
+        '    let lr = ff(p.b);\n'
+        '    W{k}[i] = W{k}[i] * (1.0 - lr * ff(p.c))\n'
+        '           - (lr / ff(p.d)) * (m / (sqrt(v / ff(p.e)) + 1e-8));\n')
+    arms = []
+    for k in range(SLOTS):
+        base = 3 + 4 * k
+        binds += [f'@group(0) @binding({base}) var<storage, read_write> W{k}: array<f32>;',
+                  f'@group(0) @binding({base + 1}) var<storage, read_write> M{k}: array<f32>;',
+                  f'@group(0) @binding({base + 2}) var<storage, read_write> V{k}: array<f32>;',
+                  f'@group(0) @binding({base + 3}) var<storage, read> G{k}: array<f32>;']
+        head = (f'  if (s == {k}u) {{\n' if k == 0
+                else f'  else if (s == {k}u) {{\n')
+        arms.append(head + update.format(k=k) + '  }')
+    return (HDR1 + '\n'.join(binds) + """
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let s = g.y;
+  let i = g.x;
+""" + '\n'.join(arms) + """
+}
+""")
+
+
+def sq1_8() -> str:
+    """``sd_sq18``: ``SLOTS`` sum-of-squares reductions in one dispatch."""
+    binds = ['@group(0) @binding(0) var<uniform> p: P;   // a = slots in use',
+             '@group(0) @binding(1) var<storage, read> LEN: array<u32>;',
+             '@group(0) @binding(2) var<storage, read_write> PART: array<f32>;',
+             '@group(0) @binding(3) var<storage, read> OFF: array<u32>;']
+    for k in range(SLOTS):
+        binds.append(f'@group(0) @binding({4 + k}) var<storage, read> G{k}: array<f32>;')
+    reduce = (
+        '    var acc: f32 = 0.0;\n'
+        '    for (var i: u32 = li.x; i < LEN[{k}u]; i = i + 64u) {{ acc = acc + G{k}[i] * G{k}[i]; }}\n'
+        '    t[li.x] = acc;\n'
+        '    workgroupBarrier();\n'
+        '    var step: u32 = 32u;\n'
+        '    loop {{\n'
+        '      if (step == 0u) {{ break; }}\n'
+        '      if (li.x < step) {{ t[li.x] = t[li.x] + t[li.x + step]; }}\n'
+        '      workgroupBarrier();\n'
+        '      step = step / 2u;\n'
+        '    }}\n'
+        '    if (li.x == 0u) {{ PART[OFF[{k}u]] = t[0]; }}\n')
+    arms = []
+    for k in range(SLOTS):
+        head = (f'  if (wg.y == {k}u) {{\n' if k == 0
+                else f'  else if (wg.y == {k}u) {{\n')
+        arms.append(head + reduce.format(k=k) + '  }')
+    return (HDR1 + '\n'.join(binds) + """
+
 var<workgroup> t: array<f32, 64>;
 @compute @workgroup_size(64)
-fn main(@builtin(local_invocation_id) li: vec3<u32>) {
-  var acc: f32 = 0.0;
-  for (var i: u32 = li.x; i < p.a; i = i + 64u) { acc = acc + G[i] * G[i]; }
-  t[li.x] = acc;
-  workgroupBarrier();
-  var step: u32 = 32u;
-  loop {
-    if (step == 0u) { break; }
-    if (li.x < step) { t[li.x] = t[li.x] + t[li.x + step]; }
-    workgroupBarrier();
-    step = step / 2u;
-  }
-  if (li.x == 0u) { PART[p.b] = t[0]; }
+fn main(@builtin(workgroup_id) wg: vec3<u32>,
+        @builtin(local_invocation_id) li: vec3<u32>) {
+  if (wg.y >= p.a) { return; }
+""" + '\n'.join(arms) + """
 }
-"""
+""")
+
 
 # Loss mean, gradient norm and clip scale -- core's FINAL takes exactly six
 # partial buffers and this model has one per tensor, so the partials live in
@@ -167,30 +229,5 @@ fn main(@builtin(local_invocation_id) li: vec3<u32>) {
   S[0] = tl[0] / f32(p.d);
   S[1] = nrm;
   S[2] = min(1.0, ff(p.b) / (nrm + 1e-6));
-}
-"""
-
-# torch.optim.AdamW, one step: decoupled weight decay applied to the parameter
-# before the normalised update (adamw.py's single_tensor order), the clip scale
-# from FINALN on the gradient, eps 1e-8, betas 0.9/0.999.
-ADAMW = HDR1 + r"""
-@group(0) @binding(0) var<uniform> p: P;   // a = len, b = ff(lr), c = ff(wd), d = ff(1-b1^t), e = ff(1-b2^t)
-@group(0) @binding(1) var<storage, read_write> W: array<f32>;
-@group(0) @binding(2) var<storage, read_write> M: array<f32>;
-@group(0) @binding(3) var<storage, read_write> V: array<f32>;
-@group(0) @binding(4) var<storage, read> GR: array<f32>;
-@group(0) @binding(5) var<storage, read> S: array<f32>;    // S[2] = clip scale
-@compute @workgroup_size(64)
-fn main(@builtin(global_invocation_id) g: vec3<u32>) {
-  if (g.x >= p.a) { return; }
-  let o = g.x;
-  let gr = GR[o] * S[2];
-  let m = 0.9 * M[o] + 0.1 * gr;
-  let v = 0.999 * V[o] + 0.001 * gr * gr;
-  M[o] = m;
-  V[o] = v;
-  let lr = ff(p.b);
-  W[o] = W[o] * (1.0 - lr * ff(p.c))
-         - (lr / ff(p.d)) * (m / (sqrt(v / ff(p.e)) + 1e-8));
 }
 """

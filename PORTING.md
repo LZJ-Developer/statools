@@ -88,11 +88,30 @@ minibatch 500 步 33.3 s；STAligner 14 364 spots × 1 000 epochs **90.0 s**；S
 | STAX | epoch（3 639 × 5 000，全批） | 18.89 ms | 20.19 ms | 端口快 6% |
 | STAGE | step（512 × 3 000） | 6.05 ms | 6.06 ms | 相当 |
 | STAGE | step（455 行平均批） | 5.33 ms | 6.06 ms | 端口快 12% |
-| STASCAN | step（32 × 224²） | 158.9–249.5 ms | 50.60 ms（FP32） | 端口慢 3.1–4.9×（已知卷积 kernel 受限） |
+| STASCAN | step（32 × 224²） | 143.0 ms（p10 142.7，2026-12-07 复测） | 50.60 ms（FP32） | 端口慢 2.8×（已知卷积 kernel 受限） |
 | STACAME | epoch（21 986 × 200/500） | 108.05 ms | 343.0 ms | 端口快 3.2× |
 
-STASCAN 的读数跨 158.9–249.5 ms（p10–中位），是共享卡上的负载扩散；同一份代码在 ADR 0009
-里已归到卷积 kernel 效率，不是 host 问题。其余五行 p10–p90 的扩散小于 5%。
+STASCAN 的 143.0 ms 是 2026-12-07 的空闲卡复测（`python -m tools.bench_tools stascan`）；
+2026-12-03 卷积 8×8 改动前跨 158.9–249.5 ms（p10–中位），差值主要是共享卡负载，不是 host
+问题（ADR 0009 已归到卷积 kernel 效率）。其余行 p10–p90 的扩散小于 5%。
+
+**端到端墙钟（2026-12-07 复测；同数据、同轮数，但不是逐单元配对）**
+
+作者一侧是 `runs/*/summary.json` 的 `wall_ms`（本卡 cuda:0 上跑作者实现的金色 run）；
+端口一侧是 `/usr/bin/time` 量的驱动整进程（含导入、读盘与聚类）。两侧切片不同：
+作者 run 用 151673（3,639 spots），驱动默认 151676（3,460 spots）。
+
+| 工具 | 作者实现（金色 run） | 端口（驱动） | 比 | 复算 |
+| --- | ---: | ---: | --- | --- |
+| STAGATE | 10.8 s（`run-stagate-1793803867489`，1000 轮） | 14.5 s | 慢 1.3× | `python tools/run_l2_stagate.py 1000` |
+| STAX | 10.1 s（`run-stax-1793773999230`，300 轮） | 19.2 s | 慢 1.9× | `python tools/run_l2_stax.py 151676 300` |
+| STAGE | 242.6 s（`run-stage-1793775201915`，40,000 步） | 93.0 s（15,000 步） | 每步 6.1 → 5.7 ms | `python tools/run_l2_stage.py 5000 512` |
+| STALocator | 62.7 s（`run-stalocator-1793783234390`） | 68.8 s | 慢 1.10× | `python tools/run_l2_stalocator.py` |
+| STACAME | 762 s（`run-stacame-1792946848683`，T1，21,986 spots） | 69.8 s（T4，4,340 spots） | 数据不同，不给比值 | `python tools/run_l2_stacame.py` |
+| SEAREG | 2,659.8 s（RTX 3090，`docs/acceptance.md`） | 1,958.5 s（RTX 5090） | 跨卡，不作结论 | — |
+
+STACAME 的端口墙钟只对 T4（4,340 spots）；同数据的配对是 T4 教程计时 436 s（作者机器）
+对端口 69.8 s。SEAREG 的同卡证据是同形状逐单元 3.9–4.1×（上表），不是这组跨卡墙钟。
 
 资源（2026-12-03，同机实测）：设备空载显存 **wgpu 225 MiB / torch 584 MiB**（都是框架
 与驱动上下文，不含数据）；安装体积 **statools venv 777 MB / torch 环境 8.5 GB**，且上游
@@ -104,9 +123,9 @@ STASCAN 的读数跨 158.9–249.5 ms（p10–中位），是共享卡上的负�
 STAVelo、STAX）只记了得分或没记时间。上游每个工具要独立环境（torch + DGL/pyG +
 各自版本），补齐整条端到端速度表仍要给每个工具各做一次同卡跑。
 
-STAGATE 的整跑墙钟不进这张表：验收记录里 151673 的"每 epoch 是上游 CPU 的几十倍"与
-151676 的 1 000 epochs / 16.9 s 不可能同时成立，两处计时口径没记全，重新量之前不作对比；
-上表的 STAGATE 行是同形状单 epoch 的 kernel 对拍，不依赖那两个墙钟。
+STAGATE 的整跑墙钟此前口径没记全（151673 的"每 epoch 是上游 CPU 的几十倍"与 151676 的
+1 000 epochs / 16.9 s 不可能同时成立）。2026-12-07 的端到端表重测后那条作废，上表的
+STAGATE 行仍是同形状单 epoch 的 kernel 对拍，两处不互相引用。
 
 ## 已知缺口与下一步
 

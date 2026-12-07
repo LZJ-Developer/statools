@@ -90,6 +90,10 @@ CASES = [
     ("vgg first  3x3x3-64", 1, 224, 224, 3, 64, 3, 3, 1, 1, "conv_direct"),
     ("64-128 3x3 16x16", 1, 16, 16, 64, 128, 3, 3, 1, 1, "conv_direct"),
     ("stride 2 pad 0", 1, 20, 20, 32, 64, 3, 3, 2, 0, "conv_direct"),
+    # Cout % 4 but not % 64: Device.conv keeps the 64-wide literal, the one
+    # route the wider generated tiles never take. Without this row that kernel
+    # is dispatched by no check at all.
+    ("cout 32 (tiled fallback)", 1, 10, 10, 8, 32, 3, 3, 1, 1, "conv_direct"),
     ("cout 6 (no vec4)", 2, 8, 12, 12, 6, 3, 3, 1, 1, None),
 ]
 

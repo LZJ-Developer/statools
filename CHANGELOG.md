@@ -7,6 +7,27 @@
 
 ### Changed
 
+- **STADiffuser 的优化器与梯度范数按 8 个张量一批**（`sd_adamw8` / `sd_sq18`，
+  `kernels/stadiffuser/_shaders_c.py` + `_opt.py`）。去噪器与自编码器两半共用
+  `_opt` 的同一张表、同一个更新规则与同一组 betas；naga 不支持
+  `STORAGE_BUFFER_BINDING_ARRAY`（报 "Capability ... is not supported"），跨 buffer
+  的融合只能用多绑定。去噪器一侧（316 个张量 → 40 批）一步的 dispatch
+  1,648 → 1,096，`tools/bench_denominators.py stadiffuser` 的形状（243 spots ×
+  32 latent，2026-12-07 复测）71.3 ms/步；`check_stadiffuser` 163 行最差 0.38x，
+  `torch_diff_stadiffuser` 93 行最差 0.389x。补齐用的槽绑到两个只写/只读的填充
+  buffer（同一 dispatch 里一个 buffer 不能既 read_only 又 read_write）。
+
+- **卷积的寄存器块从 4×4 放大到 8×8，k 方向一次搬两块**（`_conv2d_block` /
+  `_conv2d_dx_block` / `_conv2d_dw_block` 生成源，`Device.conv`/`conv_bwd` 按通道数选
+  8×8 / 8×4 / 64 宽三种）。STASCAN：前向卷积 41.0 → 34.8 ms（12.0 → 14.1 TMAC/s），
+  整步 159.1 → 141.0 ms；`check_stascan`、`check_conv`、`check_conv_bwd` 仍过。
+  实测并否掉的两条路：只放大寄存器块 +5%，双缓冲无增益——瓶颈是同一套分块下 2048³ 的
+  纯 GEMM 也只有 12.8 TMAC/s（本卡 FP32 峰值的 25%），不是卷积的写法。
+  `cooperative-matrix`（张量核心）适配器通告但 wgpu-native 未开实验特性，请求即报
+  `experimental features are not enabled`。三份额外的 64 宽手写 kernel 文本
+  （`CONV2D`/`CONV2D_DX`/`CONV2D_DW`）已删除：回退路径改用同一个生成器的
+  `(4, 4)` 版本，与旧文本在 6 个前向形状、3 个 dX/dW 形状上逐位相同。
+
 - **每条契约事实只有一个来源。** 输出的 `result` 与 `writes` 不再从 docstring 解析：
   每个工具在模块里声明 `RESULT = <结果类>` 与 `WRITES = {槽: {键: 一句话}}`，
   `describe()` 与 `_state.publish` 消费同一张表。声明了却没写出来的键会让发布失败，

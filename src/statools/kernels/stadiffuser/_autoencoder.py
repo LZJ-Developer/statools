@@ -3,6 +3,7 @@
 import numpy as np
 
 from statools.kernels.core import Graph
+from statools.kernels.stadiffuser import _opt
 from statools.kernels.stadiffuser._ae_backward import _AEBackward
 from statools.kernels.stadiffuser._ae_build import _AEBuild
 from statools.kernels.stadiffuser._ae_forward import _AEForward
@@ -58,8 +59,9 @@ from statools.kernels.stadiffuser._shaders import attach
 #
 # The MSE is `F.mse_loss(recon, x)` over every spot and gene; the backward is
 # the chain above; `clip_grad_norm_(model.parameters(), 5)` and
-# `AdamW(lr=1e-4, weight_decay=1e-6)` are the same `sd_final`/`sd_adamw`
-# kernels `Train` uses, so the two halves cannot disagree about the optimiser.
+# `AdamW(lr=1e-4, weight_decay=1e-6)` are the same `sd_final`/`sd_adamw8`/
+# `sd_sq18` kernels and `_opt` table `Train` uses, so the two halves cannot
+# disagree about the optimiser.
 #
 # Not ported, and why
 # -------------------
@@ -140,6 +142,8 @@ class Autoencoder(_AEBuild, _AEForward, _AEBackward):
         b["drec"] = dev.buf((n, G))
         b["ploss"] = dev.buf(self.PLOSS)
         b["gpart"] = dev.buf(len(self.keys))
+        # The optimiser table, built by the same helper ``Train`` uses.
+        self._chunks = _opt.chunks(dev, b, self.keys, self.size)
         b["stat"] = dev.buf(3)
         b["lnstat"] = dev.buf((n, 2))
         cmax = max(L, F)

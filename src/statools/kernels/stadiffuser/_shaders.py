@@ -28,13 +28,13 @@ from statools.kernels.stadiffuser._shaders_b import (
     QSAMPLE,
 )
 from statools.kernels.stadiffuser._shaders_c import (
-    ADAMW,
     DOWNB,
     FINALN,
     SLICE1D,
-    SQ1,
     TRANS,
     UPB,
+    adamw8,
+    sq1_8,
 )
 
 SHADERS = {
@@ -46,7 +46,8 @@ SHADERS = {
     "sd_convdw": CONVDW, "sd_convdb": CONVDB, "sd_convdX": CONVDX,
     "sd_gnbdx": GNBDX, "sd_gnbp": GNBP, "sd_gelub": GELUB, "sd_attnb": ATTNB,
     "sd_downb": DOWNB, "sd_upb": UPB, "sd_slice": SLICE1D,
-    "sd_tr": TRANS, "sd_sq1": SQ1, "sd_final": FINALN, "sd_adamw": ADAMW,
+    "sd_tr": TRANS, "sd_final": FINALN,
+    "sd_adamw8": adamw8(), "sd_sq18": sq1_8(),
 }
 
 
