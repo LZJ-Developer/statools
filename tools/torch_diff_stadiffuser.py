@@ -106,8 +106,9 @@ One honest gap in what those rows exercise: this autoencoder step's gradient
 norm is 0.20, well under the 5.0 threshold, so `clip_grad_norm_` is measured
 (0.20 against torch's own) but its *scaling* is never applied -- the clip
 factor is exactly 1 on both sides. The denoiser's rows do exercise the scaling
-(clip 0.23), and both halves go through the same `sd_final`/`sd_adamw` pair,
-so the code path is covered; only this pair of rows is not a witness to it.
+(clip 0.23), and both halves go through the same `sd_final`/`sd_adamw8`/
+`sd_sq18` pair (`_opt`'s table), so the code path is covered; only this pair of
+rows is not a witness to it.
 
 Two interpreters, because no environment holds both stacks: the port needs
 `wgpu` (python >= 3.11), upstream needs torch + diffusers 0.17.1. They exchange
