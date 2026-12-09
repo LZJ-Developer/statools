@@ -5,7 +5,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **三物种 STACAME 的运行入口入库**（`tools/run_l2_stacame_three.py`）：鼠 T315 / 狨猴 T447 /
+  猕猴 T36 与同源表，参数与 2026-12-07 的归档运行逐项一致（`n_domains=None`、2,000 个联合
+  epoch、300 个预训练 epoch、种子 666）。此前该运行只有一份放在 `/tmp` 的临时脚本。冒烟
+  两种路径都跑通；`n_domains=None` 时的域数仍按 `SWEEP` 上缘记录为未分辨。
+
 ### Changed
+
+- **STACAME 的同源块不再逐行重建基因集合**（`stacame.py::_blocks`）：每个同源行 × 每个
+  物种都重做一次 `set(genes)`，冒烟 4,000 spot 上是 12,595 次、27.8 s；提到循环外后冒烟
+  89.9 s → 61.2 s，latent 与 labels 逐位一致。
 
 - **STADiffuser 的优化器与梯度范数按 8 个张量一批**（`sd_adamw8` / `sd_sq18`，
   `kernels/stadiffuser/_shaders_c.py` + `_opt.py`）。去噪器与自编码器两半共用
@@ -227,6 +238,14 @@
   spot 数（教程的调用方式，T4 是 986），不是上游默认的 2,048；这个值决定了
   `(own, rest)` Gram 的宽度，此前没有出现在记录里。
 
+### Fixed
+
+- 两份消融脚本此前静默失败，现在都能跑通并已记录结果：`tools/ablate_stamapper_norm.py`
+  从包里 import 了函数而不是模块，patch `_features._normalise` 直接 `AttributeError`；
+  `tools/ablate_stascan_bwd.py` 给 `maxpool_bwd` 的缓冲区名写成 `feature`，规范名是
+  `dfeat`。STAMapper 1e4 消融在新协议下复测为 0.8264 / 0.5248（默认 0.8730 / 0.5976），
+  STASCAN 反向拆分为 dX 49.5 ms / dW 53.7 ms（13 层合计）。
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
@@ -335,8 +354,10 @@
   3,871.9 s（含约 290 s 聚类尾巴），**7 个域**、两模态 latent ARI **0.7057**。上游
   `omics-stamo-1.0.0` 同输入是 7 个域、0.5029、91/300、1,371 s。三处口径不同（一次拟合 vs
   预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM）且早停轮数不同，ARI 只作量级，
-  不作优劣。guidance 图 21,918 节点 / 36,016 边，上游是 21,918 / 57,018——少两万条边的
-  原因未查。
+  不作优劣。guidance 图 21,918 节点 / 36,016 边，上游是 21,918 / 57,018；2026-12-09 查明
+  差别来自峰集而非构图：上游先取 100,000 个高变峰建图、按 RNA HVG 可达性筛到 17,391
+  （构造上近基因，17,550 对基因–峰），端口取方差前 17,391 个峰（6,928 个与基因窗口相交，
+  7,049 对）。
 - STAMO 的训练步按分阶段 profile 改了三处（2026-11-29，教程宽度 4,527 RNA + 17,391
   CUT&Tag / 9,370 spots，73 步/epoch）：**419 → 206 ms/步**（2.0×），epoch 由 30.6 s
   降到 15.1 s，与上游 torch 包的 15 s/epoch 相当。`check_stamo_loop` 仍是 256 项、worst
