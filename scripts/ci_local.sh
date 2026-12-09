@@ -28,6 +28,12 @@ fi
 say "unit tests (no device)"
 python -m tests.quick
 
+say "skill page vs registry"
+# The shipped skill is rendered from the registry; a stale page would teach an
+# agent a contract the code no longer has. This is the same fact in two places
+# by construction, so the check is what makes them unable to disagree.
+python -m statools skill --check
+
 say "contracts (device)"
 # Every registered entry point has one; a hard-coded list of three let the
 # other eleven drop out of the contract tier without anyone noticing. A file

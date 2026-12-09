@@ -10,6 +10,11 @@ non-conv passes that live beside them.
   output channel and reads a strided column -- the parallelism suspect;
 * one `actg`, `maxpool_bwd`, and the classifier's gemms, for scale.
 
+The numbers above predate the 2026-12-03 re-tiling (8x8 blocks) and the
+2026-12-07 split-geometry fix; re-run before quoting them, and note the split
+now lands on `conv2d_dx_r8c8`/`conv2d_dw_r8c8` for wide layers rather than the
+64-wide fallback.
+
     python -m tools.ablate_stascan_bwd
 """
 import time
