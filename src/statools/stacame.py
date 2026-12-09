@@ -482,8 +482,9 @@ def _read_homolog_map(homolog_map, order):
 def _blocks(sections, order, table, n_hvg, n_homo, hvg_flavor, target_sum):
     """The shared homolog block and each section's species-specific block."""
     kept = []
+    gene_sets = {s: set(sections[s]["genes"]) for s in order}
     for row in table:
-        if all(g in set(sections[s]["genes"]) for s, g in zip(order, row)):
+        if all(g in gene_sets[s] for s, g in zip(order, row)):
             kept.append(row)
         if len(kept) >= n_homo:
             break

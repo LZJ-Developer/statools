@@ -22,6 +22,14 @@ scatters for the singleton pairs, whose cost has a closed form. Measured here:
 That is the difference between a usable public entry point and one that appears
 to hang and then gets OOM-killed.
 
+The price is memory, and it is quadratic: the merge-cost table is
+``(2n-1)^2`` float64, so n = 28,566 (the three-species STACAME section) is
+26.1 GB for that array alone -- measured 2026-12-09 as the dominant term of
+that run's 41.3 GB peak. Shrinking it (float32, a condensed triangle, or a
+nearest-neighbour scheme) would change the initial partition's arithmetic for
+every tool that clusters through mclust, so it is left as is and recorded here
+rather than traded silently for memory.
+
 The comparison is patched in-process rather than passed as ``initialization=``
 because callers that reach ``Mclust`` through a wrapper cannot pass it.
 """
