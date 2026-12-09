@@ -15,8 +15,9 @@ import time
 import anndata as ad
 from _data import data
 
+import statools
 from statools import prep
-from statools import stamapper as sm
+from statools.stamapper import _features
 
 
 def fixed_target(x, target=1e4):
@@ -26,14 +27,17 @@ def fixed_target(x, target=1e4):
 target = next((a.split("=", 1)[1] for a in sys.argv[1:]
                if a.startswith("--target=")), "1e4")
 if target != "median":
-    sm._normalise = lambda x: fixed_target(x, float(target))
+    # The entry point reads `_normalise` from `_features` at call time, so the
+    # patch has to land on that module -- `statools.stamapper` is the function,
+    # not the package, and patching it silently did nothing.
+    _features._normalise = lambda x: fixed_target(x, float(target))
 
 section = ad.read_h5ad(data("tutorial/stamapper/MERFISH_hypothalamic_15.h5ad"))
 reference = ad.read_h5ad(data("tutorial/stamapper/hypothalamic_sc.h5ad"))
 t0 = time.perf_counter()
-sm.stamapper(section, reference=reference, labels_key="celltype",
-             n_epochs=2000, batch_size=8192, patience=100, hidden=512,
-             seed=1234)
+statools.stamapper(section, reference=reference, labels_key="celltype",
+                   n_epochs=2000, batch_size=8192, patience=100, hidden=512,
+                   seed=1234)
 s = section.uns["STAMAPPER_summary"]
 print(f"features scaled to {target}: accuracy {s['score']['accuracy']:.4f} / "
       f"macro F1 {s['score']['macro_f1']:.4f} in "

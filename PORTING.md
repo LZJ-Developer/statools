@@ -135,7 +135,7 @@ STAGATE 行仍是同形状单 epoch 的 kernel 对拍，两处不互相引用。
 | STAMO 教程级 L2 | 2026-11-30 端口自己跑通（`tools/run_l2_stamo_port.py 300`）：7 个域、跨模态 ARI 0.7057、早停 225/300、3,871.9 s。上游对照是 2026-11-29 的 `omics-stamo-1.0.0` 同输入运行（7 个域、ARI 0.5029、91/300、1,371 s）。guidance 图本端口 21,918 节点 / 36,016 边，上游 21,918 / 57,018 | 同口径对照：一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM 三处差异都还在，ARI 差值不能读成优劣；guidance 边数为何少两万未查 | 论文里 STAMO 那一栏（可写形状与量级，不写"优于"） |
 | SEAREG 调控读数 | 2026-11-29 补齐：每次运行都导出传播后的 peak 表与逐域余弦对比（`peak_activity` / `uns['seareg_peaks']`），`uns['seareg_motif']` 仍是 motif 那一栏；`seareg_regulatory` 提供 distal 选择（`take_distal`，按对比取可用峰的前 10%，可用性来自注释文件）与区间门（`interval_support`，≥50 bp 且 ≥10% 长度）。DNA 图的 `rd` 按上游语义只缩放 peak 分支 | P2G → motif→TF → PWM → RNA 证据链没有移植：它吃外部的 TF 结合与 PWM 表，本包不带这些表，也不该假装有 | 论文里 SEAREG 调控那一栏（distal 部分已可做） |
 | 轻量 CI 契约 | 2026-12-09 核对：`./scripts/ci_local.sh` 的默认层已按 glob 跑全部 14 个 `check_*_api.py`（缺文件即失败，不再静默跳过），`--full` 追加 `tests.check_all --strict` 的 L0 差分 | 本机没有 CI，这份脚本就是信号；skip 的契约只计数并明确写「不是发布通过」，不阻断 | 无阻塞 |
-| 三物种 STACAME 入口 | 2026-12-07 端到端跑通（鼠 4,540 / 狨猴 28,566 / 猕猴 28,499 spots，同源 2,000 基因、MNN 5,298 对）：24:26 墙钟、`runtime_s` 1,459.6，其中 98% 是 CPU 时间，峰值内存 41.3 GB；三个物种 `n_domains_resolved` 都是 **false**，BIC 没分辨，按下限固定成 12 | host 预处理（HVG/PCA/邻域）是瓶颈，GPU 基本空闲；`n_domains=None` 在这个规模上没有产生数据驱动的域数，Fig 5 若用需写明域数固定，或先查 BIC 范围 | 论文 Fig 5 的三物种那一栏 |
+| 三物种 STACAME 入口 | 2026-12-07 端到端跑通（鼠 4,540 / 狨猴 28,566 / 猕猴 28,499 spots，同源 2,000 基因、MNN 5,298 对）：24:26 墙钟、`runtime_s` 1,459.6，其中 98% 是 CPU 时间，峰值内存 41.3 GB；三个物种 `n_domains_resolved` 都是 **false**：BIC 的最优 G 落在声明范围 **上缘 12**（`SWEEP = (4, 12)`），按规则记录为未分辨并沿用该值，所以 12 是范围上限、不是选出来的答案 | host 预处理（HVG/PCA/邻域）是瓶颈，GPU 基本空闲；三物种要得到数据驱动的域数，得先扩大或重定 `SWEEP` 再跑一遍，Fig 5 若沿用此结果必须写明「域数=12 为范围上限」 | 论文 Fig 5 的三物种那一栏 |
 
 14 条入口现在都构造 `uns['statools']['record']`（`seareg` / `stacame` / `stalocator`
 于 2026-11-29 补齐），就地跑与 CLI 都能写出 `run.manifest.json`。
@@ -149,7 +149,8 @@ STAGATE 行仍是同形状单 epoch 的 kernel 对拍，两处不互相引用。
 
 便携性来自编译链：WGSL 在调用时编成 **SPIR-V**，由 Vulkan 驱动在运行时编译，包不分发任何按
 显卡架构预编译的二进制——同一份 shader 在 NVIDIA、AMD、Intel 的 Vulkan 驱动上都能跑
-（本机验证环境：wgpu-py 0.33.0，NVIDIA 驱动 580.65.06）。横向性能参考：第三方基准普遍报告
+（本机验证环境：wgpu-py 0.33.0，NVIDIA 驱动 580.65.06）。**AMD/Intel 只是编译链层面的推断**：
+本机只有 NVIDIA 卡，没有第二家厂商的实测，论文里按这个分寸写。横向性能参考：第三方基准普遍报告
 Vulkan 后端在 NVIDIA 上达到 CUDA 的 ~85–100%，个别模型反超（Khronos 的 ML 部署调研与公开
 benchmark）；这是外部数字，不是本包测得的。本包自己的性能口径只有 `docs/acceptance.md` 里
 逐工具的端到端 step 时间；优化以不改变对拍结果为前提。

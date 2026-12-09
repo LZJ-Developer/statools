@@ -10,10 +10,15 @@ non-conv passes that live beside them.
   output channel and reads a strided column -- the parallelism suspect;
 * one `actg`, `maxpool_bwd`, and the classifier's gemms, for scale.
 
-The numbers above predate the 2026-12-03 re-tiling (8x8 blocks) and the
-2026-12-07 split-geometry fix; re-run before quoting them, and note the split
-now lands on `conv2d_dx_r8c8`/`conv2d_dw_r8c8` for wide layers rather than the
-64-wide fallback.
+The 277.9 ms baseline predates the 2026-12-03 re-tiling (8x8 blocks) and the
+2026-12-07 split-geometry fix, so it is not comparable to today's step
+(~143 ms); re-run `ablate_stascan` before quoting a step total. Re-run
+2026-12-09, the split reads dX 49.5 ms vs dW 53.7 ms over 13 layers, the
+colsum pass 3.2 ms and `actg` 3.2 ms in total, and `maxpool_bwd` 0.1 ms -- both
+suspects are small, so the conv backward itself is the cost, roughly split
+evenly between gather and im2col. The split lands on
+`conv2d_dx_r8c8`/`conv2d_dw_r8c8` for wide layers rather than the 64-wide
+fallback.
 
     python -m tools.ablate_stascan_bwd
 """
@@ -134,7 +139,7 @@ def main():
     def pool():
         enc = dev.create_command_encoder()
         cp = dev.pass_(enc)
-        dev.maxpool_bwd(cp, "c12_h", "feature", "pool4_d", (n, 14, 14, 512),
+        dev.maxpool_bwd(cp, "c12_h", "dfeat", "pool4_d", (n, 14, 14, 512),
                         scope=b)
         cp.end()
         dev.submit(enc)
