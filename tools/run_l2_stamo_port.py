@@ -18,8 +18,12 @@ not only its precision:
 * the partition is cut by mclust EEE; upstream used a tied GMM.
 
 Features are cut to the widths upstream trained on (4,527 RNA genes, 17,391
-peaks) so both models see the same column counts. The sets differ: upstream's
-came from its own peak filter, these are the top-variance columns.
+peaks) so both models see the same column counts. The sets differ, and that is
+where the guidance edge counts part: upstream selects the 100,000 high-variance
+peaks out of the file's 125,158 (`n_peak`), builds the graph over them, and
+keeps the 17,391 reachable from RNA HVGs (gene-proximal by construction,
+~17,550 gene-peak pairs); this driver keeps the top-variance columns, only
+6,928 of which intersect a gene window (7,049 pairs).
 """
 from __future__ import annotations
 
