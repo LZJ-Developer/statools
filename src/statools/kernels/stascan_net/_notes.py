@@ -43,7 +43,7 @@ dropout
     host traffic, and the reason a step is not resident end to end.
 
 grid strides
-    ``act``, ``actg``, ``mul`` and ``bias`` walk their buffer with a grid
+    ``act``, ``actg``, ``mul``, ``bias_relu`` and ``bias`` walk their buffer with a grid
     stride, because a dispatch is capped at 65,535 workgroups and the golden
     batch's first ReLU alone is 32*224*224*64 = 102.8M elements -- 25 rounds at
     the 4.19M elements one round covers. The stride is a uniform field

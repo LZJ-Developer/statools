@@ -207,7 +207,8 @@ class Epoch:
             return
         self.update()
 
-    def forward(self):
+    def forward(self, *, encoder_only=False):
+        """Stop after z for saliency. Full backward needs the decoder too."""
         self.bind()
         n, G, H, L, e, dev = self.n, self.G, self.H, self.L, self.e, self.dev.dev
         Go = self.Gout
@@ -227,13 +228,14 @@ class Epoch:
         self.dev.dispatch(cp, "msg", ["att", "xp1", "src", "sd", "ed", "out1"], U(n, H), n)
         self.dev.dispatch(cp, "elu", ["out1", "h1"], U(n * H, 0, s), g)
         self.dev.gemm(cp, "h1", "w2", "z", n, L, H, A=(H, 1), B=(L, 1))
-        self.dev.gemm(cp, "z", "w2", "xp3", n, H, L, A=(L, 1), B=(1, L))   # z @ w3, w3 = w2.T
-        self.dev.dispatch(cp, "msg", ["att", "xp3", "src", "sd", "ed", "out3"], U(n, H), n)
-        self.dev.dispatch(cp, "elu", ["out3", "h3"], U(n * H, 0, s), g)
-        self.dev.gemm(cp, "h3", self.w4name, "rec", n, Go, H, A=(H, 1), B=(1, H))
-        size = n * Go
-        self.dev.dispatch(cp, "mse", ["rec", self.tname, "drec", "ploss"],
-                       U(size, fbits(2.0 / size), self.W * 64), self.W)
+        if not encoder_only:
+            self.dev.gemm(cp, "z", "w2", "xp3", n, H, L, A=(L, 1), B=(1, L))   # z @ w3, w3 = w2.T
+            self.dev.dispatch(cp, "msg", ["att", "xp3", "src", "sd", "ed", "out3"], U(n, H), n)
+            self.dev.dispatch(cp, "elu", ["out3", "h3"], U(n * H, 0, s), g)
+            self.dev.gemm(cp, "h3", self.w4name, "rec", n, Go, H, A=(H, 1), B=(1, H))
+            size = n * Go
+            self.dev.dispatch(cp, "mse", ["rec", self.tname, "drec", "ploss"],
+                           U(size, fbits(2.0 / size), self.W * 64), self.W)
         cp.end()
         dev.queue.submit([enc.finish()])
 
@@ -257,7 +259,7 @@ class Epoch:
         self.dev.dispatch(cp, "dxs", ["att", "dh3", "ss", "es", "idx", "dst_s", "dxp"],
                        U(n, H), n)
         # dw3 in w2's layout: (H,L) = dxp.T @ z
-        self.dev.gemm(cp, "dxp", "z", "g_w3", H, L, n, A=(1, H), B=(L, 1), acc=1)
+        self.dev.tn_grad(cp, "dxp", "z", "g_w3", H, L, n, ordered=True)
         self.dev.gemm(cp, "dxp", "w2", "dzin", n, L, H, A=(H, 1), B=(L, 1))   # dxp @ w3.T
         if dz_extra is not None:
             # an objective that lives on the embedding adds here, once, so the
@@ -265,7 +267,7 @@ class Epoch:
             gv, sv = self.dev.grid(n * L)
             self.dev.dispatch(cp, "vadd", ["dzin", dz_extra],
                               U(n * L, 0, sv), gv)
-        self.dev.gemm(cp, "h1", "dzin", "g_w2", H, L, n, A=(1, H), B=(L, 1), acc=1)  # dw2 = h1.T @ dzin
+        self.dev.tn_grad(cp, "h1", "dzin", "g_w2", H, L, n, ordered=True)  # dw2 = h1.T @ dzin
         self.dev.gemm(cp, "dzin", "w2", "dh1", n, H, L, A=(L, 1), B=(1, L))   # dh1 = dzin @ w2.T
         self.dev.dispatch(cp, "elug", ["out1", "h1", "dh1"], U(n * H, 0, s), g)
         self.dev.dispatch(cp, "datt", ["dh1", "xp1", "src", "dst", "datt"],
@@ -280,8 +282,8 @@ class Epoch:
                        U(e, self.act), (e + 63) // 64)
         self.dev.dispatch(cp, "gsum", ["du", "sd", "ed", "idx", "dud"], U(n, 0, 0), n)
         self.dev.dispatch(cp, "gsum", ["du", "ss", "es", "idx", "dus"], U(n, 1, 0), n)
-        self.dev.gemm(cp, "xp1", "dus", "g_a1s", H, 1, n, A=(1, H), B=(1, 1), acc=1)
-        self.dev.gemm(cp, "xp1", "dud", "g_a1d", H, 1, n, A=(1, H), B=(1, 1), acc=1)
+        self.dev.tn_grad(cp, "xp1", "dus", "g_a1s", H, 1, n, ordered=True)
+        self.dev.tn_grad(cp, "xp1", "dud", "g_a1d", H, 1, n, ordered=True)
         self.dev.dispatch(cp, "rank1", ["dus", "a1s", "dxp"], U(n, H), n)
         self.dev.dispatch(cp, "rank1", ["dud", "a1d", "dxp"], U(n, H), n)
         self.dev.gemm(cp, "x", "dxp", "g_w1", G, H, n, A=(1, G), B=(H, 1), acc=1)

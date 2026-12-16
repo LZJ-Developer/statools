@@ -24,7 +24,7 @@ class StascanNet:
     """
 
     def __init__(self, n_class, batch=32, size=224, seed=1234, lr=1e-3,
-                 momentum=0.9, p_drop=0.5, dev=None):
+                 momentum=0.9, p_drop=0.5, dev=None, *, capture_preactivations=False):
         if size % 32:
             raise ValueError(f"five 2x2 pools need a side divisible by 32, "
                              f"got {size}")
@@ -34,6 +34,7 @@ class StascanNet:
         self.n_class = int(n_class)
         self.lr, self.mu, self.p_drop = float(lr), float(momentum), float(p_drop)
         self.keep = 1.0 - self.p_drop
+        self.capture_preactivations = capture_preactivations
         self.train = True
         self.rng = np.random.RandomState(seed)
 
@@ -57,7 +58,9 @@ class StascanNet:
             h, w = self.sizes[i]
             m, k = self.B * h * w, cin * KSZ
             b[f"c{i}_w"], b[f"c{i}_b"] = dev.buf((k, cout)), dev.buf(cout)
-            b[f"c{i}_y"], b[f"c{i}_h"] = dev.buf((m, cout)), dev.buf((m, cout))
+            b[f"c{i}_h"] = dev.buf((m, cout))
+            if capture_preactivations:  # only the layer-by-layer diff needs these
+                b[f"c{i}_y"] = dev.buf((m, cout))
             b[f"c{i}_dx"] = dev.buf((m, cin))
         for i, j in POOL_AFTER.items():
             h, w = self.sizes[i]
@@ -215,13 +218,16 @@ class StascanNet:
         for i, (cin, cout) in enumerate(CHANNELS):
             h, w = self.sizes[i]
             m = n * h * w
-            dev.conv(cp, self._src(i), f"c{i}_w", f"c{i}_y",
+            out = f"c{i}_y" if self.capture_preactivations else f"c{i}_h"
+            dev.conv(cp, self._src(i), f"c{i}_w", out,
                      (n, h, w, cin, cout, 3, 3), pad=1, scope=self.b)
             gb, sb = dev.grid(m * cout)
-            dev.dispatch(cp, "bias", [f"c{i}_b", f"c{i}_y"],
-                         U(m * cout, cout, sb), gb, scope=self.b)
-            dev.dispatch(cp, "act", [f"c{i}_y", f"c{i}_h"],
-                         U(m * cout, 0, sb), gb, scope=self.b)
+            op = "bias" if self.capture_preactivations else "bias_relu"
+            dev.dispatch(cp, op, [f"c{i}_b", out], U(m * cout, cout, sb),
+                         gb, scope=self.b)
+            if self.capture_preactivations:
+                dev.dispatch(cp, "act", [out, f"c{i}_h"],
+                             U(m * cout, 0, sb), gb, scope=self.b)
             if i in POOL_AFTER:
                 dev.maxpool(cp, f"c{i}_h", f"pool{POOL_AFTER[i]}",
                             (n, h, w, cout), scope=self.b)
@@ -319,7 +325,10 @@ class StascanNet:
                 else:
                     dy = f"c{i + 1}_dx"
             gb, sb = dev.grid(m * cout)
-            dev.dispatch(cp, "actg", [f"c{i}_y", f"c{i}_h", dy],
+            # ReLU'(x) = 1[ReLU(x) > 0], including zero. Both inputs
+            # to actg are read-only and can refer to the same activation.
+            pre = f"c{i}_y" if self.capture_preactivations else f"c{i}_h"
+            dev.dispatch(cp, "actg", [pre, f"c{i}_h", dy],
                          U(m * cout, 0, sb), gb, scope=self.b)
             dx = f"c{i}_dx" if i or input_grad else None
             dev.conv_bwd(cp, self._src(i), f"c{i}_w", dy, dx,

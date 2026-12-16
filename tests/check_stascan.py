@@ -293,7 +293,7 @@ class StrideAudit:
     dropping the field is a one-character edit.
     """
 
-    SLOT: ClassVar[dict] = {"act": 2, "actg": 2, "mul": 1, "bias": 2}
+    SLOT: ClassVar[dict] = {"act": 2, "actg": 2, "mul": 1, "bias": 2, "bias_relu": 2}
 
     def __init__(self, dev):
         self.dev, self.seen, self.bad = dev, [], []
@@ -367,6 +367,18 @@ def small_case(dev, n=2, size=32, n_class=4, seed=3):
     with audit:
         model.backward()
     got = model.grads()
+    captured = StascanNet(n_class, batch=n, size=size, seed=seed, dev=dev,
+                          capture_preactivations=True)
+    captured.load_state_dict(W)
+    captured.set_input(x)
+    captured.forward(mask)
+    rows.claim("fused ReLU logits", np.array_equal(captured.logits(), got_logits))
+    captured.loss(y)
+    captured.backward()
+    original = captured.grads()
+    rows.claim("fused ReLU gradients", all(np.array_equal(got[k], original[k]) for k in got))
+    rows.claim("no retained preactivations", all(f"c{i}_y" not in model.b for i in range(13)))
+    del original, captured
     rows.add("d features (position-major)", dev.read("dfeat", (n, F), model.b),
              want["dfeat"].reshape(n, -1), floor["dfeat"].reshape(n, -1))
     print("\nstrided dispatches (act/actg/mul/bias)")

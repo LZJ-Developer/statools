@@ -155,6 +155,9 @@ def main(n=200, G=120, H=24, L=8, hidden=(30, 40, 30), n_class=5):
     ep.epoch(stop='forward')                      # activations for the weights read below
     ep.dev.sync()
     z = ep.dev.read("z", (n, L))
+    ep.dev.queue.write_buffer(ep.b["z"], 0, np.zeros_like(z).tobytes())
+    ep.forward(encoder_only=True)
+    np.testing.assert_array_equal(ep.dev.read("z", (n, L)), z)
     w1 = ep.dev.read("w1", (G, H)).astype(np.float64)
     a1s = ep.dev.read("a1s", (H,)).astype(np.float64)
     a1d = ep.dev.read("a1d", (H,)).astype(np.float64)

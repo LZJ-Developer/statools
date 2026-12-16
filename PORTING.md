@@ -54,7 +54,7 @@ DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印�
 | STACAME | `stacame` | MMD/判别器（`check_stacame`），联合步 vs float64（`check_stacame_step`） | 教程 0.644（mouse）/ 0.423（human）→ 三 seed 均值：mouse **0.7532**、human **0.5000**（2026-12-03 MNN fix 后；同驱动 `--mnn-pca 0` 的 raw-block 对照 0.6767 / 0.4507） | 已复现（差在 seed 波动内） |
 | STAMapper | `stamapper` | 有监督模块一步，含 minibatch 掩码（`check_stamapper`） | 教程 0.869 / 0.596；上游同数据 0.86495 / 0.59467（500 epochs）→ 端口 seed 1234（准确率 / macro F1）：整图 500 步 **0.8642 / 0.6153**；minibatch 8192 500 步（125 epochs）0.8589 / 0.5374；2,000 minibatch 步 × h_dim 512（4 步/epoch，即 500 epochs）**0.8765 / 0.6096**，seed 1/2/3 为 0.8756/0.6518、0.8757/0.5757、0.8742/0.6034（以上 dropout=0；默认 dropout 复测 0.8676–0.8740 / 0.5899–0.6002，见下方缺口表） | 已复现：2,000 步四 seed 准确率均高于作者实测（默认 dropout 下同样成立）；macro F1 三高一低 |
 | STALocator | `stalocator` | 对抗核心（`check_stalocator`）、localization 半（`check_stalocator_site`）、GW 对 POT（`check_gw`） | 教程不印数字：两半各 5,000 步跑通，输出是到最近 spot 的映射与距离表 | 已测·无对照 |
-| STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 循环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字。端口 2026-11-30 教程级实跑（同输入、300 epoch 上限）：**7 个域**、两模态 latent ARI **0.7057**、早停在 **225/300**（best 194）、训练 3,871.9 s。上游 2026-11-29 同输入跑的是**上游 torch 包**（`omics-stamo-1.0.0`）：7 个域、ARI 0.5029、91/300、1,371 s。两边口径四处不同（一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM、225 vs 91 epoch），ARI 不作高下比较 | 已对拍·教程级已跑（口径不同） |
+| STAMO | `stamo` | 一步 vs float64 第二实现（`check_stamo`），host 循环（`check_stamo_loop`），guidance 图对上游 | 教程不印数字。端口 2026-11-30 教程级实跑（同输入、300 epoch 上限）：**7 个域**、两模态 latent ARI **0.7057**、早停在 **225/300**（best 194）、训练 3,871.9 s。上游 2026-11-29 同输入跑的是**上游 torch 包**（`omics-stamo-1.0.0`）：7 个域、ARI 0.5029、91/300。两边口径四处不同（一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM、225 vs 91 epoch），ARI 不作高下比较 | 已对拍·教程级已跑（口径不同） |
 | STAGE | `stage` | 一步的 latent、重建与三个损失（`check_stage`） | 同协议 200 epoch，读数是逐基因 Pearson：上游 `decoder(coords)` 0.168 → 端口 **0.133**（教程训 10,000 epoch）；同权重同 latent 下两个解码器逐位一致，差在训练轨迹与 seed 波动 | 已复现（对上游同协议重跑；教程不印数字） |
 | STADiffuser | `stadiffuser` | 采样器与它调用的去噪器（`check_stadiffuser`）；NeighborLoader 批次与 PyG 2.7.0 记录的批次逐项一致（`test_neighbor_batches_match_the_recorded_loader_batches`：种子、两跳节点顺序、遍历序边表） | 作者模型同矩阵，逐基因重建 Pearson 0.100 → **0.111**；PCA(32) 天花板 0.132 | 已复现（对上游重跑；教程不印数字） |
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
@@ -82,71 +82,32 @@ STAGATE 是第一个被产品调用的入口：`spatia` 的 stagate 卡在 `SPAT
 
 ## 速度（已测到哪一步）
 
-主表回答"对不对"，这一节回答"贵不贵"。只有同卡、同数据的配对才写成对比；没有配对的只列端口
-自己的墙钟，不拿它和论文里的数字比。本机 GPU 是 RTX 5090，上游一侧是**同一张卡上我们转写的
-torch 实现**（`tools/run_torch_*.py`），不是作者机器上的原版——跨卡、跨机器的数字只作记录。
-
-| 配对 | 端口 | 同卡上游 | 比 |
-| --- | ---: | ---: | --- |
-| SEAREG T1–T5，每优化步 | 1 | 3.9–4.1× | 端口快 3.9–4.1× |
-| SEAREG T6，500 epochs | 2 046.0 s（5090，2026-11-29 复跑） | 2 659.8 s（RTX 3090） | 跨卡，不作结论 |
-| STAMapper（18 586 × 30 370） | 2 000 minibatch 步（500 epochs）**140.6–142.6 s**；整图 500 步 **31.9 s**；minibatch 500 步（125 epochs）**33.3 s** | 未测 | — |
-| STAMO 教程级（9 370 spots，4 527 RNA / 17 391 CUT&Tag，73 步/epoch） | 实跑 **3 871.9 s / 225 epoch ≈ 17.2 s/epoch**（2026-11-30，含约 290 s 的一次性聚类尾巴；单 epoch profile **15.1 s**，206 ms/步） | 1 371 s / 91 epoch ≈ 15.1 s/epoch（torch 环境跑的是上游代码） | 每 epoch 相当；端到端不可直接比——端口跑到 225 epoch 才早停 |
-
-端口自己的墙钟（无配对，仅供估预算）：STAMarker 5 成员 × 400 epochs **95.5 s**；STASCAN
-200 epochs **273 s**；STAVAG Case I **17.6 s**；STAVelo 1 000 epochs 的 epoch 循环 **9.4 s**；
-STALocator 5 000 集成步 **44.5 s** + 5 000 定位步 **20.6 s**；STAGATE 151676 1 000 epochs
-**16.9 s**；STAMapper 2 000 minibatch 步 **140.6–142.6 s**（h_dim 512），整图 500 步 31.9 s、
-minibatch 500 步 33.3 s；STAligner 14 364 spots × 1 000 epochs **90.0 s**；STADiffuser
-151676（30 AE epochs + 100 去噪步 + 采样）**218.7 s**（2026-12-03，常驻缓冲区；同日优化前
-基线 737.9 s，机器带并发负载，倍数按受控 A/B 的 2.0× / 1.67× 引用）。
-
-同形状、同卡的逐单元配对见 `tools/bench_tools.py`（2026-12-03，RTX 5090，共享卡）：
-
-| 工具 | 单元 | 端口中位 | 同形状 torch | 比 |
-| --- | --- | ---: | ---: | --- |
-| STAGATE | epoch（3 639 × 3 000） | 4.70 ms | 3.60 ms | 端口慢 1.31× |
-| STAX | epoch（3 639 × 5 000，全批） | 18.89 ms | 20.19 ms | 端口快 6% |
-| STAGE | step（512 × 3 000） | 6.05 ms | 6.06 ms | 相当 |
-| STAGE | step（455 行平均批） | 5.33 ms | 6.06 ms | 端口快 12% |
-| STASCAN | step（32 × 224²） | 143.0 ms（p10 142.7，2026-12-07 复测） | 50.60 ms（FP32） | 端口慢 2.8×（已知卷积 kernel 受限） |
-| STACAME | epoch（21 986 × 200/500） | 108.05 ms | 343.0 ms | 端口快 3.2× |
-
-STASCAN 的 143.0 ms 是 2026-12-07 的空闲卡复测（`python -m tools.bench_tools stascan`）；
-2026-12-03 卷积 8×8 改动前跨 158.9–249.5 ms（p10–中位），差值主要是共享卡负载，不是 host
-问题（ADR 0009 已归到卷积 kernel 效率）。其余行 p10–p90 的扩散小于 5%。
-
-**端到端墙钟（2026-12-07 复测；同数据、同轮数，但不是逐单元配对）**
-
-作者一侧是 `runs/*/summary.json` 的 `wall_ms`（本卡 cuda:0 上跑作者实现的金色 run）；
-端口一侧是 `/usr/bin/time` 量的驱动整进程（含导入、读盘与聚类）。两侧切片不同：
-作者 run 用 151673（3,639 spots），驱动默认 151676（3,460 spots）。
-
-| 工具 | 作者实现（金色 run） | 端口（驱动） | 比 | 复算 |
-| --- | ---: | ---: | --- | --- |
-| STAGATE | 10.8 s（`run-stagate-1793803867489`，1000 轮） | 14.5 s | 慢 1.3× | `python tools/run_l2_stagate.py 1000` |
-| STAX | 10.1 s（`run-stax-1793773999230`，300 轮） | 19.2 s | 慢 1.9× | `python tools/run_l2_stax.py 151676 300` |
-| STAGE | 242.6 s（`run-stage-1793775201915`，40,000 步） | 93.0 s（15,000 步） | 每步 6.1 → 5.7 ms | `python tools/run_l2_stage.py 5000 512` |
-| STALocator | 62.7 s（`run-stalocator-1793783234390`） | 68.8 s | 慢 1.10× | `python tools/run_l2_stalocator.py` |
-| STACAME | 762 s（`run-stacame-1792946848683`，T1，21,986 spots） | 69.8 s（T4，4,340 spots） | 数据不同，不给比值 | `python tools/run_l2_stacame.py` |
-| SEAREG | 2,659.8 s（RTX 3090，`docs/acceptance.md`） | 1,958.5 s（RTX 5090） | 跨卡，不作结论 | — |
-
-STACAME 的端口墙钟只对 T4（4,340 spots）；同数据的配对是 T4 教程计时 436 s（作者机器）
-对端口 69.8 s。SEAREG 的同卡证据是同形状逐单元 3.9–4.1×（上表），不是这组跨卡墙钟。
+[14 个方法的移植前后性能对照](docs/report-2026-12-03.md#五移植前后性能对照)统一维护训练单元、整跑耗时、基线来源和复测命令。本节只记录资源占用与移植版内部优化实验。
 
 资源（2026-12-03，同机实测）：设备空载显存 **wgpu 225 MiB / torch 584 MiB**（都是框架
 与驱动上下文，不含数据）；安装体积 **statools venv 777 MB / torch 环境 8.5 GB**，且上游
 每个工具通常还要自己的环境。STADiffuser 全流程稳定在 481 MiB；上游 STAMO 那次运行
 上报的峰值是 0.395 GB（口径以那条 run 为准，未在本机复测）。
 
-逐单元配对目前是 SEAREG T1–T5 一条（`run_torch_seareg.py` 记了逐步时间），加
-`bench_tools.py` 里五个同形状 kernel 的对拍；其余工具的配对脚本（STAGE、STADiffuser、
-STAVelo、STAX）只记了得分或没记时间。上游每个工具要独立环境（torch + DGL/pyG +
-各自版本），补齐整条端到端速度表仍要给每个工具各做一次同卡跑。
+<a id="p0-p1"></a>
 
-STAGATE 的整跑墙钟此前口径没记全（151673 的"每 epoch 是上游 CPU 的几十倍"与 151676 的
-1 000 epochs / 16.9 s 不可能同时成立）。2026-12-07 的端到端表重测后那条作废，上表的
-STAGATE 行仍是同形状单 epoch 的 kernel 对拍，两处不互相引用。
+### P0 减少计算与 P1 共享算子（2026-12-16）
+
+优先保留可直接验证的计算和显存收益。以下记录比较移植版内部的两种路径。[跨实现对照](docs/report-2026-12-03.md#五移植前后性能对照)单独维护。测量使用共享 RTX 5090，按原有基准形状执行。
+
+**P0**
+
+- STAVelo 直接写入 `h2`、`raw`，反向直接消费 `dh2`、`draw`。省去四次复制。3,455 个点、1,000 基因、隐层 30 维时少分配 83,749,200 字节。沿用 `tools.bench_denominators.stavelo` 的输入和种子，保留同一归约路径，20 步后参数、梯度、速度、速率与潜变量共 16 个数组逐项相同。
+- 真实切片 151676 的 3,430 个标注点上，分别传入 seed 1234、42、7。500 轮相对同轨迹 1,000 轮的逐点速度方向余弦，均值依次为 0.9923、0.9717、0.9771，第 10 百分位为 0.9837、0.9330、0.9531。可用 `n_epochs=500` 探索，完整结果仍用 1,000 轮。短训只验证了方向一致性，未验证稀有群或发育路径。额外检查点会同步 GPU，计时另跑。
+- STAMarker 在重建显著性所需的前向激活时跳过解码器和重建损失。成员训练仍计算完整损失。`tests.check_stamarker` 验证短路径的嵌入与完整前向一致，并核对显著性梯度。
+
+**P1**
+
+- 共享图编码器的四个窄梯度分别用一个线程计算一个输出，内积每次展开 64 项，按原始 K 顺序累加。未展开的逐项循环在两个形状上都慢于原实现。并行树归约曾改变聚类结果，仍仅用于 STAX 与 STAVelo 的指定梯度。边界和非零累加见 `tests.check_dw_gemm`。
+- 原通用矩阵乘法与有序内核交替执行，预热两对，再测 16 对，每组 10 轮。按每对耗时比取中位数，STAGATE 1.22 倍（16 对更快），STAligner 预训练 1.46 倍（14 对）、对齐 1.47 倍（15 对），STAMarker 1.24 倍（10 对，波动较大）。STAGATE 在 151676 第 1,000 轮的 ARI 保持 0.6163，七组人数相同。
+- STASCAN 的 13 层卷积将偏置和 ReLU 合并，反向直接用输出大于零判定梯度。32 × 224² 少分配 1,734,082,560 字节，指分配的激活缓冲区，未测驱动峰值。保留中间值的原路径供逐层对照。固定掩码小样本的 logits 与所有参数梯度逐项相同。整步 16 对仅 8 对更快。另试把输入尺寸、通道数和步长编码成卷积编译期常量，12 对仅 7 对更快，未启用。
+- STAligner 在四张切片上训练 1,000 轮，固定 PYTHONHASHSEED=0 后，通用矩阵乘法与有序内核得到的 14,364 × 30 嵌入逐元素相同。跨进程复测需固定哈希种子，避免集合遍历顺序影响近邻配对。
+- 复测环境和命令见[优化笔记](docs/adr/优化.md#复测入口)。
 
 ### Python 聚类与 STASCAN 探针（2026-12-16）
 
@@ -277,7 +238,7 @@ GPU 批次和正则项系数的键却每 10 轮才变化。双切片、四分片
 | 项 | 现状 | 缺什么 | 谁在等 |
 | --- | --- | --- | --- |
 | STAMapper 训练协议（评审 issue #1 的 F1/F2） | 2026-11-29 已修：有参考时切片行不再进入 loss（去掉哨兵类，改为设备端行掩码，C = 参考类数）；minibatch 改为上游的 epoch 遍历——每个 epoch 对训练行做一次排列、按 `batch_size` 逐批消费、尾批较短（`DataLoader(shuffle=True, drop_last=False)`），不再每步独立抽样。2,000 步 × 8192 在 30,370 行上是 4 步/epoch，即 500 epochs；`patience=100` 与 epoch-500 下限在该预算内不触发（最优 epoch 162–364）。选最优 epoch：`cluster_key=` 给出切片自身聚类的 obs 列时按 AMI 选、从第 100 轮起算（`train_minibatch` 的规则，无 `train_acc>0.9` 那道门；AMI 由本包实现，含超几何零假设的期望，与 sklearn 逐例差 <1e-14），没有该列时退回切片准确率，两者都没有时取最后一步，`training.selector` 写明跑的是哪一条 | 剩余差异是结构性的、不是流程：h_dim 256 默认 vs 512（`hidden=512` 可配）；dropout 已按上游实现并默认开启——0.2 加在每层激活之后（embed 层同样，`CGGCNet` 把自己的 `dropout` 传进 `_build_embed_layer`），0.6 加在注意力系数上，每次前向按计数器哈希重新抽掩码；`dropout_hidden=0, dropout_attn=0` 回到 eval 路径，也是 `check_stamapper` 的 float64 参考所对的口径。上表数字是 dropout 关闭时测的；2026-12-09 默认 dropout（0.2/0.6）复测：2,000 步 h_dim 512 四 seed 0.8730/0.5976、0.8676/0.5899、0.8697/0.5944、0.8740/0.6002（均值 0.8711/0.5955，作者实测 0.86495/0.59467）；整图 500 步四 seed 0.838–0.848 / 0.519–0.556，低于关 dropout 时的 0.8642/0.6153；`num>1` 不算缺口——上游对多个成员没有聚合代码，各自落盘、返回最后一个，默认就是 1；特征归一化已是上游的 `normalize_total(target_sum=None)`（各 block 中位数后 log1p，再逐基因 z-score）；1e4 消融 2026-12-09 已在新协议下复测：**0.8264 / 0.5248** 对默认的 **0.8730 / 0.5976**（同 2,000 步、h_dim 512、seed 1234），即 1e4 损失 0.047 accuracy / 0.073 macro F1（`docs/acceptance.md`）。上游的邻居采样 fanout=50 大于本图平均度，整图传播与采样子图数值一致 | 论文里 STAMapper 那一栏 |
-| STAMO 教程级 L2 | 2026-11-30 端口自己跑通（`tools/run_l2_stamo_port.py 300`）：7 个域、跨模态 ARI 0.7057、早停 225/300、3,871.9 s。上游对照是 2026-11-29 的 `omics-stamo-1.0.0` 同输入运行（7 个域、ARI 0.5029、91/300、1,371 s）。guidance 图本端口 21,918 节点 / 36,016 边，上游 21,918 / 57,018 | 同口径对照：一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM 三处差异都还在，ARI 差值不能读成优劣。guidance 边数差两万已查明：**不是构图算法，是峰集**——上游先从 125,158 个峰里取 `n_peak=100,000` 个高变峰建图，再用 RNA HVG 可达性把峰筛到 17,391 个（可达即落在基因窗口内，约 17,550 对基因–峰），本端口直接取方差前 17,391 个峰，其中 6,928 个与基因窗口相交、构成 7,049 对（构图函数与默认参数相同；上游见 `service/tools/runners/stamo.py` 的 `propagate_highly_variable` + `subgraph`，端口见 `tools/run_l2_stamo_port.py` 的 `select_hvg`）。要让两次运行真正可比，须按可达性选峰后再跑一次 | 论文里 STAMO 那一栏（可写形状与量级，不写"优于"） |
+| STAMO 教程级 L2 | 2026-11-30 端口自己跑通（`tools/run_l2_stamo_port.py 300`）：7 个域、跨模态 ARI 0.7057、早停 225/300。上游对照是 2026-11-29 的 `omics-stamo-1.0.0` 同输入运行（7 个域、ARI 0.5029、91/300）。guidance 图本端口 21,918 节点 / 36,016 边，上游 21,918 / 57,018 | 同口径对照：一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM 三处差异都还在，ARI 差值不能读成优劣。guidance 边数差两万已查明：**不是构图算法，是峰集**——上游先从 125,158 个峰里取 `n_peak=100,000` 个高变峰建图，再用 RNA HVG 可达性把峰筛到 17,391 个（可达即落在基因窗口内，约 17,550 对基因–峰），本端口直接取方差前 17,391 个峰，其中 6,928 个与基因窗口相交、构成 7,049 对（构图函数与默认参数相同；上游见 `service/tools/runners/stamo.py` 的 `propagate_highly_variable` + `subgraph`，端口见 `tools/run_l2_stamo_port.py` 的 `select_hvg`）。要让两次运行真正可比，须按可达性选峰后再跑一次 | 论文里 STAMO 那一栏（可写形状与量级，不写"优于"） |
 | SEAREG 调控读数 | 2026-11-29 补齐：每次运行都导出传播后的 peak 表与逐域余弦对比（`peak_activity` / `uns['seareg_peaks']`），`uns['seareg_motif']` 仍是 motif 那一栏；`seareg_regulatory` 提供 distal 选择（`take_distal`，按对比取可用峰的前 10%，可用性来自注释文件）与区间门（`interval_support`，≥50 bp 且 ≥10% 长度）。DNA 图的 `rd` 按上游语义只缩放 peak 分支 | P2G → motif→TF → PWM → RNA 证据链没有移植：它吃外部的 TF 结合与 PWM 表，本包不带这些表，也不该假装有 | 论文里 SEAREG 调控那一栏（distal 部分已可做） |
 | 轻量 CI 契约 | 2026-12-09 核对：`./scripts/ci_local.sh` 的默认层已按 glob 跑全部 14 个 `check_*_api.py`（缺文件即失败，不再静默跳过），`--full` 追加 `tests.check_all --strict` 的 L0 差分 | 本机没有 CI，这份脚本就是信号；skip 的契约只计数并明确写「不是发布通过」，不阻断 | 无阻塞 |
 | 三物种 STACAME 入口 | 2026-12-07 端到端跑通（鼠 4,540 / 狨猴 28,566 / 猕猴 28,499 spots，同源 2,000 基因、MNN 5,298 对）：24:26 墙钟、`runtime_s` 1,459.6，其中 98% 是 CPU 时间，峰值内存 41.3 GB；三个物种 `n_domains_resolved` 都是 **false**。入口 2026-12-09 入库 `tools/run_l2_stacame_three.py`（此前只存在于 /tmp），三种物种与 `n_domains=None` 的 BIC 路径都冒烟跑通 | 三个物种的 BIC 最优 G 都落在范围上缘 12，按规则记为未分辨并沿用 —— 12 是范围上限、不是选出来的答案。2026-12-09 用保存的联合 latent 把网格扫到 4..24 验证：鼠 23（比 24 只高 55.3，且曲线一路上升，不算稳健内点）、狨猴 24、猕猴 24（仍在上缘，边际 6,147 / 2,642）；BIC 随 G 单调变好，扩大范围只是把截断点后移，所以「扩大 SWEEP」不构成域数的解。SWEEP 是 stagate/seareg/stamarker/stacame 共用的模块常量，改它等于改四处的记录规则，属可比性决定（未改）。host 两处热点已量化：`stacame.py` 的同源块每行重建 `set(genes)`（2026-12-09 提到循环外，profile 省 27.8 s，占该冒烟约 30%）；`_hcvvv.linkage_vvv` 的 (2n−1)² float64 合并代价表在 n=28,566 时 26.1 GB，是 41.3 GB 峰值的主因（写进模块 docstring；换写法会改所有工具的 mclust 初值，未动）。Fig 5 若沿用此结果必须写明「域数=12 为声明上限、BIC 未分辨」 | 论文 Fig 5 的三物种那一栏 |
@@ -298,10 +259,7 @@ GPU 批次和正则项系数的键却每 10 轮才变化。双切片、四分片
 便携性来自编译链：WGSL 在调用时编成 **SPIR-V**，由 Vulkan 驱动在运行时编译，包不分发任何按
 显卡架构预编译的二进制——同一份 shader 在 NVIDIA、AMD、Intel 的 Vulkan 驱动上都能跑
 （本机验证环境：wgpu-py 0.33.0，NVIDIA 驱动 580.65.06）。**AMD/Intel 只是编译链层面的推断**：
-本机只有 NVIDIA 卡，没有第二家厂商的实测，论文里按这个分寸写。横向性能参考：第三方基准普遍报告
-Vulkan 后端在 NVIDIA 上达到 CUDA 的 ~85–100%，个别模型反超（Khronos 的 ML 部署调研与公开
-benchmark）；这是外部数字，不是本包测得的。本包自己的性能口径只有 `docs/acceptance.md` 里
-逐工具的端到端 step 时间；优化以不改变对拍结果为前提。
+本机只有 NVIDIA 卡，没有第二家厂商的实测，论文里按这个分寸写。性能对照见[报告第五节](docs/report-2026-12-03.md#五移植前后性能对照)，方法变更的验证原则见 [ADR 0014](docs/adr/0014-algorithm-evolution.md)。
 
 ### 2. 参数不是魔法数
 
@@ -385,11 +343,9 @@ Scanpy / Squidpy 那一代工具包按"人读教程、看图判断、凭记忆�
 | `Not for` | 模块 docstring | `not_for_of` 直接读 docstring，不另存一份 |
 | 优化器更新规则 | `kernels/stadiffuser/_opt.py` | 去噪器与自编码器两半共用 |
 | conv kernel 正文 | `_conv2d_block` / `_dx_block` / `_dw_block` 生成器 | 8×8、8×4、64 宽三种 tile 只是参数；`(4,4)` 与旧手写文本次位相同 |
-| 性能数字 | `PORTING.md`（台账）与 `docs/acceptance.md`（验收叙事） | 报告、图、CHANGELOG 只引用，不新抄数 |
+| 移植前后性能对照 | [报告第五节](docs/report-2026-12-03.md#五移植前后性能对照) | 复测只更新该节，其他文档链接到该节。原始实验记录保留条件、命令与结果 |
 
-允许存在的“两处”只有一类：`docs/acceptance.md` 记录每条 L2 的口径与证据，`PORTING.md`
-给汇总结论；两者来自同一批 run，改一处必须同时改另一处。若再发现第三处手抄，先合并来源，
-再谈要不要加检查。
+L2 科学指标的验收口径和证据保存在 `docs/acceptance.md`，本文件汇总进度。移植前后耗时只更新报告。
 
 怎么验：
 

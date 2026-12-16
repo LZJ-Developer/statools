@@ -188,6 +188,12 @@ class Train(Simulate):
                           (cout * cin * 5 + 63) // 64, scope=self.b)
 
     def _conv_db(self, cp, dy, gout, l, cout):
+        # One workgroup per output channel for long reductions. Short
+        # sequences keep the original serial sum and rounding order.
+        if self.n * l >= 256:
+            self.dev.dispatch(cp, "colsum", [dy, gout], U(self.n * l, cout),
+                              cout, scope=self.b)
+            return
         self.dev.dispatch(cp, "sd_convdb", [dy, gout], U(cout, self.n * l),
                           (cout + 63) // 64, scope=self.b)
 

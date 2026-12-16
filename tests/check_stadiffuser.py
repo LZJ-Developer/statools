@@ -71,6 +71,7 @@ No wall clock is measured anywhere (the machine is shared); a raised exception
 or an empty output is a FAIL, and the last line is the verdict.
 """
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -688,6 +689,28 @@ class Rows:
               f"{note}  worst {k}", flush=True)
 
 
+def check_conv_reductions(dev):
+    """Odd spot counts, partial weight tiles, and both bias routes."""
+    rng = np.random.RandomState(891)
+    for n, length in [(17, 15), (16, 16), (243, 32)]:
+        x = rng.randn(n, length, 3).astype(np.float32)
+        dy = rng.randn(n, length, 5).astype(np.float32)
+        w = np.zeros((5, 3, 5), np.float64)
+        _, dw, db = b_conv(dy.astype(np.float64), x.astype(np.float64), w)
+        scope = {"x": dev.up(x), "dy": dev.up(dy),
+                 "dw": dev.buf(w.shape), "db": dev.buf(db.shape)}
+        model = SimpleNamespace(dev=dev, b=scope, n=n)
+        enc = dev.create_command_encoder()
+        cp = dev.pass_(enc)
+        Train._conv_dw(model, cp, "x", "dy", "dw", length, 3, 5)
+        Train._conv_db(model, cp, "dy", "db", length, 5)
+        cp.end()
+        dev.submit(enc)
+        for name, want in (("dw", dw), ("db", db)):
+            got = dev.read(name, want.shape, scope)
+            np.testing.assert_allclose(got, want, rtol=0, atol=1e-5 * np.max(np.abs(want)))
+
+
 def main():
     dev = Device()
     print("adapter:", dev.adapter.info.get("device"))
@@ -840,6 +863,7 @@ def main():
     # a spread rather than luck: the ends of the schedule, and a repeated t
     ts_all[:4] = (0, 999, 1, 500)
     tr = Train(dev, N, W32, coords)
+    check_conv_reductions(dev)
     tr.forward_step(x0, noise, ts_all)
     tr.reduce()                       # stat[0] is the loss; the grads are zero
 

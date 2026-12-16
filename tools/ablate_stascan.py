@@ -8,6 +8,7 @@ of the backward is not guessed from the two totals.
 
     python -m tools.ablate_stascan
     python -m tools.ablate_stascan --compare-rgb
+    python -m tools.ablate_stascan --compare-relu
 """
 import argparse
 import time
@@ -57,10 +58,14 @@ def count(label, fn, dev):
     print(f"  {label:<30} {n_d[0]:5d} dispatch  {n_s[0]:3d} submit")
 
 
-def compare_rgb(net, x, y):
+def compare(net, x, y, *, relu):
     """Alternate full steps in both orders on one warmed-up device."""
     times = {"with": [], "without": []}
     backward = net.backward
+    label = "retained preactivations" if relu else "RGB gradient"
+    if relu:
+        saved = sum(net.b[f"c{i}_y"].size for i in range(len(CHANNELS)))
+        print("bytes saved without preactivations", saved)
 
     def with_rgb(*, input_grad):
         backward(input_grad=True)
@@ -68,7 +73,10 @@ def compare_rgb(net, x, y):
     try:
         for i in range(17):
             for mode in (list(times) if i % 2 else reversed(times)):
-                net.backward = with_rgb if mode == "with" else backward
+                if relu:
+                    net.capture_preactivations = mode == "with"
+                else:
+                    net.backward = with_rgb if mode == "with" else backward
                 start = time.perf_counter()
                 for _ in range(4):
                     net.train_step(x, y)
@@ -77,19 +85,23 @@ def compare_rgb(net, x, y):
                     times[mode].append((time.perf_counter() - start) * 250)
     finally:
         net.backward = backward
+        net.capture_preactivations = relu
     for mode, samples in times.items():
-        print(mode, "RGB gradient, ms/step p10/p50/p90",
+        print(mode, label, "ms/step p10/p50/p90",
               np.percentile(samples, [10, 50, 90]))
-    print("pairs faster without RGB gradient",
+    print("pairs faster without", label,
           int((np.asarray(times["with"]) > times["without"]).sum()), "/", len(times["with"]))
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--compare-rgb", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--compare-rgb", action="store_true")
+    group.add_argument("--compare-relu", action="store_true")
     args = parser.parse_args()
     n, size = 32, 224
-    net = StascanNet(4, batch=n, size=size, seed=1234)
+    net = StascanNet(4, batch=n, size=size, seed=1234,
+                     capture_preactivations=args.compare_relu)
     net.dev.sync()
     timed.dev = net.dev
     rng = np.random.RandomState(0)
@@ -100,8 +112,8 @@ def main():
     net.dev.sync()
     dev, b = net.dev, net.b
 
-    if args.compare_rgb:
-        compare_rgb(net, x, y)
+    if args.compare_rgb or args.compare_relu:
+        compare(net, x, y, relu=args.compare_relu)
         return
 
     print("phase")
@@ -130,7 +142,7 @@ def main():
         def f(i=i, cin=cin, cout=cout, h=h, w=w):
             enc = dev.create_command_encoder()
             cp = dev.pass_(enc)
-            dev.conv(cp, net._src(i), f"c{i}_w", f"c{i}_y",
+            dev.conv(cp, net._src(i), f"c{i}_w", f"c{i}_h",
                      (n, h, w, cin, cout, 3, 3), pad=1, scope=b)
             cp.end()
             dev.submit(enc)
@@ -146,7 +158,7 @@ def main():
         def f(i=i, cin=cin, cout=cout, h=h, w=w):
             enc = dev.create_command_encoder()
             cp = dev.pass_(enc)
-            dev.conv_bwd(cp, net._src(i), f"c{i}_w", f"c{i}_y",
+            dev.conv_bwd(cp, net._src(i), f"c{i}_w", f"c{i}_h",
                          f"c{i}_dx" if i else None,
                          f"c{i}_w_g", (n, h, w, cin, cout, 3, 3), pad=1,
                          scope=b)

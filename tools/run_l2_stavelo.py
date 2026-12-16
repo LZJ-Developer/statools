@@ -8,7 +8,11 @@ port's kernel, plus the numbers the tutorial *does* pin down structurally:
 `Cal_Spatial_Net` drops), 1,000 genes, 5.82 neighbours per cell, 1,000 epochs.
 The run prints all four; they match.
 
-    python tools/run_l2_stavelo.py [n_epochs] [n_genes]
+    python tools/run_l2_stavelo.py [n_epochs] [n_genes] [--seed=1234] [--checkpoints]
+
+The optional checkpoint probe compares post-update velocity directions with
+the final model. It excludes extra forward and read time, but synchronizes
+at each checkpoint. Use separate runs without it for timing.
 
 What the run reports is what the loss optimises (mean cosine of the predicted
 `ds`/`du` against the observed moments) and one property the loss does not
@@ -68,8 +72,13 @@ def prepare_layers(s, u, n_genes):
 def main(argv):
     epochs = int(argv[1]) if len(argv) > 1 else 1000
     n_genes = int(argv[2]) if len(argv) > 2 else 1000
+    checkpoints = {}
+    compare = "--checkpoints" in argv
+    seed = 1234
     dump = None
     for a in argv[1:]:
+        if a.startswith("--seed="):
+            seed = int(a.split("=", 1)[1])
         if a.startswith("--dump="):
             dump = a.split("=", 1)[1]
     adata = ad.read_h5ad(CASE)
@@ -139,15 +148,23 @@ def main(argv):
                  src=src, dst=dst)
         print(f"input -> {dump}")
 
+    probe_s = 0.0
     t0 = time.perf_counter()
     model = Veloc(x, src, dst, {"s": s_dense, "u": u_dense, "ds": ds, "du": du},
-                  dims=(s_dense.shape[1], 512, 30, 512), seed=1234)
+                  dims=(s_dense.shape[1], 512, 30, 512), seed=seed)
     for epoch in range(epochs):
         report = epoch in (0, 9, 99, epochs - 1)
         loss = model.step(report=report)
         if report:
             print(f"  epoch {epoch + 1:5d}  loss {loss:.4f}")
-    seconds = time.perf_counter() - t0
+        if compare and epoch + 1 in (100, 250, 500, 750) and epoch + 1 < epochs:
+            model.dev.sync()
+            start = time.perf_counter()
+            model.forward()
+            early = model.dev.read("ds", s_dense.shape)
+            checkpoints[epoch + 1] = (early, start - t0 - probe_s)
+            probe_s += time.perf_counter() - start
+    seconds = time.perf_counter() - t0 - probe_s
     model.forward()
     F = s_dense.shape[1]
     v = np.asarray(model.dev.read("ds", (n, F)))
@@ -162,6 +179,12 @@ def main(argv):
         nb = np.maximum(np.linalg.norm(b, axis=1), 1e-8)
         return (a * b).sum(1) / (na * nb)
 
+    for budget, (early, elapsed) in checkpoints.items():
+        agreement = cos_rows(early, v)
+        print(f"  {budget:4d} epochs ({elapsed:.2f}s), mean cos(ds, obs) "
+              f"{cos_rows(early, ds).mean():.4f}, cos(ds, final) "
+              f"mean {agreement.mean():.4f}, p10 {np.percentile(agreement, 10):.4f}, "
+              f"negative {np.mean(agreement < 0):.2%}")
     fit_ds = cos_rows(v, ds)
     fit_du = cos_rows(np.asarray(model.dev.read("du", (n, F))), du)
     # neighbours' mean velocity -- smoothness is not in the objective

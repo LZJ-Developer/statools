@@ -59,28 +59,37 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 """
 
 # dW of the 5-tap Conv1d: dW[co,ci,j] = sum_{b,l} dY[b,l,co] X[b,l+j-2,ci].
-# One thread per weight; the sum over spots and positions is inside it.
+# Split the existing four interleaved spot sums across four lanes per
+# weight. All lanes reach the barrier, including the last partial tile.
+# Keep the original (0 + 2) + (1 + 3) reduction order.
 CONVDW = HDR1 + r"""
 @group(0) @binding(0) var<uniform> p: P;   // a = n, b = L, c = Cin, d = Cout
 @group(0) @binding(1) var<storage, read> X: array<f32>;
 @group(0) @binding(2) var<storage, read> DY: array<f32>;
 @group(0) @binding(3) var<storage, read_write> O: array<f32>;
-@compute @workgroup_size(64)
+var<workgroup> parts: array<f32, 256>;
+@compute @workgroup_size(64, 4)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {
-  if (g.x >= p.d * p.c * 5u) { return; }
-  let j = g.x % 5u;
-  let ci = (g.x / 5u) % p.c;
-  let co = g.x / (5u * p.c);
-  var sums = vec4<f32>(0.0);
-  for (var b: u32 = 0u; b < p.a; b = b + 1u) {
-    for (var l: u32 = 0u; l < p.b; l = l + 1u) {
-      let m = i32(l) + i32(j) - 2;
-      if (m >= 0 && m < i32(p.b)) {
-        sums[b % 4u] = sums[b % 4u] + DY[(b * p.b + l) * p.d + co] * X[(b * p.b + u32(m)) * p.c + ci];
+  var acc = 0.0;
+  if (g.x < p.d * p.c * 5u) {
+    let j = g.x % 5u;
+    let ci = (g.x / 5u) % p.c;
+    let co = g.x / (5u * p.c);
+    for (var b: u32 = g.y; b < p.a; b = b + 4u) {
+      for (var l: u32 = 0u; l < p.b; l = l + 1u) {
+        let m = i32(l) + i32(j) - 2;
+        if (m >= 0 && m < i32(p.b)) {
+          acc = acc + DY[(b * p.b + l) * p.d + co] * X[(b * p.b + u32(m)) * p.c + ci];
+        }
       }
     }
   }
-  O[g.x] = (sums.x + sums.z) + (sums.y + sums.w) + 0.0;
+  let i = g.x % 64u;
+  parts[i + 64u * g.y] = acc;
+  workgroupBarrier();
+  if (g.y == 0u && g.x < p.d * p.c * 5u) {
+    O[g.x] = (parts[i] + parts[i + 128u]) + (parts[i + 64u] + parts[i + 192u]) + 0.0;
+  }
 }
 """
 

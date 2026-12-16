@@ -140,7 +140,7 @@ def _marker_stage(xs, src, dst, member_z, member_params, consensus, n_members,
         # The saliency backward reuses the encoder's forward activations, so
         # they must be the activations of these classifier weights and this
         # expression matrix -- not the ones training happened to leave behind.
-        ep.forward()
+        ep.forward(encoder_only=True)
         clf.forward_only(z)
         dx, logits = saliency(ep, clf)
         counts.append(np.bincount(logits.argmax(1), minlength=int(n_domains)))

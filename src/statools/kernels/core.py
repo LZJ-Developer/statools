@@ -246,6 +246,69 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>,
 }
 """
 
+# Small A.T @ B outputs leave very few 64x64 tiles. As in TensorFlow.js
+# WebGPU's matmul_reduce_webgpu.ts, reduce K within a workgroup. Here
+# eight adjacent rows share a group so A loads stay contiguous, and 32
+# lanes per row cooperate without atomics. Tail rows must reach every barrier.
+TN_REDUCE = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> A: array<f32>;
+@group(0) @binding(2) var<storage, read> B: array<f32>;
+@group(0) @binding(3) var<storage, read_write> C: array<f32>;
+var<workgroup> sums: array<f32, 256>;
+@compute @workgroup_size(8, 32)
+fn main(@builtin(global_invocation_id) g: vec3<u32>,
+        @builtin(local_invocation_index) i: u32) {
+  let m = g.x;
+  let n = g.z;
+  var v = 0.0;
+  if (m < p.a) {
+    for (var k = g.y; k < p.c; k += 32u) {
+      v += A[k * p.a + m] * B[k * p.b + n];
+    }
+  }
+  sums[i] = v;
+  for (var s = 128u; s >= 8u; s /= 2u) {
+    workgroupBarrier();
+    if (i < s) { sums[i] += sums[i + s]; }
+  }
+  if (i < 8u && m < p.a) {
+    let o = m * p.b + n;
+    C[o] += sums[i];
+  }
+}
+"""
+
+# Keep the same K order as the tiled GEMM for trajectory-sensitive graph
+# encoders. Each thread owns one output, with adjacent M rows reading
+# contiguous A values. Unrolling lets the device overlap independent loads.
+def _tn_ordered(unroll=64):
+    products = "\n".join(
+        f"    s += A[(k + {j}u) * p.a + m] * B[(k + {j}u) * p.b + n];"
+        for j in range(unroll))
+    return HDR + f"""
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> A: array<f32>;
+@group(0) @binding(2) var<storage, read> B: array<f32>;
+@group(0) @binding(3) var<storage, read_write> C: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {{
+  if (g.x >= p.a * p.b) {{ return; }}
+  let m = g.x % p.a;
+  let n = g.x / p.a;
+  var s = 0.0;
+  var k = 0u;
+  for (; k + {unroll}u <= p.c; k += {unroll}u) {{
+{products}
+  }}
+  for (; k < p.c; k++) {{
+    s += A[k * p.a + m] * B[k * p.b + n];
+  }}
+  C[m * p.b + n] += s;
+}}
+"""
+
+
 # The dW-shaped GEMM: C[M,N] = A^T @ B with A stored (K,M) row-major and B
 # (K,N) row-major -- i.e. the call `gemm` answers with A=(1, M), B=(N, 1), the
 # orientation of every `dW = X^T @ dH` in every port's backward. The generic
@@ -1039,6 +1102,20 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     if (i >= p.a) { break; }
     O[i] = O[i] + B[i % p.b];
     i = i + p.c;
+  }
+}
+"""
+
+# NHWC ReLU training can recover the gradient mask from the output.
+# Adding the bias in place keeps only one activation per conv layer.
+BIAS_RELU = HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> B: array<f32>;
+@group(0) @binding(2) var<storage, read_write> O: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  for (var i = g.x; i < p.a; i = i + p.c) {
+    O[i] = max(O[i] + B[i % p.b], 0.0);
   }
 }
 """
@@ -2536,6 +2613,7 @@ fn main() {
 
 SHADERS = {
     "srow": SROW, "wadd": WADD, "jstat": JSTAT,
+    "tn_reduce": TN_REDUCE, "tn_ordered": _tn_ordered(),
     "gemm": GEMM, "gemm_nn": GEMM_NN, "dw_gemm": DW_GEMM, "dw_reduce": DW_REDUCE, "elu": ELU, "elug": ELUG,
     "conv2d": _conv2d_block(4, 4), "conv_direct": CONV_DIRECT, "maxpool": MAXPOOL,
     "conv2d_r8c8": _conv2d_block(8, 8), "conv2d_r8c4": _conv2d_block(8, 4),
@@ -2553,6 +2631,7 @@ SHADERS = {
     "dxs": DXS, "dden": DDEN, "dukv": DUKV, "rank1": RANK1, "mse": MSE,
     "sq": SQ, "final": FINAL, "adam": ADAM, "sgd": SGD,
     "smaxb": SMAXB, "celoss": CELOSS, "smaxbb": SMAXBB,
+    "bias_relu": BIAS_RELU,
     "bias": BIAS, "colsum": COLSUM, "colsum_v": COLSUM_V, "mul": MUL, "sumv": SUMV, "vadd": VADD, "tri": TRI, "rsum": RSUM, "splus": SPLUS, "cosg": COSG, "split": SPLIT, "head": HEAD,
 }
 
@@ -2845,6 +2924,23 @@ class Device:
         self.dispatch(cp, "gemm", [a, b, c],
                       U(M, N, K, acc, A[0], A[1], B[0], B[1]),
                       ((N + 63) // 64, (M + 63) // 64), scope=scope)
+
+    def tn_grad(self, cp, a, b, c, M, N, K, scope=None, *, ordered=False):
+        """Accumulate C += A.T @ B for row-major (K,M) and (K,N) inputs.
+
+        Long, narrow gradients use either a tree reduction or the original
+        K order. Other shapes use the generic tiled kernel.
+        """
+        if K >= 2048 and M * N <= 16384:
+            if ordered:
+                self.dispatch(cp, "tn_ordered", [a, b, c], U(M, N, K),
+                              (M * N + 63) // 64, scope=scope)
+                return
+            self.dispatch(cp, "tn_reduce", [a, b, c], U(M, N, K),
+                          ((M + 7) // 8, 1, N), scope=scope)
+        else:
+            self.gemm(cp, a, b, c, M, N, K, A=(1, M), B=(N, 1), acc=1,
+                      scope=scope)
 
     # The chunk length ``dw_gemm`` splits the contraction into. Measured, at
     # M=N=512 / K=32,340 against the generic kernel in the same rounds: chunk

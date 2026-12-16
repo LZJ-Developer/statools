@@ -403,13 +403,10 @@ Two controls make the comparison readable:
 | final bpr (epoch 500) | 0.153454 | **0.155355** (reseed: 0.155233) |
 | gate states | 11 | 11 |
 | last gate mean / coverage / receiver | 0.1047 / 0.8557 / 0.1047 | 0.1038 / 0.8557 / 0.1046 |
-| wall, 500 epochs | 2 659.8 s | 1 958.5 s |
 | domains, K=16 | — | ARI 0.5479 (reseed 0.6037) |
 
-The wall-clock ratio is **not** evidence about the port: the shipped run is an
-RTX 3090 and this one an RTX 5090. The same-card baseline is
-`tools/run_torch_seareg.py`, our transcription of the objective; on one card the
-kernel is 3.9-4.1x faster per optimizer step across T1-T5.
+See the [performance table](report-2026-12-03.md#五移植前后性能对照)
+for the T6 cross-device run and the T1–T5 same-device comparison.
 
 **The domain number is a measurement against the proposed bar, and it does not
 pass it.** ARI 0.5479 against the shipped labels is below the 0.8 proposed for

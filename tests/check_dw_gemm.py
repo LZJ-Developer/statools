@@ -163,6 +163,27 @@ def main():
     worst = max(worst, 0.0 if same else 99.0)
     worst = max(worst, report("M=18 answer", new, ref64(a, b), BAR))
 
+    # Small TN gradients, including the partial eight-row tile, nonzero
+    # accumulators, odd K, and the generic fallback on both boundaries.
+    for K, M, N in [(2047, 17, 1), (2048, 17, 1), (3639, 512, 30),
+                    (3639, 30, 512), (2049, 32, 512), (2049, 33, 512)]:
+        a = rng.randn(K, M).astype(np.float32)
+        b = rng.randn(K, N).astype(np.float32)
+        c0 = rng.randn(M, N).astype(np.float32)
+        for ordered in (False, True):
+            scope = {"a": dev.up(a), "b": dev.up(b), "c": dev.up(c0)}
+            enc = dev.create_command_encoder()
+            cp = dev.pass_(enc)
+            dev.tn_grad(cp, "a", "b", "c", M, N, K, scope=scope, ordered=ordered)
+            cp.end()
+            dev.submit(enc)
+            got = dev.read("c", (M, N), scope)
+            worst = max(worst, report(f"tn_grad {K}x{M}x{N} ordered={ordered}",
+                                      got, ref64(a, b, c0), BAR))
+            if ordered:
+                old = run_gemm(dev, a, b, M, N, K, acc=1, c0=c0)
+                np.testing.assert_array_equal(got, old)
+
     # --- an undersized operand is a layout that would compute quietly
     s = {"a": dev.up(a), "b": dev.up(b), "c": dev.buf((64, 64))}
     try:

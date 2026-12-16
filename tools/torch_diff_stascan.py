@@ -260,7 +260,8 @@ def side_port(out_path):
         mask = (np.random.RandomState(SEED_MASK).random_sample(
             (N, HIDDEN)) < (1.0 - P_DROP)).astype(np.float32)
 
-        model = StascanNet(N_CLASS, batch=N, size=size, seed=SEED_MODEL, dev=dev)
+        model = StascanNet(N_CLASS, batch=N, size=size, seed=SEED_MODEL, dev=dev,
+                           capture_preactivations=True)
         if (model.lr, model.mu, model.p_drop) != (LR, MOMENTUM, P_DROP):
             raise SystemExit(f"the port's defaults moved: {model.lr}, "
                              f"{model.mu}, {model.p_drop}")

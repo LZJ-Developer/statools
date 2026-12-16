@@ -206,17 +206,14 @@ class Stax:
                      U(n, 0, 0), n)
         dev.dispatch(cp, "gsum", [f"{tag}_du", "ss", "es", "idx", f"{tag}_dus"],
                      U(n, 1, 0), n)
-        dev.gemm(cp, f"{tag}_xp", f"{tag}_dus", f"{tag}_g_al", d, 1, n,
-                 A=(1, d), B=(1, 1), acc=1)
-        dev.gemm(cp, f"{tag}_xp", f"{tag}_dud", f"{tag}_g_ar", d, 1, n,
-                 A=(1, d), B=(1, 1), acc=1)
+        dev.tn_grad(cp, f"{tag}_xp", f"{tag}_dus", f"{tag}_g_al", d, 1, n)
+        dev.tn_grad(cp, f"{tag}_xp", f"{tag}_dud", f"{tag}_g_ar", d, 1, n)
         dev.dispatch(cp, "rank1", [f"{tag}_dus", f"{tag}_al", f"{tag}_dxp"],
                      U(n, d), n)
         dev.dispatch(cp, "rank1", [f"{tag}_dud", f"{tag}_ar", f"{tag}_dxp"],
                      U(n, d), n)
         dev.dispatch(cp, "colsum", [g, f"{tag}_g_b"], U(n, d), d)
-        dev.gemm(cp, L["xin"], f"{tag}_dxp", f"{tag}_g_W", k, d, n,
-                 A=(1, k), B=(d, 1), acc=1)
+        dev.tn_grad(cp, L["xin"], f"{tag}_dxp", f"{tag}_g_W", k, d, n)
         if dxin is not None:
             dev.gemm(cp, f"{tag}_dxp", f"{tag}_W", dxin, n, k, d,
                      A=(d, 1), B=(1, d), acc=1)
