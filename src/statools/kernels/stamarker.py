@@ -6,8 +6,8 @@ score instead of ``sigmoid`` -- ``Epoch(..., activation="leaky")``. What is
 specific to stamarker is here.
 
 The classifier is a stack of plain ``nn.Linear`` layers, **no activation
-between them**, and its loss has two modes. ``loss="batch"`` is upstream's and
-the default:
+between them**, and its loss has two modes. ``loss="batch"`` is the upstream
+compatibility path. The public marker stage passes its loss explicitly:
 
 * ``softmax(dim=0)`` -- down the batch axis, not the class axis;
 * that probability matrix is handed to ``F.cross_entropy``, which treats its

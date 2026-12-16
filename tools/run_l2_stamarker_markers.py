@@ -41,7 +41,7 @@ training uses all spots, while upstream holds out 10%, so the marker lists are
 not expected to match upstream's table gene for gene -- they are scored against
 truth, which is the comparison this driver exists to make.
 
-    python tools/run_l2_stamarker_markers.py [--members 5] [--epochs 400]
+    python tools/run_l2_stamarker_markers.py [--section 151507] [--members 5] [--epochs 400]
                                            [--marker-epochs 300] [--out m.json]
 """
 from __future__ import annotations
@@ -59,8 +59,6 @@ from sklearn.metrics import adjusted_rand_score
 from statools import prep
 from statools import stamarker as run_stamarker
 
-SPOTS = data("dlpfc/DLPFC_151507.h5ad")
-TRUTH = data("tutorial/stagate/Data/DLPFC_annotations/151507_truth.txt")
 N_DOMAINS = 7
 N_HVG = 3000
 TOP = 20
@@ -184,20 +182,24 @@ def evaluate(res, matrix, truth_all, labelled, names, top=TOP):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
+    ap.add_argument("--section", type=int, default=151507, help="DLPFC section ID")
     ap.add_argument("--members", type=int, default=5)
     ap.add_argument("--epochs", type=int, default=400)
     ap.add_argument("--marker-epochs", type=int, default=300)
     ap.add_argument("--out", default=None, help="write the metrics as JSON")
     args = ap.parse_args(argv)
 
-    adata = ad.read_h5ad(SPOTS)
+    adata = ad.read_h5ad(data(f"dlpfc/DLPFC_{args.section}.h5ad"))
     x = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
     x = np.asarray(x, np.float32)
     coords = np.asarray(adata.obsm["spatial"])
     names = np.asarray(adata.var_names, str)
-    truth = truth_labels(TRUTH, list(adata.obs_names))
+    truth_file = data(f"tutorial/stagate/Data/DLPFC_annotations/{args.section}_truth.txt")
+    truth = truth_labels(truth_file, list(adata.obs_names))
     labelled = truth != ""
-    print(f"{x.shape[0]} spots x {x.shape[1]} genes, {labelled.sum()} labelled, "
+    if len(np.unique(truth[labelled])) != N_DOMAINS:
+        raise ValueError("This comparison requires seven labelled layers including WM")
+    print(f"{args.section}: {x.shape[0]} spots x {x.shape[1]} genes, {labelled.sum()} labelled, "
           f"{len(np.unique(truth[labelled]))} layers, "
           f"{args.members} members, {args.epochs} autoencoder + "
           f"{args.marker_epochs} marker epochs")
@@ -236,6 +238,8 @@ def main(argv=None):
               + " | ".join(str(row) for row in metrics[loss]["argmax"]["per_member"]))
 
     ari = adjusted_rand_score(results["batch"].labels, results["class"].labels)
+    if ari != 1.0:
+        raise RuntimeError(f"domain partition changed between losses (ARI {ari})")
     nb, nc = metrics["batch"]["means"], metrics["class"]["means"]
     print(f"\nbatched domains across the two losses: ARI {ari:.4f}")
     print(f"{'loss':<6} {'AUC':>6} {'rec@20':>6} {'prec':>6} {'lift':>6} "
@@ -252,14 +256,15 @@ def main(argv=None):
 
     if args.out:
         payload = {
-            "about": ("stamarker marker half on DLPFC 151507: per-domain AUC, "
+            "about": (f"stamarker marker half on DLPFC {args.section}: per-domain AUC, "
                       "recall@20, precision, lift and own-vs-other specificity "
                       "against truth-derived top-20 layer markers, for "
                       "marker_loss batch and class"),
             "command": ("python tools/run_l2_stamarker_markers.py "
-                        f"--members {args.members} --epochs {args.epochs} "
+                        f"--section {args.section} --members {args.members} --epochs {args.epochs} "
                         f"--marker-epochs {args.marker_epochs}"),
             "protocol": {
+                "section": args.section,
                 "spots": int(x.shape[0]), "labelled": int(labelled.sum()),
                 "n_domains": N_DOMAINS, "members": args.members,
                 "epochs": args.epochs, "marker_epochs": args.marker_epochs,

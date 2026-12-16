@@ -35,10 +35,9 @@ def _marker_loss_rule(marker_loss) -> str:
     reader comparing two records needs to tell the authors' composition from
     the deviation even when neither call named the parameter.
     """
-    return ("upstream's batch-axis softmax (the authors' table collapses)"
+    return ("upstream batch-axis softmax followed by cross-entropy"
             if marker_loss == "batch" else
-            "class-axis cross-entropy, a deviation that keeps the classifier "
-            "from collapsing")
+            "class-axis cross-entropy on raw logits")
 
 
 def _params_record(spatial_key, n_domains, n_members, n_epochs, n_hvg,

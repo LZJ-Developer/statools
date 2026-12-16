@@ -354,11 +354,10 @@ def test_the_marker_loss_rule_names_the_loss_not_the_default():
                             42, "mclust_eee", 2871, 300, 1.5, "class")
     assert batch["marker_loss"] == {
         "value": "batch",
-        "rule": "upstream's batch-axis softmax (the authors' table collapses)"}
+        "rule": "upstream batch-axis softmax followed by cross-entropy"}
     assert class_["marker_loss"] == {
         "value": "class",
-        "rule": "class-axis cross-entropy, a deviation that keeps the "
-                "classifier from collapsing"}
+        "rule": "class-axis cross-entropy on raw logits"}
 
 
 def test_the_entry_point_refuses_an_unknown_marker_loss_before_any_device():
@@ -372,7 +371,7 @@ def test_the_entry_point_refuses_an_unknown_marker_loss_before_any_device():
         assert exc.code == "invalid_clustering_method"
         assert "marker_loss" in exc.message
         assert "'batch'" in exc.fix and "'class'" in exc.fix
-        assert exc.retry_with == {"marker_loss": "batch"}
+        assert exc.retry_with == {"marker_loss": "class"}
     else:
         raise AssertionError("an unknown marker loss was accepted")
 
@@ -395,7 +394,7 @@ def test_the_entry_point_is_registered_with_the_l2_defaults():
     assert params["n_marker_epochs"]["default"] == 300
     # The marker loss is a fork with upstream's side as the default, so the
     # parameter cannot silently change what a run means.
-    assert params["marker_loss"]["default"] == "batch"
+    assert params["marker_loss"]["default"] == "class"
     assert params["marker_loss"]["enum"] == ["batch", "class"]
     assert params["radius"]["basis"]["kind"] == "scale"
     assert params["n_domains"]["basis"]["kind"] == "claim"

@@ -211,24 +211,18 @@ def stamarker(
             "the tutorial's Human-DLPFC notebook uses alpha=1.5",
             "upstream utils.select_svgs defaults to alpha=1.5"]})] = MARKER_ALPHA,
     marker_loss: Annotated[str, Param(
-        description="The marker classifier's loss. 'batch' is upstream's: a "
-                    "softmax down the batch axis, then a class-axis "
-                    "cross-entropy on that probability matrix. It collapses -- "
-                    "the classifier predicts one class for nearly every spot, "
-                    "so the authors' marker table lists the same genes for "
-                    "every domain. 'class' feeds the logits straight to a "
-                    "class-axis cross-entropy, the standard classifier head; it "
-                    "is a deviation from upstream that keeps the classifier "
-                    "from collapsing. The default is upstream's, so a run that "
-                    "does not name the loss stays comparable to the authors'.",
+        description="Default 'class' applies class-axis cross-entropy to "
+                    "logits. Use 'batch' to reproduce the upstream softmax "
+                    "along the batch axis before cross-entropy. Check the "
+                    "argmax counts for classifier collapse.",
         choices=("batch", "class"),
         basis={"kind": "claim", "evidence": [
             ("upstream stamarker/models.py feeds "
              "F.cross_entropy(StackMLPModule's softmax(dim=0) score, y); the "
              "authors' table lists the same genes for every domain"),
             ("tools/run_l2_stamarker_markers.py scores both losses on DLPFC "
-             "151507 at the tutorial's 300 classifier epochs, against "
-             "truth-derived layer markers")]})] = "batch",
+             "151507 and 151673 at 300 classifier epochs, against "
+             "truth-derived layer markers")]})] = "class",
     truth_key: Annotated[str | None, Param(
         description="obs column (or dict key) with one label per spot. When "
                     "present, the summary reports every member's ARI and the "
@@ -296,18 +290,12 @@ def stamarker(
     the domains. With ``n_marker_epochs=0`` the domain half still runs and the
     marker half is absent, not silently replaced.
 
-    The classifier's loss is a real fork, because the authors' is degenerate.
-    ``marker_loss="batch"`` (the default) is upstream's composition -- a
-    softmax down the batch axis, then a class-axis cross-entropy on that
-    probability matrix. Its classifier predicts one class for nearly every
-    spot, so every domain's gradient is the same and the authors' table lists
-    the same genes for every domain. ``marker_loss="class"`` feeds the logits
-    straight to a class-axis cross-entropy, the standard classifier head: a
-    deviation from upstream, and the reading under which the marker list can
-    distinguish the domains. The default is unchanged, so a run that does not
-    name the loss stays comparable to the authors'; the summary and the record
-    say which one produced the table, and the summary carries the classifier's
-    argmax class counts next to it as the collapse check.
+    The default ``marker_loss="class"`` applies cross-entropy directly to
+    logits. This deviation reduced classifier collapse on DLPFC 151507 and
+    151673. Individual layers can lose marker recall. Use ``marker_loss="batch"``
+    to replay the upstream batch-axis softmax followed by cross-entropy.
+    The loss affects marker ranking after domain assignment. Inspect the
+    per-member argmax counts in the summary and the loss in the run record.
 
     >>> import numpy as np
     >>> rng = np.random.RandomState(0)
@@ -346,7 +334,7 @@ def stamarker(
             f"{', '.join(LOSSES)}",
             fix="pass marker_loss='batch' for the authors' loss, or "
                 "marker_loss='class' for the class-axis cross-entropy",
-            retry_with={"marker_loss": "batch"},
+            retry_with={"marker_loss": "class"},
         )
 
     x, coords, target, n_vars, gene_names, truth = _read_input(

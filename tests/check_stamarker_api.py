@@ -6,7 +6,7 @@ The kernels are held against their float64 references by
 question: can this be used, and does its contract say what it does?
 
 The marker loss is the reason this file now exists: ``marker_loss`` is a fork
-with two admissible values, upstream's ``"batch"`` as the default, and a
+with two admissible values, ``"class"`` as the default, and a
 record rule per value. The checks here pin the emitted schema (enum, default,
 basis), the refusal of an unknown value before any device work, and that a run
 of each loss completes, writes its loss and the classifier's argmax counts
@@ -52,12 +52,10 @@ TYPES = {"spatial_key": "str", "n_domains": "int", "n_members": "int",
 DEFAULTS = {"n_domains": 7, "n_members": 5, "radius": None, "n_epochs": 400,
             "n_hvg": 3000, "hvg_flavor": "seurat", "seed": 42,
             "cluster": "mclust_eee", "n_marker_epochs": 300,
-            "marker_alpha": 1.5, "marker_loss": "batch", "truth_key": None}
+            "marker_alpha": 1.5, "marker_loss": "class", "truth_key": None}
 
-LOSSES = {"batch": "upstream's batch-axis softmax (the authors' table "
-                   "collapses)",
-          "class": "class-axis cross-entropy, a deviation that keeps the "
-                   "classifier from collapsing"}
+LOSSES = {"batch": "upstream batch-axis softmax followed by cross-entropy",
+          "class": "class-axis cross-entropy on raw logits"}
 
 
 class Verdict:
@@ -129,7 +127,7 @@ def check_schema(V):
     doc = inspect.getdoc(stamarker) or ""
     V.claim("docstring carries Use when / Not for / Writes / an example",
             all(s in doc for s in ("Use when", "Not for", "Writes", ">>>")))
-    V.claim("docstring states the loss fork and keeps upstream as the default",
+    V.claim("docstring states the loss fork and describes the class default",
             "marker_loss" in doc and "deviation" in doc
             and "collapse" in doc)
     registered = schema("stamarker")
@@ -143,8 +141,8 @@ def check_marker_loss_schema(V):
     loss = params["marker_loss"]
     V.claim("marker_loss has exactly two values, upstream's first",
             loss["enum"] == ["batch", "class"], loss.get("enum"))
-    V.claim("the default is upstream's 'batch', so an unnamed run is comparable",
-            loss["default"] == "batch", loss.get("default"))
+    V.claim("the default applies cross-entropy directly to logits",
+            loss["default"] == "class", loss.get("default"))
     V.claim("the basis is a claim with its evidence",
             loss["basis"]["kind"] == "claim" and loss["basis"]["evidence"],
             loss.get("basis"))
@@ -180,8 +178,8 @@ def check_marker_loss_refusal(V):
                 "marker_loss='ce'" in exc.message
                 and "'batch'" in exc.fix and "'class'" in exc.fix,
                 (exc.message, exc.fix))
-        V.claim("the repair is upstream's default",
-                exc.retry_with == {"marker_loss": "batch"}, exc.retry_with)
+        V.claim("the repair uses the public default",
+                exc.retry_with == {"marker_loss": "class"}, exc.retry_with)
     except Exception as exc:  # noqa: BLE001 - any other failure is the finding
         V.claim("an unknown marker loss is refused before any device work",
                 False, f"{type(exc).__name__}: {exc}")
@@ -273,7 +271,7 @@ def check_in_place(V, truth):
     data, _truth = fixture()
     adata = Fake(data["x"], data["coords"])
     out = stamarker(adata, n_domains=3, n_members=1, n_epochs=10, n_hvg=500,
-                    n_marker_epochs=5, marker_alpha=0.0, marker_loss="class",
+                    n_marker_epochs=5, marker_alpha=0.0,
                     cluster=lambda z, k: truth, cluster_name="test_truth")
     V.claim("the object form writes into the object and returns it",
             out is adata)
