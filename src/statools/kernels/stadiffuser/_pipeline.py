@@ -28,7 +28,9 @@ RADIUS = 150
 # The authors' NeighborLoader fanout (scripts/main.py:218, 321; dataset.py:60):
 # five in-neighbours at the first hop, three at the second.
 NEIGHBORS = (5, 3)
-def _sampling_plan(steps):
+
+
+def _sampling_plan(steps, sampler="ddpm"):
     """``(timesteps, previous_timesteps)``: the scheduler's own lists.
 
     ``set_timesteps`` starts at ``1000 - 1000//n`` and descends by
@@ -37,6 +39,9 @@ def _sampling_plan(steps):
     """
     from statools.kernels.stadiffuser import prev_timestep, set_timesteps
 
+    if sampler == "ddim":
+        ts = (np.rint(np.arange(steps, 0, -1) * (1000.0 / steps)).astype(int) - 1).tolist()
+        return ts, ts[1:] + [-1]
     ts = set_timesteps(int(steps))
     return ts, [prev_timestep(t, int(steps)) for t in ts]
 
@@ -138,8 +143,8 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
 
     The batched path keeps the weights and both Adam moments on the device and
     hands the buffers to the next batch's model (``Autoencoder(shared=...)``):
-    only the subgraph-sized buffers are rebuilt, and nothing is read back until
-    the end. That is ADR 0010's resident-parameter fix; the measured effect is
+    only the subgraph-sized buffers are rebuilt. Each step reads loss, norm
+    and clipping statistics. That is ADR 0010's resident-parameter fix; the measured effect is
     in ``docs/acceptance.md``.
     """
     from statools.kernels.stadiffuser import Autoencoder, init_ae_weights
@@ -177,7 +182,7 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
             epoch_losses.append(float(ae.train_step(xb)[0]))
             # the weights and both Adam moments stay on the device and are
             # handed to the next batch's model; only the subgraph-sized
-            # buffers are rebuilt, and nothing is read back until the end
+            # buffers are rebuilt. Only step statistics are read back.
             shared = ae.shared_buffers()
             ae.release(keep_buffers=shared)
         losses.append(float(np.mean(epoch_losses)))
@@ -190,7 +195,7 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
 
 
 def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
-                    src=None, dst=None):
+                    src=None, dst=None, denoiser="unet"):
     """``(trainer, losses, predict_zero, weights)``: ``train_denoiser``'s loop.
 
     One timestep per spot and the noise are drawn here, not in the kernel:
@@ -205,6 +210,9 @@ def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
     The cosine schedule then runs over steps, the only axis this entry has.
     """
     from statools.kernels.stadiffuser import Train, init_weights
+    if denoiser == "mlp256":
+        from statools.kernels.stadiffuser._mlp import MLPTrain as Train
+        from statools.kernels.stadiffuser._mlp import init_mlp as init_weights
 
     n = int(latent.shape[0])
     w = init_weights(rng)
@@ -246,8 +254,8 @@ def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
 
 
 
-def _sample(train, n, seed, steps):
-    """Run the DDPM from N(0, 1) at every spot and return the sampled latent.
+def _sample(train, n, seed, steps, sampler="ddpm"):
+    """Run the selected schedule from N(0, 1) at every spot and return the sampled latent.
 
     The noise stream is seeded with ``seed`` afresh rather than continuing the
     training stream: the sampled slice then does not change when the training
@@ -255,10 +263,10 @@ def _sample(train, n, seed, steps):
     this draw; the kernel's sampler is what ``tests/check_stadiffuser.py``
     holds to the vendors' trajectory.
     """
-    ts, prevs = _sampling_plan(steps)
+    ts, prevs = _sampling_plan(steps, sampler)
     rng = np.random.RandomState(int(seed))
     train.set_x(rng.randn(n, LATENT).astype(np.float32))
     zs = (None if t == 0 else rng.randn(n * LATENT).astype(np.float32)
           for t in ts)
-    train.run(ts, prevs, zs, record=False)
+    train.run(ts, prevs, zs, record=False, sampler=sampler)
     return np.asarray(train.read("x", (n, LATENT)), np.float32)

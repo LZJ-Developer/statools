@@ -2,7 +2,7 @@
 
 ## Use when
 - The user asks to simulate another slice of the same tissue at the
-  same coordinates: the DDPM samples a latent per spot and the
+  same coordinates: the denoiser samples a latent per spot and the
   autoencoder decodes it into expression.
 - The user wants the autoencoder's latent and reconstruction alongside
   the generated slice, and the denoiser's noise-prediction loss, to
@@ -11,8 +11,10 @@
   real latent is returned next to the sampled one for that comparison.
 - The user wants a draw at coordinates the models did not see -- a new
   slice, a denser grid, an oblique section through a stack: pass
-  `sample_coords`. A three-column `coords` uses upstream's
-  `sinusoidal3d` conditioning, so the stack's z enters the model.
+  `sample_coords`. Training and query share one origin and axis
+  scales. Use commensurate XYZ units for the radius graph. The default
+  uses sinusoidal codes. Experimental mlp256 supports continuous
+  coordinates and either sampler. Both models use direct SpaAE latents.
 
 ## Not for
 - Denoising the measured spots: the sample is a fresh draw at the input
@@ -24,9 +26,9 @@
   coordinates and reports a p-value.
 - A section far larger than 3,431 spots: the autoencoder's attention
   is still dense over spots (n x n buffers), so memory grows
-  quadratically and upstream's mini-batch path is not part of this
-  entry. A 3-D stack is supported as long as its whole spot count
-  stays inside that budget.
+  quadratically even with neighbor batches during training.
+- Isolated query points. Provide a graph with median degree 2 to 30
+  and no isolated points. Predictions depend on the query neighborhood.
 
 ## Writes
 - `data.obsm['STADIFFUSER']`: the `(n_spots, 32)` sampled latent.
@@ -90,13 +92,16 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 **The input must carry**
 
 - raw counts (refused as `invalid_data_type`)
-- coordinates (refused as `missing_spatial`)
+- coordinates in a shared frame (refused as `missing_spatial`)
+- compatible sampler and conditioning (refused as `invalid_experiment`)
+- valid scales and positional codes (refused as `coordinate_frame_mismatch`)
+- supported radius graph for each draw (refused as `empty_graph`)
 
 **A wrong answer looks like**
 
 - an autoencoder read out at 30 epochs (per-gene Pearson 0.005) is still falling; the loss at the readout epoch says so
 
-**Cost.** GPU; 30 autoencoder epochs + 100 denoiser steps + sampling take 218.7 s at 3,431 spots (RTX 5090)
+**Cost.** GPU. Historical U-Net tutorial run took 218.7 s at 3,431 spots (RTX 5090). A query adds a second draw. Experimental MLP and DDIM require separate validation.
 
 **Parity with upstream.** `close` -- reconstruction 0.111 vs the authors' rerun 0.100; the radius graph is edge-identical (docs/acceptance.md, STADiffuser row).
 
@@ -109,8 +114,11 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 | `radius` | int | `150` | 1 .. 1000 | Radius-graph cutoff in coordinate units. The default is the tutorial's rad_cutoff=150 on Visium pixels, where the L2 run's graph is edge-for-edge identical to the tutorial's uns['spatial_net']; on another platform 150 may be the wrong unit and the graph is refused with a radius measured on this slice instead. |
 | `n_epochs` | int | `30` | 10 .. 5000 | Autoencoder epochs. The default is the L2 driver's tracer (30), whose measured reconstruction is 0.005; the row's 0.111 is at 2,000 epochs, so raise this for a usable latent rather than reading the default as a quality number. |
 | `batch_size` | int | None | None | 1 .. 100000 | Seed spots per training batch. None runs one step over the whole slice per epoch, the L2 driver's protocol and the setting the 0.111 reconstruction row was measured with. An int follows the authors' NeighborLoader: each epoch walks the slice once in batches of this many seed spots, each seed followed by up to 5 then 3 incoming neighbours, one step per sampled subgraph and a cosine learning-rate schedule over the epochs. The authors' cli default is 64. |
-| `n_denoise_steps` | int | `100` | 1 .. 5000 | Training batches for the denoiser, one batch per step (all spots). 100 is the L2 driver's measured budget; the authors' cli runs 1,000 epochs of NeighborLoader batches. |
-| `n_sampling_steps` | int | `1000` | 10 .. 1000 | DDPM steps used to sample the latent. 1000 is the tutorial's DDPMScheduler; a shorter value calls set_timesteps, which applies the denoiser at larger jumps than it was trained for, so it is a different trajectory rather than a prefix of the 1000-step one. |
+| `n_denoise_steps` | int | `100` | 1 .. 5000 | Training batches for the denoiser, one batch per step (full or neighbor batch). 100 is the L2 driver's measured budget; the authors' cli runs 1,000 epochs of NeighborLoader batches. |
+| `denoiser` | str | `unet` | unet, mlp256 | Original U-Net or experimental four-block conditional MLP. |
+| `conditioning` | str | `quantized` | quantized, continuous | Quantized training frame or MLP-only continuous XY(Z) scaled by training ranges. Continuous ignores divisors. |
+| `sampler` | str | `ddpm` | ddpm, ddim | DDPM uses leading steps. Experimental DDIM uses a trailing grid, eta=1 and epsilon recomputed after clipping. |
+| `n_sampling_steps` | int | `1000` | 10 .. 1000 | Reverse steps used to sample the latent. 1000 is the tutorial's DDPM default. Short DDPM calls set_timesteps, which applies the denoiser at larger jumps than it was trained for, so it is a different trajectory rather than a prefix of the 1000-step one. |
 | `n_hvg` | int | `3000` | 500 .. 10000 | Genes the autoencoder, the denoiser and the sampled matrix cover; clamped to the input's gene count. Columns outside this set are not modelled. |
 | `hvg_flavor` | str | `seurat` | seurat, seurat_v3 | 'seurat' ranks normalised variance and needs only numpy; 'seurat_v3' ranks raw counts with scanpy's LOESS and needs statools[prep]. The L2 row was measured with 'seurat'. |
 | `division` | float | `125.0` | 1.0 .. 10000.0 | Divisor that turns coordinates into the denoiser's positional codes: q = round((coord - per-axis min) / division), which must stay inside the 1000-row table. The default is the tutorial's value on Visium pixels; another unit is refused with a division measured on this slice. |

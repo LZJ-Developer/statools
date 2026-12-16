@@ -91,7 +91,7 @@ def _batch_rule(batch_size) -> str:
 def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_code,
                    n_epochs, ae_losses, recon_pearson, n_denoise_steps,
                    denoise_losses, predict_zero, n_sampling_steps, n_hvg,
-                   hvg_flavor, selected_hvgs, seed, batch_size) -> dict:
+                   hvg_flavor, selected_hvgs, seed, batch_size, sampler="ddpm") -> dict:
     """The params half of the record, each value next to the rule behind it.
 
     The evidence carried next to each budget is what was measured *in this run*,
@@ -117,7 +117,7 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
              "median_degree": float(graph_stats["median_degree"])}),
         "division": _record.param(
             float(division), _division_rule(stadiffuser, division),
-            {"max_code": int(max_code), "pos_enc_rows": POS_ENC_ROWS}),
+            {"max_code": max_code, "pos_enc_rows": POS_ENC_ROWS}),
         "n_epochs": _record.param(int(n_epochs), _epochs_rule(stadiffuser, n_epochs), ae),
         "batch_size": _record.param(
             None if batch_size is None else int(batch_size),
@@ -125,8 +125,8 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
         "n_denoise_steps": _record.param(
             int(n_denoise_steps), _denoise_rule(stadiffuser, n_denoise_steps), dn),
         "n_sampling_steps": _record.param(
-            int(n_sampling_steps), _sample_rule(stadiffuser, n_sampling_steps),
-            {"schedule": "DDPMScheduler.set_timesteps"}),
+            int(n_sampling_steps), _sample_rule(stadiffuser, n_sampling_steps) if sampler == "ddpm" else "DDIM trailing",
+            {"schedule": schedule_name(sampler)}),
         "n_hvg": _record.param(
             int(n_hvg), _record.rule_for(stadiffuser, "n_hvg", n_hvg),
             {"selected": int(selected_hvgs)}),
@@ -150,7 +150,12 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
     }
 
 
-def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
+def schedule_name(sampler):
+    return ("DDPMScheduler.set_timesteps" if sampler == "ddpm" else
+            "DDIM trailing, eta=1, clipped epsilon recomputed, alpha_final=1")
+
+
+def report(stadiffuser, sampler, denoiser, conditioning, dev, t0, x, coords, xs, src, degree, median_degree,
         n, k, batch_size, radius_used, n_epochs, ae_losses, denoise_losses,
         n_denoise_steps, predict_zero, n_sampling_steps, seed, spatial_key,
         division, spatial_stats, z_division, n_hvg, hvg_flavor, query,
@@ -195,7 +200,7 @@ def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
         },
         "sampling": {
             "steps": int(n_sampling_steps),
-            "schedule": "DDPMScheduler.set_timesteps",
+            "schedule": schedule_name(sampler),
             "initial": "N(0, 1) at every spot",
             "seed": int(seed),
         },
@@ -214,9 +219,7 @@ def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
             "latent": "model-inferred (SpaAE encoder)",
             "recon": "model-inferred (SpaAE decoder); the Pearson is an "
                      "in-sample reconstruction readout, not a held-out score",
-            "sampled_latent": "model-inferred (DDPM sampler); the sampler is "
-                              "diff-checked against the vendors' trajectory, "
-                              "its output quality is not measured",
+            "sampled_latent": f"model-inferred ({sampler.upper()}, direct SpaAE latent)",
             "sampled": "model-inferred (decoded fresh draw; not a denoised "
                        "copy of the measured spots)",
         },
@@ -226,31 +229,37 @@ def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
     # beside them, and ``provenance['params']`` is the same table projected
     # back to its values.
     params = _params_record(
-        stadiffuser,         spatial_key, radius_used, graph_stats, division,
-        spatial_stats["max_code"], n_epochs, ae_losses, pearson,
+        stadiffuser, spatial_key, radius_used, graph_stats, division,
+        spatial_stats.get("max_code"), n_epochs, ae_losses, pearson,
         n_denoise_steps, denoise_losses, predict_zero, n_sampling_steps,
-        n_hvg, hvg_flavor, k, seed, batch_size)
+        n_hvg, hvg_flavor, k, seed, batch_size, sampler)
+    if denoiser == "mlp256":
+        params["model"]["value"]["denoiser"] = {
+            "width": 256, "blocks": 4, "spatial": 64, "time": 16, "sample_size": 32,
+            "lr": LR, "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP, "timesteps": 1000}
+        params["model"]["rule"] = "experimental conditional MLP, direct SpaAE latent"
+    for name, value in (("denoiser", denoiser), ("conditioning", conditioning)):
+        params[name] = _record.param(value, _record.rule_for(stadiffuser, name, value))
+    summary["denoiser"].update(model=denoiser, conditioning=conditioning)
+    summary["sampling"].update(sampler=sampler, latent_scale="direct")
+    params["sampler"] = _record.param(sampler, _record.rule_for(stadiffuser, "sampler", sampler))
     params["z_division"] = _record.param(
         None if z_division is None else float(z_division),
         _record.rule_for(stadiffuser, "z_division", z_division))
+    if conditioning == "continuous":
+        for key in ("division", "z_division"):
+            params[key] = _record.param(params[key]["value"], "unused for continuous conditioning")
+    params["generation"] = _record.param(
+        {"version": "spaae-direct-v2", "training_seed": int(seed), "sampling_seed": int(seed),
+         "latent_scale": "direct", "schedule": schedule_name(sampler)},
+        "full in-place draw followed by a separate query draw when requested")
     params["coordinate_frame"] = _record.param(spatial_stats, "fit on training coordinates")
     provenance = {
         "tool": "stadiffuser",
         "version": __version__,
         "seed": int(seed),
         "params": _record.flat(params),
-        "model": {
-            "autoencoder": {"hidden": [AE_HIDDEN, LATENT],
-                            "feed_forward": AE_FEED_FORWARD,
-                            "dropout": AE_DROPOUT,
-                            "lr": LR, "weight_decay": WEIGHT_DECAY,
-                            "grad_clip": GRAD_CLIP},
-            "denoiser": {"in_channels": 17, "sample_size": LATENT,
-                         "block_out_channels": [32, 32, 64],
-                         "lr": LR, "weight_decay": WEIGHT_DECAY,
-                         "grad_clip": GRAD_CLIP,
-                         "timesteps": N_TRAIN_TIMESTEPS},
-        },
+        "model": params["model"]["value"],
         "device": device,
         "upstream_commit": UPSTREAM_COMMIT,
         "graph": graph_stats,
@@ -287,13 +296,10 @@ def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
         model_inferred=tuple(inferred),
         determinism={
             "class": "seed_sensitive",
-            "note": "the autoencoder weights, the denoiser weights and the "
-                    "training noise are drawn from one RandomState(seed); the "
-                    "sampling noise from a fresh RandomState(seed). The L2 "
-                    "driver measured recon Pearson 0.111 at 2000 epochs "
-                    "(authors 0.100, PCA(32) 0.132) and denoiser loss "
-                    "1.3336 -> 0.2793 in 100 steps, and no run-to-run envelope "
-                    "beyond that has been measured for this tool",
+            "note": "One RandomState(seed) initializes both models and draws training noise. "
+                    "Each in-place or query draw restarts from the same seed. Equal-sized "
+                    "queries therefore share initial and step noise. Architectures consume "
+                    "different numbers of initialization draws.",
         },
         upstream_commit=UPSTREAM_COMMIT,
     )
