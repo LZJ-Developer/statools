@@ -89,7 +89,7 @@ must be named with `cluster_name`.
 | `n_domains` | int | None | `7` | 2 .. 20 | Number of domains to partition the section into. The default is the count the authors' tutorial uses. None asks the engine's BIC sweep over G in 4..12 to choose instead -- on DLPFC that sweep does not recover the annotation's own count, so treat it as a reading. |
 | `n_epochs` | int | `500` | 10 .. 2000 | Training epochs; each epoch is one optimizer step per shard. A pilot run cuts it to the floor. |
 | `latent_dim` | int | `64` | 8 .. 256 | Width of the spot/peak tables (upstream: `dim`, 64). |
-| `seed` | int | `1234` |  | Seed for the tables and the sampler; same-seed runs repeat bit for bit on this device path. |
+| `seed` | int | `1234` |  | Seed for the tables and sampler. GPU reductions can vary slightly between runs. |
 | `lr` | float | `0.001` | 1e-05 .. 0.1 | Adam learning rate. |
 | `decay` | float | `0.001` | 0.0 .. 1.0 | Weighted ego L2 coefficient on the initial tables. |
 | `spatial_weight` | float | `0.5` | 0.0 .. 5.0 | Scale on the spatial propagation term (upstream's T1-T5 values are 0.2-0.5). |
@@ -100,6 +100,7 @@ must be named with `cluster_name`.
 | `gate_permutations` | int | `1000` | 10 .. 5000 | Multislice only: permutations behind the gate's degree null (upstream T6: 1000). |
 | `slice_shards` | list[int] | None | None |  | Multislice only: one shard count per section, in the order the slice levels first appear (upstream T6: [10, 10, 20, 20]). None divides `shards` evenly. |
 | `shards` | int | `10` | 1 .. 200 | One optimizer step per shard. The tutorials use 10 (E13) and 50 (P22); more shards means smaller steps. |
+| `negative_refresh` | int | None | None | >= 0 | Epochs between negative draws. None uses 10 for a single section and 5 for multislice. Set 5 for the upstream single-section preset at up to 2,500 spots. Zero redraws only on resharding (every 100 epochs). |
 | `pn_r` | int | `10` | 1 .. 50 | Triplets per sampled (spot, positive peak) group. |
 | `motifs` | typing.Any | None | None |  | Optional binary peak x motif matrix, rows in the input's own peak order (dense or sparse). Supplies the DNA term; None runs without it and says so. |
 | `motif_names` | list[str] | None | None |  | Optional motif ids, one per column of `motifs`; recorded in the summary, never used for arithmetic. |

@@ -91,7 +91,8 @@ def test_sampler_is_seed_deterministic_and_collision_free():
     x[rng.random(x.shape) < 0.2] = 1.0
     csr = _Csr(x)
     first = _Sampler(csr, seed=7, shards=4, pn_r=3).at_epoch(0)
-    again = _Sampler(csr, seed=7, shards=4, pn_r=3).at_epoch(0)
+    # Force the sorted-key fallback and compare the complete draw.
+    again = _Sampler(csr, seed=7, shards=4, pn_r=3, mask_limit=0).at_epoch(0)
     other = _Sampler(csr, seed=8, shards=4, pn_r=3).at_epoch(0)
     assert len(first) == len(again) == 4
     for a, b in zip(first, again):
@@ -186,3 +187,11 @@ def test_selected_shards_is_seeded_and_a_full_pass():
     # a budget larger than the shard count wraps into a second pass
     long = _selected_shards(0, 12, 10, 7, 0)
     assert len(long) == 12 and sorted(long[:10]) == list(range(10))
+
+
+def test_reshard_forces_new_negative_generation_even_if_refresh_is_disabled():
+    csr = _Csr(np.eye(12, dtype=np.float32))
+    sampler = _Sampler(csr, seed=7, shards=1, pn_r=2, negative_refresh=0)
+    for epoch, expected in ((0, (0, 0)), (99, (0, 0)), (100, (100, 100))):
+        sampler.at_epoch(epoch)
+        assert sampler.generation == expected

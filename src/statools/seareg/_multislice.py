@@ -217,7 +217,7 @@ def _first_layer_message(model, full, n_spot, latent_dim):
 def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
                       spatial_scale, *, n_epochs, latent_dim, seed, lr, decay,
                       shards_by_slice, pn_r, updates_per_epoch,
-                      gate_permutations, refresh_every=50):
+                      gate_permutations, refresh_every=50, negative_refresh=5):
     """The balanced multislice loop; returns ``(z, peak_table, training)``."""
     from statools.kernels import seareg_gate as G
     from statools.kernels.core import Device
@@ -234,7 +234,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
     samplers = {
         code: _Sampler(views[code], seed=seed + 100003 * (code + 1),
                        shards=shards_by_slice[code], pn_r=pn_r,
-                       reshard_every=100, negative_refresh=5)
+                       reshard_every=100, negative_refresh=negative_refresh)
         for code in range(n_slices)
     }
 
@@ -271,13 +271,13 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
     started = time.perf_counter()
     for epoch in range(int(n_epochs)):
         t0 = time.perf_counter()
-        reshard = (epoch // 100) * 100
-        neg_epoch = max(reshard, (epoch // 10) * 10)
-        coef_cache = {k: v for k, v in coef_cache.items() if k[1] == neg_epoch}
-        batches, raw = {}, {}
-        for code in range(n_slices):
-            batches[code] = samplers[code].at_epoch(epoch)
-            raw[code] = samplers[code]._raws(reshard)
+        batches = {code: sampler.at_epoch(epoch) for code, sampler in samplers.items()}
+        # All slices use the same schedule. The GPU batch and the ego
+        # coefficients must expire together with the sampler's negative IDs.
+        reshard, neg_epoch = samplers[0].generation
+        if epoch == neg_epoch:
+            coef_cache.clear()
+        raw = {code: sampler._raws(reshard) for code, sampler in samplers.items()}
         for k in [k for k in graph_cache if k[0] != reshard]:
             model.release_graph(graph_cache.pop(k))
         picked = {code: _selected_shards(epoch, updates_per_epoch,
@@ -353,6 +353,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
         "slices": {name: int(shards_by_slice[i])
                    for i, name in enumerate(slice_names)},
         "pn_r": int(pn_r),
+        "batch": {"reshard_every": 100, "negative_refresh": negative_refresh},
         "gate": {"refreshed_every": int(refresh_every),
                  "permutations": int(gate_permutations),
                  "log": gate_log},
@@ -361,7 +362,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
         "wall_s": round(wall, 3),
         "latent_dim": int(latent_dim),
         "device": device_name(dev),
-        "determinism": "seeded tables + per-slice samplers; no atomics",
+        "determinism": "seeded tables and per-slice samplers, GPU reductions may vary slightly",
     }
     return z, peaks, training
 

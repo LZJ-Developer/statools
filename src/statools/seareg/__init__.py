@@ -102,8 +102,8 @@ def seareg(
         description="Width of the spot/peak tables (upstream: `dim`, 64).",
         ge=8, le=256)] = DIM,
     seed: Annotated[int, Param(
-        description="Seed for the tables and the sampler; same-seed runs repeat "
-                    "bit for bit on this device path.")] = 1234,
+        description="Seed for the tables and sampler. GPU reductions can vary "
+                    "slightly between runs.")] = 1234,
     lr: Annotated[float, Param(
         description="Adam learning rate.", ge=1e-5, le=1e-1)] = LR,
     decay: Annotated[float, Param(
@@ -143,6 +143,11 @@ def seareg(
     shards: Annotated[int, Param(
         description="One optimizer step per shard. The tutorials use 10 (E13) "
                     "and 50 (P22); more shards means smaller steps.", ge=1, le=200)] = 10,
+    negative_refresh: Annotated[int | None, Param(
+        description="Epochs between negative draws. None uses 10 for a single "
+                    "section and 5 for multislice. Set 5 for the upstream "
+                    "single-section preset at up to 2,500 spots. Zero redraws "
+                    "only on resharding (every 100 epochs).", ge=0)] = None,
     pn_r: Annotated[int, Param(
         description="Triplets per sampled (spot, positive peak) group.", ge=1, le=50)] = 10,
     motifs: Annotated[Any | None, Param(
@@ -234,6 +239,15 @@ def seareg(
     # Refuse an unknown engine or an unnamed callable before the training
     # budget is spent on producing an embedding nothing will partition.
     cluster_engine = _clustering.resolve(cluster, name=cluster_name)[1]
+
+    if negative_refresh is None:
+        refresh = 10 if slice_key is None else 5
+    elif (isinstance(negative_refresh, (int, np.integer))
+          and not isinstance(negative_refresh, bool) and negative_refresh >= 0):
+        refresh = int(negative_refresh)
+    else:
+        raise ToolError("invalid_parameter", "negative_refresh must be a nonnegative integer",
+                        fix="pass None for the mode default or 0 for reshard-only draws")
 
     counts, coords, names, target, n_spot, n_vars = _read_input(data, spatial_key)
     x, keep = _filter_peaks(counts, names, n_spot, n_vars)
@@ -334,7 +348,7 @@ def seareg(
             n_epochs=int(n_epochs), latent_dim=int(latent_dim), seed=int(seed), lr=float(lr),
             decay=float(decay), shards_by_slice=shards_by_slice,
             pn_r=int(pn_r), updates_per_epoch=int(updates_per_epoch),
-            gate_permutations=int(gate_permutations),
+            gate_permutations=int(gate_permutations), negative_refresh=refresh,
         )
         motif_embedding = None
     else:
@@ -342,7 +356,7 @@ def seareg(
             x, adj, spatial, dna, motif_deg, rs, rd,
             n_epochs=int(n_epochs), latent_dim=int(latent_dim), seed=int(seed), lr=float(lr),
             decay=float(decay), shards=int(shards), pn_r=int(pn_r),
-            order=edge_order,
+            order=edge_order, negative_refresh=refresh,
         )
 
     labels, clustering = _clustering.cluster(
@@ -371,7 +385,7 @@ def seareg(
         spatial_key, n_domains, n_domains_requested, n_epochs, latent_dim, lr,
         decay, spatial_weight, spatial_neighbors, radius, shards, pn_r, seed,
         motif, cluster, cluster_engine, domains_origin, graph_stats, codes,
-        slice_key, updates_per_epoch, gate_permutations)
+        slice_key, updates_per_epoch, gate_permutations, refresh, negative_refresh)
     sizes = {str(int(v)): int((labels == v).sum()) for v in np.unique(labels)}
     summary = {
         "n_spot": int(n_spot),

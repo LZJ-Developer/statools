@@ -37,14 +37,8 @@ class _LGCNForward:
         buffers alive.
         """
         names = (graph.csr.src, graph.csr.sd, graph.csr.ed, graph.att)
-        gone = set()
-        for name in names:
-            buf = self.dev.names.pop(name, None)
-            if buf is not None:
-                gone.add(id(buf))
-        if gone:
-            for key in [k for k in self.dev._slot if gone.intersection(k[1])]:
-                self.dev._slot.pop(key)
+        self.dev.forget([self.dev.names.pop(name) for name in names
+                         if name in self.dev.names])
         if getattr(self, "graph", None) is graph:
             self.graph = None
 

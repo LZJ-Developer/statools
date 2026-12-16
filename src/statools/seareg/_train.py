@@ -36,12 +36,19 @@ class _Sampler:
     """
 
     def __init__(self, x, *, seed, shards, pn_r, reshard_every=100,
-                 negative_refresh=10):
+                 negative_refresh=10, mask_limit=64 * 1024 ** 2):
         self.n_spot, self.n_peak = x.shape
         self.seed, self.shards, self.pn_r = int(seed), int(shards), int(pn_r)
         self.reshard_every, self.negative_refresh = reshard_every, negative_refresh
         rows, cols = x.nonzero()
-        self.keys = np.sort(rows.astype(np.int64) * self.n_peak + cols)
+        # Small, sufficiently dense matrices can test millions of sampled
+        # edges by direct lookup. Bound memory relative to the sorted keys too.
+        self.mask = self.keys = None
+        if self.n_spot * self.n_peak <= min(mask_limit, 32 * len(rows)):
+            self.mask = np.zeros(x.shape, dtype=bool)
+            self.mask[rows, cols] = True
+        else:
+            self.keys = np.sort(rows.astype(np.int64) * self.n_peak + cols)
         seeds = np.random.SeedSequence(self.seed).spawn(self.n_spot)
         indptr, indices = x.indptr, x.indices
         self.fixed, self.initial = [], []
@@ -61,6 +68,8 @@ class _Sampler:
         self._adj = {}
 
     def _observed(self, users, peaks):
+        if self.mask is not None:
+            return self.mask[users, peaks]
         q = users * self.n_peak + peaks
         i = np.searchsorted(self.keys, q)
         return (i < len(self.keys)) & (
@@ -84,6 +93,11 @@ class _Sampler:
                         if cnt.sum() else None)
         self._raw_key, self._raw_cache = reshard, raws
         return raws
+
+    @property
+    def generation(self):
+        """The reshard and negative draw that produced the active batches."""
+        return self._key
 
     def at_epoch(self, epoch):
         c = self
@@ -165,7 +179,7 @@ def _domain_contrast(z, table, labels):
 
 
 def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, seed,
-           lr, decay, shards, pn_r, order=None):
+           lr, decay, shards, pn_r, order=None, negative_refresh=10):
     """The single-slice loop from ``tools/run_l2_seareg.py``, for any section.
 
     Returns ``(spot_embedding, motif_embedding_or_None, peak_embedding,
@@ -199,7 +213,7 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, see
         model.set_kmer_reg((DNA_DECAY * w / n_motif).astype(np.float32))
     model.set_spatial(spatial[0], spatial[1], spatial[2] * np.float32(rs))
     sampler = _Sampler(csr, seed=seed, shards=shards, pn_r=pn_r,
-                       negative_refresh=10)
+                       negative_refresh=negative_refresh)
     full = model.prepare_graph(*adj, tag="sr_gfull")
 
     graphs, ego_cache, history = {}, {}, []
@@ -207,9 +221,15 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, see
     for epoch in range(n_epochs):
         t0 = time.perf_counter()
         batches = sampler.at_epoch(epoch)
+        # Neither negatives nor shard graphs are reused after their window.
+        reshard, neg_epoch = sampler.generation
+        if epoch == neg_epoch:
+            ego_cache.clear()
+        if epoch == reshard:
+            for graph in graphs.values():
+                model.release_graph(graph)
+            graphs.clear()
         for shard, b in enumerate(batches):
-            reshard = (epoch // 100) * 100
-            neg_epoch = max(reshard, (epoch // 10) * 10)
             key = (reshard, shard)
             if key not in graphs:
                 graphs[key] = model.prepare_graph(*b["adjacency"],
@@ -228,6 +248,7 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, see
             model.batch(ekey, gu, gp, neg, 1.0 / T)
             model.step(lr=lr, weight_decay=0.0, ego=True, clip=CLIP,
                        kmer_cap=KMER_CAP)
+            # Bound outstanding uploads on large shard graphs.
             dev.sync()
         bpr = model.read_loss() / len(batches)
         history.append({"epoch": epoch + 1, "steps": len(batches),
@@ -236,7 +257,6 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, see
 
     model.use_graph(full)
     model.propagate()
-    dev.sync()
     z = dev.read("sr_uout", (n_spot, latent_dim)).astype(np.float32)
     peaks = model.peak_embedding().astype(np.float32)
     # kout = k1 + k2 (upstream's propagated motif table) and the motif table
@@ -254,13 +274,13 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, see
         "steps": int(steps),
         "shards": int(shards),
         "pn_r": int(pn_r),
-        "batch": {"reshard_every": 100, "negative_refresh": 10},
+        "batch": {"reshard_every": 100, "negative_refresh": sampler.negative_refresh},
         "final_bpr": round(float(history[-1]["bpr"]), 6),
         "ms_step_steady": round(1000 * wall / steps, 3) if steps else None,
         "wall_s": round(sum(r["seconds"] for r in history), 3),
         "latent_dim": int(latent_dim),
         "device": device_name(dev),
-        "determinism": "seeded tables + sampler; the device path has no atomics",
+        "determinism": "seeded tables and sampler, GPU reductions may vary slightly",
     }
     return z, motif_embedding, peaks, training
 

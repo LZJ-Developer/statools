@@ -29,7 +29,7 @@ RANGES = {"n_domains": (2, 20), "n_epochs": (10, 2000), "latent_dim": (8, 256),
 TYPES = {"spatial_key": "str", "n_domains": "int | None", "n_epochs": "int",
          "latent_dim": "int", "seed": "int", "lr": "float", "decay": "float",
          "spatial_weight": "float", "spatial_neighbors": "int",
-         "shards": "int", "pn_r": "int", "cluster": "str",
+         "shards": "int", "pn_r": "int", "negative_refresh": "int | None", "cluster": "str",
          "cluster_name": "str | None"}
 ENUMS = {"cluster": ["mclust_eee"]}
 # The default is the tutorial's count; passing None asks the engine's sweep,
@@ -102,6 +102,13 @@ def check_schema(V):
 
 def check_errors(V):
     data, _truth = fixture()
+    for value in (-1, True, 1.5):
+        try:
+            seareg(data, negative_refresh=value)
+        except ToolError as exc:
+            V.claim(f"invalid negative_refresh={value!r}", exc.code == "invalid_parameter")
+        else:
+            V.claim(f"invalid negative_refresh={value!r}", False)
     try:
         seareg({"x": data["x"]}, n_domains=3, n_epochs=10)
     except ToolError as exc:
@@ -184,6 +191,9 @@ def check_end_to_end(V):
             graph.get("edges", 0) > 0 and graph.get("radius", 0) > 0
             and graph.get("nn_min", 0) > 0 and graph.get("median_degree", 0) >= 1,
             graph)
+    V.claim("single-section refresh defaults to ten",
+            prov["params"]["negative_refresh"] == 10
+            and res.summary["training"]["batch"]["negative_refresh"] == 10)
     summary = res.summary
     V.claim("summary counts every spot into the requested domains",
             sum(summary["domains"]["sizes"].values()) == 120
@@ -219,9 +229,12 @@ def check_motifs(V):
     motifs[np.arange(0, n_peaks, 3), 0] = 1
     motifs[np.arange(1, n_peaks, 4), 1] = 1
     motifs[np.arange(2, n_peaks, 5), 2] = 1
-    res = seareg(data, motifs=motifs, motif_names=list("abcdef"),
+    res = seareg(data, motifs=motifs, motif_names=list("abcdef"), negative_refresh=5,
                  n_domains=3, n_epochs=10, shards=4, latent_dim=32,
                  cluster=lambda z, k: truth, cluster_name="test_truth")
+    V.claim("explicit refresh is recorded and reaches the sampler",
+            res.provenance["record"]["params"]["negative_refresh"]["rule"] == "caller"
+            and res.summary["training"]["batch"]["negative_refresh"] == 5)
     block = res.summary["motifs"]
     V.claim("the motif term runs when a matrix is supplied",
             block is not None and block["n"] == 6 and block["edges"] > 0, block)
@@ -280,6 +293,35 @@ def check_in_place(V):
             sorted(fake.uns["statools"].get("record", {})))
 
 
+def check_refresh(V):
+    """A cache key must never identify two different draws on one GPU."""
+    from unittest.mock import patch
+
+    from statools.kernels.seareg import LightGCN
+
+    data, truth = fixture()
+    data["section"] = np.repeat(["a", "b"], 60)
+    original = LightGCN.batch
+
+    def observe(model, key, users, positive, negative, weight):
+        if key in seen:
+            np.testing.assert_array_equal(seen[key], negative)
+        seen[key] = negative.copy()
+        return original(model, key, users, positive, negative, weight)
+
+    for refresh, expected in ((None, {0, 5, 10}), (3, {0, 3, 6, 9}), (0, {0})):
+        seen = {}
+        with patch.object(LightGCN, "batch", observe):
+            res = seareg(data, slice_key="section", n_domains=3, n_epochs=11,
+                         shards=4, updates_per_epoch=2, gate_permutations=10,
+                         pn_r=3, latent_dim=16, negative_refresh=refresh,
+                         cluster=lambda z, k: truth, cluster_name="test_truth")
+        V.claim(f"cache follows the sampler for negative_refresh={refresh}",
+                {key[1] for key in seen} == expected and
+                res.provenance["params"]["negative_refresh"]
+                == (5 if refresh is None else refresh))
+
+
 def main() -> int:
     V = Verdict()
     print("schema")
@@ -290,6 +332,7 @@ def main() -> int:
     check_end_to_end(V)
     print("motifs")
     check_motifs(V)
+    check_refresh(V)
     print("in place")
     check_in_place(V)
     print(f"\n{V.n - V.failed}/{V.n} claims held")

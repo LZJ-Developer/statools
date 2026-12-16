@@ -31,6 +31,8 @@ def _params_record(
     slice_key,
     updates_per_epoch,
     gate_permutations,
+    refresh,
+    negative_refresh,
 ):
     # Deferred: the entry point imports this module, so the registered function
     # (whose signature the rules read) is looked up at call time.
@@ -64,6 +66,8 @@ def _params_record(
             "nearest-neighbour distance)"),
         "shards": _record.param(
             int(shards), _record.rule_for(seareg, "shards", shards)),
+        "negative_refresh": _record.param(
+            refresh, _record.rule_for(seareg, "negative_refresh", negative_refresh)),
         "pn_r": _record.param(
             int(pn_r), _record.rule_for(seareg, "pn_r", pn_r)),
         "seed": _record.param(

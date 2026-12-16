@@ -101,11 +101,17 @@ def run_single(case, epochs, *, gpu=0, shards=None, pn_r=None, seed=1234, dim=64
         batches = sam.at_epoch(epoch)
         sample_s = time.perf_counter() - t0
         prep_s = bpr_s = 0.0
+        reshard = (epoch // reshard_every) * reshard_every if reshard_every else 0
+        neg_epoch = max(reshard, (epoch // negative_refresh) * negative_refresh
+                        if negative_refresh else 0)
+        if epoch == neg_epoch:
+            ego_cache.clear()
+        if epoch == reshard:
+            for graph in graphs.values():
+                model.release_graph(graph)
+            graphs.clear()
         for shard, b in enumerate(batches):
             tp = time.perf_counter()
-            reshard = (epoch // reshard_every) * reshard_every if reshard_every else 0
-            neg_epoch = max(reshard, (epoch // negative_refresh) * negative_refresh
-                            if negative_refresh else 0)
             key = (reshard, shard)
             if key not in graphs:
                 graphs[key] = model.prepare_graph(*_coo(b["adjacency"]),
