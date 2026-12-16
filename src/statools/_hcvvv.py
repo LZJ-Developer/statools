@@ -1,12 +1,11 @@
 """Exact, faster VVV agglomerative initialisation (Fraley 1998).
 
-Ported verbatim from the product's ``spatia_algo_common.hcvvv``, where it was
+Adapted from the product's ``spatia_algo_common.hcvvv``, where it was
 first verified against ``mclust_py``'s own linkage on both real embeddings the
 tools cluster. ``tests/check_hcvvv.py`` is that comparison inside this
 repository, run against the library's *two* paths (the O(n^2) one the product
 takes above ``_HCVVV_FAST_THRESHOLD`` and the O(n^3) one it keeps below): merge
-pairs identical, heights within 4e-15. The only changes here are the
-module-level marker's name and this note.
+pairs identical, heights within 4e-15.
 
 Why it is here at all: ``Mclust`` starts from a hierarchical agglomeration, and
 that start -- not the EM -- is the cost. The library materialises n^2 p-by-p
@@ -22,13 +21,10 @@ scatters for the singleton pairs, whose cost has a closed form. Measured here:
 That is the difference between a usable public entry point and one that appears
 to hang and then gets OOM-killed.
 
-The price is memory, and it is quadratic: the merge-cost table is
-``(2n-1)^2`` float64, so n = 28,566 (the three-species STACAME section) is
-26.1 GB for that array alone -- measured 2026-12-09 as the dominant term of
-that run's 41.3 GB peak. Shrinking it (float32, a condensed triangle, or a
-nearest-neighbour scheme) would change the initial partition's arithmetic for
-every tool that clusters through mclust, so it is left as is and recorded here
-rather than traded silently for memory.
+The float64 cost table uses n x n slots. Merging two clusters frees
+two slots and reuses one, while logical indices still increase to 2n-2.
+For n = 28,566 (STACAME) the table alone takes 6.53 GB instead of 26.1 GB.
+Ties must be resolved in logical cluster order, including on a rescan.
 
 The comparison is patched in-process rather than passed as ``initialization=``
 because callers that reach ``Mclust`` through a wrapper cannot pass it.
@@ -171,9 +167,7 @@ def linkage_vvv(X: np.ndarray, alpha: float | None = None,
         alpha = _hcvvv_alpha(X)
     log_ab = np.log(beta * alpha)
 
-    # Slot pool: leaves 0..n-1, internal node from merge ``step`` at n+step.
-    # Dead rows/cols of ``delta`` are parked at +inf so the row-min cache can
-    # keep the reference's "argmin over the full matrix" semantics.
+    # Logical IDs never change. Only the quadratic table recycles storage.
     N = 2 * n - 1
     mus = np.zeros((N, p), dtype=np.float64)
     Ws = np.zeros((N, p, p), dtype=np.float64)
@@ -185,11 +179,10 @@ def linkage_vvv(X: np.ndarray, alpha: float | None = None,
     ns[:n] = 1
     costs[:n] = log_ab
 
-    delta = np.full((N, N), np.inf, dtype=np.float64)
+    slot = np.arange(N, dtype=np.intp)
+    delta = np.empty((n, n), dtype=np.float64)
     _init_delta(X, delta, n, p, alpha, beta, log_ab)
-    diag = np.arange(N)
-    delta[diag, diag] = np.inf
-    del diag
+    np.fill_diagonal(delta, np.inf)
 
     row_min = np.full(N, np.inf, dtype=np.float64)
     row_argmin = np.full(N, -1, dtype=np.int64)
@@ -219,7 +212,7 @@ def linkage_vvv(X: np.ndarray, alpha: float | None = None,
         j = int(row_argmin[i])
         if i > j:
             i, j = j, i
-        best_delta = float(delta[i, j])
+        best_delta = float(delta[slot[i], slot[j]])
 
         n_a = int(ns[i])
         n_b = int(ns[j])
@@ -265,10 +258,9 @@ def linkage_vvv(X: np.ndarray, alpha: float | None = None,
         costs[new] = cost_c
         cids[new] = new
 
-        delta[i, :] = np.inf
-        delta[:, i] = np.inf
-        delta[j, :] = np.inf
-        delta[:, j] = np.inf
+        slot[new] = slot[i]
+        # Dead slots are never read. The new row and column are overwritten
+        # for every surviving peer before any row-min cache is refreshed.
         row_min[i] = np.inf
         row_min[j] = np.inf
         row_argmin[i] = -1
@@ -337,8 +329,11 @@ def linkage_vvv(X: np.ndarray, alpha: float | None = None,
 
         new_row = cc - cost_c - costs[lidx]
 
-        delta[new, lidx] = new_row
-        delta[lidx, new] = new_row
+        peers = slot[lidx]
+        dest = slot[new]
+        delta[dest, peers] = new_row
+        delta[peers, dest] = new_row
+        delta[dest, dest] = np.inf
 
         amin = int(new_row.argmin())
         row_min[new] = float(new_row[amin])
@@ -349,11 +344,21 @@ def linkage_vvv(X: np.ndarray, alpha: float | None = None,
         rescan = lidx[rescan_mask]
         no_rescan = lidx[~rescan_mask]
         if rescan.size:
-            blk = delta[rescan]
-            row_min[rescan] = blk.min(axis=1)
-            row_argmin[rescan] = blk.argmin(axis=1)
+            # Scan in ascending logical order, newest last. A physical
+            # argmin would prefer a recycled low slot on exact ties.
+            live[m] = new
+            ids = live[:m + 1]
+            cols = slot[ids]
+            # Bound the temporary even if many rows shared the same peer.
+            chunk = max(1, _INIT_BUDGET_BYTES // (cols.size * delta.itemsize))
+            for start in range(0, rescan.size, chunk):
+                rows = rescan[start:start + chunk]
+                blk = delta[np.ix_(slot[rows], cols)]
+                row_min[rows] = blk.min(axis=1)
+                row_argmin[rows] = ids[blk.argmin(axis=1)]
+                del blk
         if no_rescan.size:
-            cand = delta[no_rescan, new]
+            cand = new_row[~rescan_mask]
             improve = cand < row_min[no_rescan]
             if improve.any():
                 better = no_rescan[improve]

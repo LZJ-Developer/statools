@@ -176,6 +176,12 @@ def check_ties(V, hc):
     one-line wrapper around exactly this call -- so the partitions below are
     the ones the product would actually assign.
     """
+    # Retiring nodes 0 and 1 reuses physical slot 0. On a tie, node 2
+    # still precedes the newly-created node in the logical merge order.
+    tied = linkage_vvv(np.zeros((8, 3)))
+    expected = [[0, 1], [2, 8], [3, 9], [4, 10], [5, 11], [6, 12], [7, 13]]
+    V.true("reused slots preserve logical tie order",
+           np.array_equal(tied[:, :2], expected), str(tied[:, :2]))
     rng = np.random.default_rng(3)
     cases = {
         "2-D, 300 points doubled": _whiten(np.concatenate(

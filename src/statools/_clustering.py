@@ -128,6 +128,7 @@ def mclust_labels(z, n_domains=None):
         )
     summary = {
         "method": DEFAULT_ENGINE,
+        "implementation": "mclust_py",
         "n_domains_requested": None if swept else int(n_domains),
         "n_domains": int(fit.G),
         "converged": getattr(fit, "converged", None),

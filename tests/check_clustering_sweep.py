@@ -61,6 +61,7 @@ def main():
     # 1. structure is found, and the count is presented as settled
     z, truth = _blobs()
     labels, summary = C.mclust_labels(z, None)
+    assert summary["implementation"] == "mclust_py"
     assert summary["n_domains"] == 7, summary["n_domains"]
     # Purity is what matters here, not the label ids: each recovered domain
     # must be one of the seven planted ones, with nothing mixed in.
