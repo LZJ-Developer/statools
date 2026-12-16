@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from statools import _runrecord as _record
+from statools import _state
 from statools._device import device_name
 from statools._numeric import pearson_cols
 from statools._version import __version__
@@ -112,7 +113,7 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
             spatial_key,
             _record.rule_for(stadiffuser, "spatial_key", spatial_key)),
         "radius": _record.param(
-            int(radius), _radius_rule(stadiffuser, radius),
+            float(radius), _radius_rule(stadiffuser, radius),
             {"edges": int(graph_stats["edges"]),
              "median_degree": float(graph_stats["median_degree"])}),
         "division": _record.param(
@@ -170,7 +171,7 @@ def report(stadiffuser, sampler, denoiser, conditioning, dev, t0, x, coords, xs,
             "seed_batches_per_epoch": math.ceil(n / int(batch_size)),
         }
     graph_stats = {
-        "radius": int(radius_used),
+        "radius": float(radius_used),
         "edges": int(src.size),
         "median_degree": float(median_degree),
         "isolated_spots": int((degree == 0).sum()),
@@ -305,3 +306,76 @@ def report(stadiffuser, sampler, denoiser, conditioning, dev, t0, x, coords, xs,
     )
 
     return summary, provenance
+
+
+#: Every slot this tool writes on the object form; ``publish`` consumes the
+#: same table, so the declared contract and the write site cannot disagree.
+WRITES = {
+    "obsm": {
+        "STADIFFUSER": "the (n_spots, 32) sampled latent.",
+        "STADIFFUSER_latent": "the (n_spots, 32) autoencoder latent the "
+                              "denoiser trained on.",
+    },
+    "layers": {
+        "STADIFFUSER_sampled": "the sampled expression at the input's width; "
+                               "columns outside the HVG set are NaN.",
+        "STADIFFUSER_recon": "the autoencoder's reconstruction, at the input's "
+                             "width with the same NaN rule.",
+    },
+    "uns": {
+        "STADIFFUSER_summary": "both loss traces, the in-sample recon Pearson, "
+                               "the graph statistics and the evidence labels.",
+        "STADIFFUSER_query": "the fresh latent draw and the decoded expression "
+                             "at the query coordinates.",
+    },
+}
+
+#: An output only some runs write: the query draw exists only when
+#: ``sample_coords`` was given.
+OPTIONAL_WRITES = {
+    "uns": {
+        "STADIFFUSER_query": "the fresh latent draw and the decoded expression "
+                             "at the query coordinates, with the query graph's "
+                             "statistics.",
+    },
+}
+
+# ---------------------------------------------------------------- write
+
+def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
+           summary, provenance, query=None):
+    """Write both latents and both matrices, at the input's own width.
+
+    A query draw sits at other coordinates, so it cannot go in ``obsm``/layers
+    (which are one row per input spot); it goes to
+    ``uns['STADIFFUSER_query']`` with the coordinates it was drawn at.
+    """
+    adata.obsm["STADIFFUSER"] = np.asarray(sampled_latent, np.float32)
+    adata.obsm["STADIFFUSER_latent"] = np.asarray(latent, np.float32)
+    for key, matrix in (("STADIFFUSER_sampled", sampled),
+                        ("STADIFFUSER_recon", recon)):
+        if gene_idx.size == n_vars:
+            layer = np.asarray(matrix, np.float32)
+        else:
+            # The models cover only the selected genes; NaN is the honest
+            # marker for "not computed", as in stagate's decoder layer.
+            layer = np.full((matrix.shape[0], n_vars), np.nan, np.float32)
+            layer[:, gene_idx] = matrix
+        adata.layers[key] = layer
+    adata.uns["STADIFFUSER_summary"] = summary
+    if query is None:
+        adata.uns.pop("STADIFFUSER_query", None)
+    else:
+        adata.uns["STADIFFUSER_query"] = {
+            "coords": query["coords"],
+            "codes": query["codes"],
+            "spatial": query["spatial"],
+            "latent": np.asarray(query["latent"], np.float32),
+            "sampled": np.asarray(query["sampled"], np.float32),
+            "n_hvg": int(gene_idx.size),
+            "gene_index": np.asarray(gene_idx, np.int64),
+            "graph": query["graph"],
+            "evidence": query["evidence"],
+        }
+    _state.publish(adata, "stadiffuser", provenance, writes=WRITES,
+                   optional=OPTIONAL_WRITES)

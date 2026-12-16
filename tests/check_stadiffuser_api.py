@@ -35,7 +35,7 @@ from tests import SKIP
 RANGES = {"radius": (1, 1000), "n_epochs": (10, 5000),
           "n_denoise_steps": (1, 5000), "n_sampling_steps": (10, 1000),
           "n_hvg": (500, 10000), "division": (1.0, 10000.0)}
-TYPES = {"spatial_key": "str", "radius": "int", "n_epochs": "int",
+TYPES = {"spatial_key": "str", "radius": "float", "n_epochs": "int",
          "n_denoise_steps": "int", "n_sampling_steps": "int", "n_hvg": "int",
          "hvg_flavor": "str", "division": "float", "seed": "int"}
 ENUMS = {"hvg_flavor": ["seurat", "seurat_v3"]}

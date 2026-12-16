@@ -27,6 +27,10 @@
   （`--method` / `--links` / `--key-added` / `--params`，`link` 用 `--link-type`）并输出
   JSON 错误；包内加入 `py.typed` 标记。新增 `_link_store` / `_link_validate` /
   `_link_feature` / `_link_explicit` / `_cli` 拆分模块并更新 `docs/verbs.md`。
+- **STADiffuser** 新增连续 XY/XYZ 条件、MLP256 和 DDIM 采样。
+  E0 支持整片图解码，E5 支持独立逐点解码。可在自己的基因面板上训练、
+  保存并重复查询。用法和验证范围见[方法说明](docs/stadiffuser-e5.md)。
+
 - **三物种 STACAME 的运行入口入库**（`tools/run_l2_stacame_three.py`）：鼠 T315 / 狨猴 T447 /
   猕猴 T36 与同源表，参数与 2026-12-07 的归档运行逐项一致（`n_domains=None`、2,000 个联合
   epoch、300 个预训练 epoch、种子 666）。此前该运行只有一份放在 `/tmp` 的临时脚本。冒烟
@@ -38,6 +42,10 @@
   `_links.spatial_graph`**：直接入口与 verb 用同一构造器生成同一条 `G + I` 边关系，保留各自
   的拒绝措辞与半径类型；SEAREG 的对称归一化图不同，保持自有构图但消费 Link 的 radius。
   agent skill 页面新增四个动词的路由说明并重新渲染（`python -m statools skill --check`）。
+- STADiffuser 的训练和查询共用坐标原点与尺度，修复单片查询丢失 Z 位置的问题。
+  旧版默认 U-Net 与 DDPM 保留。半径支持小数，旧版曾截断为整数。
+  重新生成时，坐标平移、裁剪或小数半径可能改变结果。
+
 - **STACAME 的同源块不再逐行重建基因集合**（`stacame.py::_blocks`）：每个同源行 × 每个
   物种都重做一次 `set(genes)`，冒烟 4,000 spot 上是 12,595 次、27.8 s；提到循环外后冒烟
   89.9 s → 61.2 s，latent 与 labels 逐位一致。

@@ -105,7 +105,7 @@ every entry point.
 | --- | --- | --- |
 | Which domains does this spatial-ATAC (or CUT&Tag) section have, from a spot x peak matrix? | `seareg` | the only entry point whose second axis is peaks rather than genes; it records which peaks survived the frequency window |
 | Which region of this slice corresponds to that region of a slice from another species? | `stacame` | aligns sections across species and reports the correspondence it found, with its own confidence |
-| How do I simulate a fresh slice of this tissue at observed or new coordinates? | `stadiffuser` | returns a sampled latent and its decoded expression, next to the autoencoder's latent and reconstruction; the sample is a fresh draw, not a denoised copy |
+| How do I simulate a fresh slice of this tissue at observed or new coordinates or query a frozen E5 point or E0 section? | `stadiffuser` | fit E5 for point queries or E0 for dense sections and reuse the saved model. The legacy route fits and samples in one call. Generated expression is model-inferred |
 | Which spatial domains does this section have -- and can I also get a denoised expression matrix from the same model? | `stagate` | returns a hard partition at the domain count you choose, plus the embedding it was derived from |
 | Given spot coordinates, can I recover an expression profile at them -- or at coordinates that were never measured? | `stage` | returns decoder(coords) and the encoder round trip, with the held-out half and the latent error reported separately |
 | Do two or more sections of the same tissue share the same anatomical regions? | `staligner` | puts every section into one latent and cuts one joint partition, so a domain label means the same region in each section, and reports the per-section counts |
@@ -168,7 +168,7 @@ and a method that is missing from it cannot be run however well it is described.
 
 - [seareg](references/seareg.md) -- the only entry point whose second axis is peaks rather than genes; it records which peaks survived the frequency window
 - [stacame](references/stacame.md) -- aligns sections across species and reports the correspondence it found, with its own confidence
-- [stadiffuser](references/stadiffuser.md) -- returns a sampled latent and its decoded expression, next to the autoencoder's latent and reconstruction; the sample is a fresh draw, not a denoised copy
+- [stadiffuser](references/stadiffuser.md) -- fit E5 for point queries or E0 for dense sections and reuse the saved model. The legacy route fits and samples in one call. Generated expression is model-inferred
 - [stagate](references/stagate.md) -- returns a hard partition at the domain count you choose, plus the embedding it was derived from
 - [stage](references/stage.md) -- returns decoder(coords) and the encoder round trip, with the held-out half and the latent error reported separately
 - [staligner](references/staligner.md) -- puts every section into one latent and cuts one joint partition, so a domain label means the same region in each section, and reports the per-section counts

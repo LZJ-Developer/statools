@@ -7,12 +7,17 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _methods, _state
+from statools import _methods
 from statools._numeric import require_finite
 from statools._registry import tool
 from statools._schema import Param
 from statools._stadiffuser_input import _build_graph, _prepare, _read_input, encode, prepare_query
-from statools._stadiffuser_report import report
+from statools._stadiffuser_report import (
+    OPTIONAL_WRITES,
+    WRITES,
+    _write,
+    report,
+)
 from statools.errors import ToolError
 from statools.kernels.stadiffuser._pipeline import (
     AE_DROPOUT,
@@ -41,10 +46,10 @@ class StadiffuserResult:
     selected HVGs, so a caller can put the matrices back on the input's width.
     """
 
-    latent: np.ndarray
-    sampled_latent: np.ndarray
-    recon: np.ndarray
-    sampled: np.ndarray
+    latent: np.ndarray | None
+    sampled_latent: np.ndarray | None
+    recon: np.ndarray | None
+    sampled: np.ndarray | None
     gene_index: np.ndarray
     summary: dict
     provenance: dict
@@ -52,38 +57,6 @@ class StadiffuserResult:
     # with the graph those coordinates make. ``None`` means no query was run.
     query: dict | None = None
 
-
-#: Every slot this tool writes on the object form; ``publish`` consumes the
-#: same table, so the declared contract and the write site cannot disagree.
-WRITES = {
-    "obsm": {
-        "STADIFFUSER": "the (n_spots, 32) sampled latent.",
-        "STADIFFUSER_latent": "the (n_spots, 32) autoencoder latent the "
-                              "denoiser trained on.",
-    },
-    "layers": {
-        "STADIFFUSER_sampled": "the sampled expression at the input's width; "
-                               "columns outside the HVG set are NaN.",
-        "STADIFFUSER_recon": "the autoencoder's reconstruction, at the input's "
-                             "width with the same NaN rule.",
-    },
-    "uns": {
-        "STADIFFUSER_summary": "both loss traces, the in-sample recon Pearson, "
-                               "the graph statistics and the evidence labels.",
-        "STADIFFUSER_query": "the fresh latent draw and the decoded expression "
-                             "at the query coordinates.",
-    },
-}
-
-#: An output only some runs write: the query draw exists only when
-#: ``sample_coords`` was given.
-OPTIONAL_WRITES = {
-    "uns": {
-        "STADIFFUSER_query": "the fresh latent draw and the decoded expression "
-                             "at the query coordinates, with the query graph's "
-                             "statistics.",
-    },
-}
 
 RESULT = StadiffuserResult
 
@@ -116,7 +89,7 @@ def stadiffuser(
         description="obsm key holding the spot coordinates, in the slice's own "
                     "coordinate units. Two columns (x/y) or three (x/y/z, the "
                     "third being the section's z) are read; more are refused.")] = "spatial",
-    radius: Annotated[int, Param(
+    radius: Annotated[float, Param(
         description="Radius-graph cutoff in coordinate units. The default is "
                     "the tutorial's rad_cutoff=150 on Visium pixels, where the "
                     "L2 run's graph is edge-for-edge identical to the "
@@ -225,6 +198,28 @@ def stadiffuser(
                     "e.g. a new slice, a grid, or an oblique section's points. "
                     "None samples at the input's own spots. Upstream's "
                     "pipeline.simulate takes spatial_coord the same way.")] = None,
+    method: Annotated[str, Param(
+        description="legacy fits and samples. e0 fits SpaAE, e5 fits a count VAE. "
+                    "Both section methods require save_bundle, mlp256 and continuous.",
+        choices=("legacy", "e0", "e5"))] = "legacy",
+    save_bundle: Annotated[str | None, Param(
+        description="New directory for a reusable full-panel E0/E5 model. Never overwritten.")] = None,
+    alignment_epochs: Annotated[int, Param(
+        description="Additional adjacent-plane MNN alignment epochs after section pretraining. "
+                    "Zero disables alignment. Requires multiple discrete Z planes when positive.",
+        ge=0, le=5000)] = 0,
+    diffusion_epochs: Annotated[int, Param(
+        description="E0/E5 denoiser epochs using batches up to 256, dropping partial tails.",
+        ge=1, le=5000)] = 500,
+    diffusion_seed: Annotated[int | None, Param(
+        description="E0/E5 denoiser initialization and training streams. Defaults to seed.")] = None,
+    frozen_bundle: Annotated[str | None, Param(
+        description="Trusted E0/E5 save_bundle or sealed T4 run directory. "
+                    "Query only. Specify mlp256 and continuous.")] = None,
+    source_sha256: Annotated[str | None, Param(
+        description="Source file SHA-256 or the fitted summary source_sha256 for an array bundle.")] = None,
+    query_ids: Annotated[Any | None, Param(
+        description="Unique integer or string identifiers in frozen sample_coords row order.")] = None,
     seed: Annotated[int, Param(
         description="Seed for the autoencoder weights, the denoiser weights, "
                     "the training noise draws and the sampling noise; same-seed "
@@ -250,7 +245,21 @@ def stadiffuser(
           scales. Use commensurate XYZ units for the radius graph. The default
           uses sinusoidal codes. Experimental mlp256 supports continuous
           coordinates and either sampler. Both models use direct SpaAE latents.
+        - To fit a reusable model choose method="e5" for points or "e0" for
+          dense sections. Set save_bundle, denoiser="mlp256" and conditioning=
+          "continuous". Supply raw counts in panel order and an XY radius.
+          Use n_epochs for pretraining, alignment_epochs for adjacent Z planes,
+          and diffusion_epochs for the MLP. Fit returns latent, reconstruction,
+          summary and record. Query separately using summary["source_sha256"].
+        - For a trusted frozen bundle, pass frozen_bundle, source_sha256,
+          query_ids and sample_coords in the training XY or XYZ frame. Use denoiser="mlp256",
+          conditioning="continuous", sampler="ddim", n_sampling_steps=100.
+          E0 requires one dense section. E5 supports individual points or paths.
+          Pass {} as the result container or an AnnData object. Only the query,
+          summary and record are produced. Previous training slots are removed.
+          Keep ordered IDs, source panel order and model-inferred evidence.
     Not for
+        - Applying a frozen model to another dataset or coordinate system.
         - Denoising the measured spots: the sample is a fresh draw at the input
           coordinates, not a cleaned copy of the input; use stage's recovery
           mode for denoised expression at the measured spots.
@@ -258,12 +267,16 @@ def stadiffuser(
           no ``n_domains`` and no ARI; use stagate or stamarker for domains.
         - Spatially variable genes: use stavag, which tests genes against
           coordinates and reports a p-value.
-        - A section far larger than 3,431 spots: the autoencoder's attention
+        - For graph decoders, a section far larger than 3,431 spots: the autoencoder's attention
           is still dense over spots (n x n buffers), so memory grows
           quadratically even with neighbor batches during training.
-        - Isolated query points. Provide a graph with median degree 2 to 30
+        - Isolated query points with graph decoders. E5 accepts an isolated point.
+          For graph decoders provide a graph with median degree 2 to 30
           and no isolated points. Predictions depend on the query neighborhood.
     Writes
+        Frozen queries write only the three uns entries below. Section fitting
+        writes only STADIFFUSER_latent, STADIFFUSER_recon, summary and provenance.
+        Switching modes clears stale STADiffuser outputs on the same object.
         - ``data.obsm['STADIFFUSER']``: the ``(n_spots, 32)`` sampled latent.
         - ``data.obsm['STADIFFUSER_latent']``: the ``(n_spots, 32)``
           autoencoder latent the denoiser trained on.
@@ -328,6 +341,34 @@ def stadiffuser(
         raise ToolError("invalid_experiment", "invalid reverse schedule",
                         fix="choose ddpm or ddim with 10 to 1000 reverse steps")
 
+    if method in ("e0", "e5"):
+        from statools._stadiffuser_fit import fit, invalid
+        if (denoiser != "mlp256" or conditioning != "continuous" or frozen_bundle is not None
+                or sample_coords is not None or query_ids is not None or
+                (batch_size, n_denoise_steps, n_hvg, hvg_flavor, division, z_division,
+                 sampler, n_sampling_steps) != (None, 100, 3000, "seurat", DIVISION, None, "ddpm", 1000)):
+            raise invalid("select continuous mlp256 and omit legacy training and query options")
+        return fit(data, method, save_bundle, source_sha256, spatial_key, radius, n_epochs,
+                   alignment_epochs, diffusion_epochs, seed,
+                   seed if diffusion_seed is None else diffusion_seed, StadiffuserResult)
+    if (method != "legacy" or save_bundle is not None or alignment_epochs != 0
+            or diffusion_epochs != 500 or diffusion_seed is not None):
+        raise ToolError("invalid_experiment", "incompatible section training options",
+                        fix="select method e0 or e5 for section training")
+    if frozen_bundle is not None:
+        from statools._stadiffuser_frozen import run
+        if (denoiser != "mlp256" or conditioning != "continuous"
+                or (radius, n_epochs, batch_size, n_denoise_steps, n_hvg, hvg_flavor,
+                    division, z_division, spatial_key) !=
+                   (RADIUS, 30, None, 100, 3000, "seurat", DIVISION, None, "spatial")):
+            raise ToolError("invalid_experiment", "incompatible frozen configuration",
+                            fix="select mlp256 and continuous and omit training options")
+        return run(data, frozen_bundle, source_sha256, query_ids, sample_coords, seed,
+                   n_sampling_steps, sampler, StadiffuserResult, WRITES)
+    if source_sha256 is not None or query_ids is not None:
+        raise ToolError("invalid_experiment", "query metadata without a frozen model",
+                        fix="pass frozen_bundle or omit the frozen query metadata")
+
     # Validate the two scale parameters before any device work: a bad divisor
     # is cheaper to refuse than to discover after the autoencoder has trained.
     if any(not isinstance(v, (float, int, np.floating, np.integer))
@@ -340,7 +381,8 @@ def stadiffuser(
             fix="pass division=125, the tutorial's Visium-pixel value",
             retry_with={"division": DIVISION, "z_division": None},
         )
-    if radius is None or int(radius) < 1:
+    if (not isinstance(radius, (int, float, np.integer, np.floating))
+            or not np.isfinite(radius) or radius < 1):
         raise ToolError(
             "implausible_radius", f"radius={radius!r} is not positive",
             fix="pass radius=150, the tutorial's Visium-pixel value",
@@ -350,7 +392,7 @@ def stadiffuser(
     x, coords, target, n_vars, _gene_names = _read_input(data, spatial_key)
     n = int(x.shape[0])
 
-    radius_used = int(radius)
+    radius_used = float(radius)
     q, spatial_stats = encode(coords, float(division), z_division, conditioning)
     if sample_coords is not None:
         qc, codes_q, spatial_q, src_q, dst_q, med_q = prepare_query(
@@ -435,44 +477,3 @@ def stadiffuser(
     _write(target, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
            summary, provenance, query)
     return target
-
-
-# ---------------------------------------------------------------- write
-
-def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
-           summary, provenance, query=None):
-    """Write both latents and both matrices, at the input's own width.
-
-    A query draw sits at other coordinates, so it cannot go in ``obsm``/layers
-    (which are one row per input spot); it goes to
-    ``uns['STADIFFUSER_query']`` with the coordinates it was drawn at.
-    """
-    adata.obsm["STADIFFUSER"] = np.asarray(sampled_latent, np.float32)
-    adata.obsm["STADIFFUSER_latent"] = np.asarray(latent, np.float32)
-    for key, matrix in (("STADIFFUSER_sampled", sampled),
-                        ("STADIFFUSER_recon", recon)):
-        if gene_idx.size == n_vars:
-            layer = np.asarray(matrix, np.float32)
-        else:
-            # The models cover only the selected genes; NaN is the honest
-            # marker for "not computed", as in stagate's decoder layer.
-            layer = np.full((matrix.shape[0], n_vars), np.nan, np.float32)
-            layer[:, gene_idx] = matrix
-        adata.layers[key] = layer
-    adata.uns["STADIFFUSER_summary"] = summary
-    if query is None:
-        adata.uns.pop("STADIFFUSER_query", None)
-    else:
-        adata.uns["STADIFFUSER_query"] = {
-            "coords": query["coords"],
-            "codes": query["codes"],
-            "spatial": query["spatial"],
-            "latent": np.asarray(query["latent"], np.float32),
-            "sampled": np.asarray(query["sampled"], np.float32),
-            "n_hvg": int(gene_idx.size),
-            "gene_index": np.asarray(gene_idx, np.int64),
-            "graph": query["graph"],
-            "evidence": query["evidence"],
-        }
-    _state.publish(adata, "stadiffuser", provenance, writes=WRITES,
-                   optional=OPTIONAL_WRITES)

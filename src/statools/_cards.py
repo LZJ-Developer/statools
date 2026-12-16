@@ -337,27 +337,27 @@ CARDS: dict[str, Card] = {
     ),
     "stadiffuser": Card(
         question=("How do I simulate a fresh slice of this tissue at observed or new "
-                  "coordinates?"),
-        why=("returns a sampled latent and its decoded expression, next to the "
-             "autoencoder's latent and reconstruction; the sample is a fresh "
-             "draw, not a denoised copy"),
+                  "coordinates or query a frozen E5 point or E0 section?"),
+        why=("fit E5 for point queries or E0 for dense sections and reuse the saved "
+             "model. The legacy route fits and samples in one call. Generated "
+             "expression is model-inferred"),
         fails_as=(("an autoencoder read out at 30 epochs (per-gene Pearson "
                    "0.005) is still falling; the loss at the readout epoch says "
                    "so"),),
         cost=("GPU. Historical U-Net tutorial run took 218.7 s at 3,431 spots "
-              "(RTX 5090). A query adds a second draw. Experimental MLP and "
-              "DDIM require separate validation."),
+              "(RTX 5090). E0/E5 train each section and a shared MLP. Frozen "
+              "queries skip training. See docs/stadiffuser-e5.md for validation."),
         fidelity=Fidelity(
             "close",
             "reconstruction 0.111 vs the authors' rerun 0.100; the radius "
             "graph is edge-identical",
             "docs/acceptance.md, STADiffuser row"),
         requires=(
-            ("raw counts", "invalid_data_type"),
+            ("raw counts for fitting or sealed weights for a query", "invalid_data_type"),
             ("coordinates in a shared frame", "missing_spatial"),
             ("compatible sampler and conditioning", "invalid_experiment"),
             ("valid scales and positional codes", "coordinate_frame_mismatch"),
-            ("supported radius graph for each draw", "empty_graph"),
+            ("supported radius graph except for frozen E5", "empty_graph"),
         ),
         capabilities=("counts", "coords"),
         min_instances=100,
