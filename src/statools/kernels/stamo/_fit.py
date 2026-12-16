@@ -329,6 +329,7 @@ class Trainer:
         self.V = None
         self.full = None
         self.full_seen = None
+        self._guidance_cache = None
 
     def set_graph(self, eidx, enorm, esgn):
         """The whole guidance graph, as upstream's ``fit`` installs it."""
@@ -342,11 +343,16 @@ class Trainer:
                 f"a modality's feature maps to vertex {top - 1}, but the "
                 f"guidance graph has {V} vertices (its highest edge index is "
                 f"{V - 1}); an isolated vertex has no encoder row")
+        self.clear_graph()
         self.V = V
-        self.full = (eidx[0], eidx[1], enorm, esgn, None)
         self.full_seen = (eidx.copy(), enorm.copy(), esgn.copy())
+        edges, weights, signs = self.full_seen
+        self.full = (edges[0], edges[1], weights, signs, None)
 
     def clear_graph(self):
+        if self._guidance_cache is not None:
+            self.dev.forget(self._guidance_cache.buffers.values())
+            self._guidance_cache = None
         self.full = None
 
     def _draws(self, step, M, n, adj, anneal):
@@ -381,19 +387,8 @@ class Trainer:
                   init=None if self.resident else self.params,
                   opt_state=None if self.resident else self.optimizer,
                   resident=self.resident, resident_shapes=self._pshape,
-                  dev=self.dev)
-        # the step's resident draws are inputs: replace what the constructor
-        # drew with this step's keyed ones
-        writes = [("du_dm0", d["dum"][0]), ("du_dm1", d["dum"][1]),
-                  ("gd_eps", d["geps"])]
-        for k in range(K):
-            writes += [(f"k{k}_eps", d["eps"][k]), (f"k{k}_dm", d["dm"][k])]
-        for nm, arr in writes:
-            st.dev.queue.write_buffer(st.named[nm], 0,
-                                      np.ascontiguousarray(arr).tobytes())
-        st.inp[:] = [{"eps": d["eps"][k], "dm": d["dm"][k]} for k in range(K)]
-        st.du_mask = d["dum"]
-        st.ginp = {"eps": d["geps"]}
+                  dev=self.dev, guidance_cache=self._guidance_cache, draws=d)
+        self._guidance_cache = st.guidance_cache
         st.step()
         terms = st.terms()
         # The parameters and both RMSprop moments stay on the device: the next
@@ -410,6 +405,7 @@ class Trainer:
         # representations are the largest thing on the device, and leaving them
         # in the dispatch pool would pin a fresh set every step (Device.forget).
         keep = {id(b) for b in self.resident.values()}
+        keep.update(id(b) for b in self._guidance_cache.buffers.values())
         self.dev.forget([b for b in st.named.values() if id(b) not in keep])
         self.steps += 1
         return terms

@@ -221,6 +221,8 @@ def check_end_to_end(V):
     rec = prov["record"]
     V.claim("the record is a completed run with no verdict field",
             rec.get("status") == "completed" and "verdict" not in rec)
+    V.claim("the run identifies the spatial negative sampler",
+            rec["params"]["spatial_negatives"]["value"] == "undirected_non_edges_v1")
     V.claim("the record lists every model output",
             set(rec["model_inferred"]) == {"latent", "joint_latent", "labels",
                                            "own_labels"},

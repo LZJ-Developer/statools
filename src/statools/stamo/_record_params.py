@@ -159,6 +159,10 @@ def _params_record(mods, attrs, n_domains, cluster_engine, cluster_rule,
             "rank-paired cross-modality edges (rank adjacency, not genomics)"
             if guidance_info["source"] == "rank-paired"
             else "caller-supplied edges"),
+        "spatial_negatives": _record.param(
+            "undirected_non_edges_v1",
+            "symmetric decoder: exclude self and both directions of each edge; "
+            "sample with replacement, positive term only on complete graphs"),
         "graph_batch": _record.param(
             {"graph_batch_size": int(hyper["graph_batch_size"]),
              "patience": int(hyper["patience"]),

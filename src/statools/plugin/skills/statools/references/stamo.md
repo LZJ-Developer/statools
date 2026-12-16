@@ -47,13 +47,13 @@ The tutorial prints no accuracy -- it plots a joint UMAP, the domains on
 both sections and one cross-predicted marker -- so this entry has no L2
 number to reproduce and does not claim one. What is measured is the port:
 one step against a float64 transcription (`check_stamo`) and the host
-side against upstream's own classes (`check_stamo_loop`, 256 quantities,
-worst 0.07x its bar). The defaults are the L2 driver's protocol, with the
+side against upstream's own classes (`check_stamo_loop`). The defaults are the L2 driver's protocol, with the
 deviations and their consequences in the module docstring; the one
 default that is only the product card's choice is `n_domains=7`, because
 the tutorial's leiden@1.3 names no count. The spatial graph is the shared
-symmetric radius graph, and the modalities are paired by row order, not by
-the FGW anchor mapping.
+symmetric radius graph. Spatial negatives exclude self and both directions
+of each edge because the inner-product decoder is symmetric. Complete
+subgraphs contribute only the positive term. Modalities pair by row order.
 
 ```python
 >>> import numpy as np

@@ -35,67 +35,35 @@ def attach(dev):
 
 
 def _spatial_edges(adj, seed):
-    """The spatial edge loss's positive and negative pairs.
+    """Draw non-neighbours for the symmetric inner-product decoder.
 
-    ``sc.STAGATE.forward`` takes the upper triangle of ``nonzero(adj)`` as the
-    positives (self-loops included, all of them, only shuffled), then hands
-    ``remove_self_loops`` + ``add_self_loops`` to PyG's ``negative_sampling``:
-    as many negatives as positives, no self-loop, no existing edge.  That
-    sampler is host-side work; this draws it from ``seed`` so a step is
-    reproducible, and a caller with its own negatives can pass them in.
-
-    The draws are the ones the one-at-a-time loop made, in the same order:
-    ``randint(0, m, (k, 2))`` fills an array element by element, so it is ``k``
-    calls of ``randint(0, m, 2)`` with the same values, and the accepted pairs
-    are a prefix of the same filtered candidate sequence.  A block that runs
-    out before the count is reached keeps its unexamined tail for the next
-    round (``queued``): dropping it would start the next block further along
-    the stream than the loop got, and on a dense subgraph -- where roughly half
-    the draws are rejected -- that happens at once and changes the negatives.
-    Only the local generator's final state differs (a block may draw past the
-    last pair it needs), and nothing reads it again.
-
-    At tutorial width the loop cost 25 ms of a 32 ms call -- 1,883 accepted
-    draws at ~13 us each, almost all of it per-call overhead in ``randint``
-    (2026-11-29); the two agree pair for pair in
-    ``test_the_spatial_negatives_match_the_one_at_a_time_loop``.
+    Keep upstream's upper-triangle positives (including the diagonal). Both
+    orientations have the same score, so neither can be a negative. Sample
+    with replacement, up to one negative per positive. A complete graph
+    contributes only the positive term.
     """
-    m = int(adj.shape[0])
-    i, j = np.nonzero(adj > 0)
+    m = len(adj)
+    i, j = np.divmod(np.flatnonzero(adj > 0), m)
     keep = i <= j
-    pos = np.stack([i[keep], j[keep]], 1).astype(np.int64)
-    want = int(pos.shape[0])
-    if want == 0:
-        return pos, np.zeros((0, 2), np.int64)
-    # Membership in `known`, without a Python set: the positive pairs, sorted,
-    # searched once per block. One direction only -- the loop this replaces
-    # wrote `{(b, a) for b, a in known}`, whose variables are already in the
-    # tuple's order, so it re-added the same pairs and a reversed pair is a
-    # legal negative here. That is the behaviour to keep, not to fix.
-    fwd = np.sort(pos[:, 0] * m + pos[:, 1])
-
-    def is_known(flat):
-        return fwd[np.clip(np.searchsorted(fwd, flat), 0, fwd.size - 1)] == flat
-
+    pos = np.column_stack((i[keep], j[keep])).astype(np.int64, copy=False)
+    want = len(pos)
+    if not want or m < 2:
+        return pos, np.empty((0, 2), np.int64)
     rng = np.random.RandomState(seed)
-    out, got, queued = [], 0, None
-    while got < want:
-        block = rng.randint(0, m, (2 * (want - got) + 64, 2))
-        if queued is not None and queued.size:
-            # candidates a previous block drew but the loop never reached:
-            # they come first, or the second block would start further along
-            # the stream than the one-at-a-time loop got
-            block = np.concatenate([queued, block])
-        flat = block[:, 0] * m + block[:, 1]
-        acc = np.flatnonzero((block[:, 0] != block[:, 1]) & ~is_known(flat))
-        take = min(want - got, int(acc.size))
-        if take:
-            out.append(block[acc[:take]])
-            queued = block[acc[take - 1] + 1:]
-            got += take
-        else:
-            queued = block[:0]
-    return pos, np.concatenate(out, 0).astype(np.int64)
+    # Sparse spatial graphs usually fill the quota in a single block.
+    # Bound rejection even for asymmetric inputs with no valid pairs.
+    pairs = rng.randint(0, m, (2 * want + 64, 2))
+    a, b = pairs.T
+    ok = (a != b) & (adj[a, b] <= 0) & (adj[b, a] <= 0)
+    neg = pairs[ok][:want]
+    if len(neg) < want:
+        valid = (adj <= 0) & (adj.T <= 0)
+        np.fill_diagonal(valid, False)
+        choices = np.flatnonzero(valid)
+        if choices.size:
+            extra = rng.choice(choices, want - len(neg))
+            neg = np.vstack((neg, np.column_stack(np.divmod(extra, m))))
+    return pos, neg.astype(np.int64, copy=False)
 
 
 # ------------------------------------------------------- the guidance graph

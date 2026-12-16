@@ -52,7 +52,8 @@ class Step(_StepBuild, _StepForward, _StepBackward):
                  lam_gate_rec=0.001, modality_weight=None, lr=2e-3,
                  rms_alpha=0.99, rms_eps=1e-8, anneal=0.0, noise=None,
                  sp_edges=None, init=None, loss_edges=None, opt_state=None,
-                 resident=None, resident_shapes=None, dev=None):
+                 resident=None, resident_shapes=None, dev=None,
+                 guidance_cache=None, draws=None):
         self.dev = Device() if dev is None else dev
         attach(self.dev)
         self.K = len(x)
@@ -103,11 +104,12 @@ class Step(_StepBuild, _StepForward, _StepBackward):
             dict(resident_shapes)
         self.EL, self.lnpos, self.lnneg, self.lng = 0, 0, 0, 1
         self._mk_params(H, L, hd, init)
-        self._mk_modalities(x, rep, adj, seed, dropout, sp_edges)
-        self._mk_guidance(g_src, g_dst, g_norm, g_sign, g_y, seed + 1)
+        self._mk_modalities(x, rep, adj, seed, dropout, sp_edges, draws)
+        self._mk_guidance(g_src, g_dst, g_norm, g_sign, g_y, seed + 1,
+                          guidance_cache, draws)
         if loss_edges is not None:
             self._mk_loss_edges(*loss_edges)
-        self._mk_disc(L, hd, seed + 2, dropout)
+        self._mk_disc(L, hd, seed + 2, dropout, draws)
         self._mk_cos()
         self._mk_noise(noise)
         if opt_state is not None:
@@ -202,3 +204,50 @@ class Step(_StepBuild, _StepForward, _StepBackward):
         self.dev.queue.write_buffer(
             self.named["gd_eps"], 0,
             np.ascontiguousarray(rng.randn(self.V, L).astype(np.float32)).tobytes())
+
+
+class MeanEncoder(_StepBuild, _StepForward):
+    """Read one full modality without constructing the training step.
+
+    The mean uses the trained encoder and full-graph BN with dropout off.
+    Neither counts, guidance, sigma, nor optimizer state contributes to it.
+    """
+
+    def __init__(self, dev):
+        self.dev = dev
+        attach(dev)
+
+    def read(self, k, rep, adj, params):
+        p = f"k{k}_"
+        m, R = rep.shape
+        H, L = params[p + "Wl"].shape
+        self.named, self.bshape = {}, {}
+        # Graph registers raw and prefixed names. Isolate both namespaces
+        # so a readout cannot rebind the trainer's weights or graph.
+        previous = self.dev.names
+        self.dev.names = {}
+        try:
+            G, e = self._encoder_graph(adj, k)
+            self.dim = {k: {"m": m, "R": R, "H": H, "L": L, "e": e, "G": G}}
+            for name in ("W0", "a10", "a20", "bng", "bnb", "Wl", "a1l", "a2l"):
+                self._up(p + name, np.asarray(params[p + name], np.float32))
+            self._up(p + "rep", np.asarray(rep, np.float32))
+            self._up(p + "dm", np.ones((m, H), np.float32))
+            for name in ("out0", "lk0", "xh0", "bn0", "h"):
+                self._buf(p + name, (m, H))
+            self._buf(p + "loc", (m, L))
+            self._buf(p + "bnstat", (2 * H,))
+            for tag, width in (("0", H), ("l", L)):
+                for name, shape in self._attention_shapes(tag, m, width, e).items():
+                    self._buf(p + name, shape)
+            self.dev.register(self.named)
+            enc = self.dev.create_command_encoder()
+            cp = self.dev.pass_(enc)
+            self._encoder_mean(cp, k)
+            cp.end()
+            self.dev.submit(enc)
+            return self.dev.read(p + "loc", (m, L))
+        finally:
+            self.dev.names = previous
+            self.dev.forget(self.named.values())
+            self.named.clear()

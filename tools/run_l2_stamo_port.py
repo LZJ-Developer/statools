@@ -98,13 +98,15 @@ def _edge_list(rna, peaks):
     return edges, int(sum(propagated))
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, profile_only=False) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("epochs", nargs="?", type=int, default=300)
     p.add_argument("--seed", type=int, default=666)
     p.add_argument("--n-domains", type=int, default=7)
     p.add_argument("--n-rna", type=int, default=N_RNA)
     p.add_argument("--n-ct", type=int, default=N_CT)
+    p.add_argument("--skip-unimodal-clustering", action="store_true",
+                   help="fit only joint domains; omit per-modality partitions and ARI")
     p.add_argument("--data", type=Path, default=None)
     args = p.parse_args(argv)
 
@@ -167,11 +169,18 @@ def main(argv=None) -> int:
         radius={"RNA": 1.3, "CT": 1.3},
         seed=args.seed,
         cluster="mclust_eee",
+        skip_unimodal_clustering=args.skip_unimodal_clustering,
     )
     summary = result.summary
-    print(f"train: {time.perf_counter() - t2:.1f} s  {summary['training']}")
+    print(f"stamo call: {time.perf_counter() - t2:.1f} s  {summary['training']}")
+    if profile_only:
+        print("Clustering stubbed for profiling. No domain or ARI results.")
+        return 0
     print(f"domains: {summary['domains']}")
-    print(f"between-modality ARI: {summary['ari']}")
+    if args.skip_unimodal_clustering:
+        print("Joint domains only. No between-modality ARI.")
+    else:
+        print(f"between-modality ARI: {summary['ari']}")
     print("deviations: one fit stage; log1p peak representation; mclust EEE")
     # The upstream run this is compared with (docs/acceptance.md): the authors'
     # torch package on the same two files, 300-epoch ceiling with early stop at

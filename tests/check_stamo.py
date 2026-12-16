@@ -625,7 +625,27 @@ def fd_witness(d, params, cfg):
     return worst
 
 
+def check_mean_encoder():
+    """Match the old full forward on two modalities with different shapes."""
+    from statools.kernels.stamo._step import MeanEncoder
+
+    d = make_case()
+    params = init_params(d)
+    st = Step(d["x"], d["rep"], d["mask"], d["pmsk"], d["g"], d["idx"],
+              H=d["H"], L=d["L"], hd=d["hd"], dropout=0.0, init=params)
+    st.forward()
+    encoder = MeanEncoder(st.dev)
+    bindings = st.dev.names.copy()
+    for k in range(d["K"]):
+        expected = st.dev.read(f"k{k}_loc", (d["M"][k], d["L"]))
+        actual = encoder.read(k, d["rep"][k], d["mask"][k], params)
+        np.testing.assert_array_equal(actual, expected)
+        assert st.dev.names == bindings
+    print("mean encoder matches full forward and restores device bindings")
+
+
 def main():
+    check_mean_encoder()
     print("not covered here: anchor_pairs (stage-2 FGW pairing -- the solver "
           "is gw.SemirelaxedFGW's, checked by check_gw), u2c/sup_loss (not "
           "ported; u2c is None in the tutorial), normalize_u, the commented-out "

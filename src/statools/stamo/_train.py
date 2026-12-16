@@ -47,7 +47,8 @@ def _assembled(mods, bundle):
         "xlbl": [-np.ones(n, np.int64) for _ in names],
         "xdwt": [np.ones(n, np.float32) for _ in names],
     }
-    ann = AnnDataset(ids, arrays, [m["adj"] for m in mods], mode="train")
+    ann = AnnDataset(ids, arrays, [m["adj"] for m in mods], mode="train",
+                     anchor_counts_only=True)
     graph = GraphDataset(bundle["eidx"], bundle["ewt"], bundle["esgn"],
                          neg_samples=NEG_SAMPLES)
     return ann, graph
@@ -93,7 +94,7 @@ def _loss_span(hist):
     return first, last
 
 
-def _encode(trainer, mods, bundle, latent_dim, seed, n_epochs):
+def _encode(trainer, mods, seed, n_epochs):
     """Each modality's posterior mean from one full-batch encoder pass.
 
     The port keeps no running batch-norm statistics, so inference re-runs the
@@ -103,28 +104,13 @@ def _encode(trainer, mods, bundle, latent_dim, seed, n_epochs):
     training collate used, so the latent is not a minibatch average. A
     non-finite latent is a refusal with a cheaper retry, not a result.
     """
-    from statools.kernels.stamo import Step, normalize_edges
+    from statools.kernels.stamo._step import MeanEncoder
 
     names = [m["name"] for m in mods]
-    n = mods[0]["x"].shape[0]
-    enorm = normalize_edges(bundle["eidx"], bundle["ewt"])
-    guidance = (bundle["eidx"][0], bundle["eidx"][1], enorm, bundle["esgn"],
-                None)
-    step = Step(
-        [m["model_counts"] for m in mods], [m["rep_used"] for m in mods],
-        [m["adj"] for m in mods], np.ones((n, len(names)), np.float32),
-        guidance, bundle["idx"], H=HIDDEN, L=int(latent_dim), hd=DISC_HIDDEN,
-        seed=int(seed), dropout=0.0, lam_data=LAM_DATA, lam_kl=LAM_KL,
-        lam_graph=LAM_GRAPH, lam_align=LAM_ALIGN, lam_cos=LAM_COS,
-        lam_gate_rec=LAM_GATE, lr=LR, rms_alpha=RMS_ALPHA, rms_eps=RMS_EPS,
-        init=trainer.params, dev=trainer.dev)
-    step.forward()
-    latents = [step.dev.read(f"k{k}_loc", (n, int(latent_dim))).astype(np.float32)
-               for k in range(len(names))]
-    # the latents are the only thing this pass produces; its two dense (M, F)
-    # representations would otherwise stay pinned by the dispatch pool for the
-    # life of the device
-    step.dev.forget(step.named.values())
+    encoder = MeanEncoder(trainer.dev)
+    params = trainer.params
+    latents = [encoder.read(k, m["rep_used"], m["adj"], params)
+               for k, m in enumerate(mods)]
     for name, latent in zip(names, latents):
         if not np.isfinite(latent).all():
             raise ToolError(

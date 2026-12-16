@@ -1,5 +1,7 @@
 """`Step`'s construction half: buffers, parameters, graphs and pass helpers."""
 
+from typing import NamedTuple
+
 import numpy as np
 
 from statools.kernels.core import Graph, U, fbits
@@ -8,6 +10,16 @@ from statools.kernels.core import Graph, U, fbits
 # profile_stamo_step.py`` patches ``_spatial_edges`` to time it, and a bound
 # function would bypass the patch.
 from statools.kernels.stamo import _graph_host
+
+
+class _Guidance(NamedTuple):
+    """Read-only full graph buffers shared within one Trainer.set_graph."""
+    forward: dict
+    reverse: dict
+    doubled: dict
+    attention: np.ndarray
+    buffers: dict
+    shapes: dict
 
 
 class _StepBuild:
@@ -113,8 +125,22 @@ class _StepBuild:
         for name, n in (("db0", hd), ("db1", hd), ("db2", K)):
             self._tensor(name, get(name, lambda m=n: np.zeros(m)), True)
 
-    def _mk_modalities(self, x, rep, adj, seed, dropout, sp_edges=None):
-        rng = np.random.RandomState(seed + 11)
+    def _encoder_graph(self, adj, k):
+        m = len(adj)
+        gi, gj = np.divmod(np.flatnonzero(adj > 0), m)
+        # An edge j -> i carries the attention row i gives column j.
+        return self._graph(gj.astype(np.uint32), gi.astype(np.uint32), m,
+                           f"s{k}"), int(gi.size)
+
+    @staticmethod
+    def _attention_shapes(tag, m, nx, e):
+        return {f"xp{tag}": (m, nx), f"a1h{tag}": (m,), f"a2h{tag}": (m,),
+                f"s{tag}": (e,), f"mx{tag}": (m,), f"ex{tag}": (e,),
+                f"den{tag}": (m,), f"att{tag}": (e,)}
+
+    def _mk_modalities(self, x, rep, adj, seed, dropout, sp_edges, draws):
+        if draws is None:
+            rng = np.random.RandomState(seed + 11)
         self.enc, self.inp, self.sp = [], [], []
         for k in range(self.K):
             p, m, b, F, R = f"k{k}_", self.M[k], self.batch, self.F[k], self.R[k]
@@ -132,27 +158,26 @@ class _StepBuild:
                 ypair = ypair.astype(np.float32)
             sp = np.stack([ssp, dsp], 1).astype(np.int64)
             ep, en = int((ypair > 0.5).sum()), int((ypair <= 0.5).sum())
-            gi, gj = np.nonzero(adjk > 0)
-            e = int(gi.size)
+            G, e = self._encoder_graph(adjk, k)
             ng = max(1, min(65535, ep + en))
-            # an edge j -> i carries the attention row i gives column j
-            G = self._graph(gj.astype(np.uint32), gi.astype(np.uint32), m,
-                            f"s{k}")
             src2 = np.concatenate([sp[:, 0], sp[:, 1]])
             dst2 = np.concatenate([sp[:, 1], sp[:, 0]])
             pd2 = np.argsort(dst2, kind="stable")
             G2 = self._graph(src2.astype(np.uint32), dst2.astype(np.uint32),
                              m, f"p{k}")
-            eps_np = rng.randn(m, L).astype(np.float32)
-            dm_np = (rng.rand(m, H) < 1.0 - dropout).astype(np.float32) \
-                / (1.0 - dropout)
+            if draws is None:
+                eps_np = rng.randn(m, L).astype(np.float32)
+                dm_np = ((rng.rand(m, H) < 1.0 - dropout).astype(np.float32)
+                         / (1.0 - dropout))
+            else:
+                eps_np, dm_np = draws["eps"][k], draws["dm"][k]
             self.inp.append({"eps": eps_np, "dm": dm_np})
             self.sp.append((sp[:, 0], sp[:, 1], ypair, ep, en))
             extra = {
                 "perm2": (pd2 % sp.shape[0]).astype(np.uint32),
                 "eps": eps_np,
                 "dm": dm_np,
-                "x": xa,
+                # nbdec reads only the transposed counts.
                 "xT": np.ascontiguousarray(xa.T),
                 "lv": xa.sum(1).astype(np.float32),
                 "rep": np.asarray(rep[k], np.float32),
@@ -180,10 +205,8 @@ class _StepBuild:
                       "dsc": (F,), "db": (F,), "dlth": (F,), "nllp": (F,),
                       "dusamp": (b, L), "dvsub": (F, L)}
             for tag, nx in (("0", H), ("l", L), ("s", L)):
+                shapes.update(self._attention_shapes(tag, m, nx, e))
                 shapes.update({
-                    f"xp{tag}": (m, nx), f"a1h{tag}": (m,), f"a2h{tag}": (m,),
-                    f"s{tag}": (e,), f"mx{tag}": (m,), f"ex{tag}": (e,),
-                    f"den{tag}": (m,), f"att{tag}": (e,),
                     f"datt{tag}": (e,), f"dxp{tag}": (m, nx),
                     f"dden{tag}": (m,), f"duu{tag}": (e,),
                     f"dus{tag}": (m,), f"dud{tag}": (m,)})
@@ -195,15 +218,9 @@ class _StepBuild:
                            "e": e, "npairs": ep + en, "ng": ng, "ep": ep,
                            "en": en, "G": G, "G2": G2}
 
-    def _mk_guidance(self, src, dst, norm, sign, y, seed):
-        p = "gd_"
-        L = self.shape["vrepr"][1]
-        self.gsrc = src, dst, norm, sign, y
+    def _build_guidance(self, src, dst, norm, sign, y):
+        before = set(self.named)
         att = np.asarray(sign, np.float64) * np.asarray(norm, np.float64)
-        self.gatt = att.astype(np.float32)
-        self.npos = int((np.asarray(y) > 0.5).sum()) if y is not None else 0
-        self.nneg = int(src.size - self.npos) if y is not None else 0
-        self.gng = max(1, min(65535, src.size))
         pd = np.argsort(dst, kind="stable")
         pdr = np.argsort(src, kind="stable")
         s2 = np.concatenate([src, dst])
@@ -215,8 +232,6 @@ class _StepBuild:
                                np.asarray(src, np.uint32), self.V, "gr")
         self.Gg2 = self._graph(np.asarray(s2, np.uint32),
                                np.asarray(t2, np.uint32), self.V, "g2")
-        self.ginp = {"eps": np.random.RandomState(seed).randn(self.V, L)
-                     .astype(np.float32)}
         extra = {
             "src": np.asarray(src, np.uint32),
             "dst": np.asarray(dst, np.uint32),
@@ -228,10 +243,33 @@ class _StepBuild:
             "att": att.astype(np.float32)[pd],
             "att_rev": np.ascontiguousarray(att.astype(np.float32)[pdr]),
             "perm2": (pd2 % src.size).astype(np.uint32),
-            "eps": self.ginp["eps"],
         }
         for nm, arr in extra.items():
-            self._up(p + nm, arr)
+            self._up("gd_" + nm, arr)
+        keys = self.named.keys() - before
+        return _Guidance(self.Ggf, self.Ggr, self.Gg2, att.astype(np.float32),
+                         {k: self.named[k] for k in keys},
+                         {k: self.bshape[k] for k in keys if k in self.bshape})
+
+    def _mk_guidance(self, src, dst, norm, sign, y, seed, cache, draws):
+        p = "gd_"
+        L = self.shape["vrepr"][1]
+        self.gsrc = src, dst, norm, sign, y
+        self.npos = int((np.asarray(y) > 0.5).sum()) if y is not None else 0
+        self.nneg = int(src.size - self.npos) if y is not None else 0
+        self.gng = max(1, min(65535, src.size))
+        if cache is None:
+            cache = self._build_guidance(src, dst, norm, sign, y)
+        else:
+            self.named.update(cache.buffers)
+            self.bshape.update(cache.shapes)
+        self.guidance_cache = cache
+        self.Ggf, self.Ggr, self.Gg2 = cache.forward, cache.reverse, cache.doubled
+        self.gatt = cache.attention
+        # Trainer already supplies the keyed draws. Standalone steps draw locally.
+        self.ginp = {"eps": (np.random.RandomState(seed).randn(self.V, L)
+                             .astype(np.float32) if draws is None else draws["geps"])}
+        self._up("gd_eps", self.ginp["eps"])
         for nm, shp in (("ptr", (self.V, L)), ("loc", (self.V, L)),
                         ("std", (self.V, L)), ("pre", (self.V, L)),
                         ("v", (self.V, L)), ("dv", (self.V, L)),
@@ -295,15 +333,18 @@ class _StepBuild:
             self.dev.queue.write_buffer(self.sq["sq_" + name], 0,
                                         a.tobytes())
 
-    def _mk_disc(self, L, hd, seed, dropout):
+    def _mk_disc(self, L, hd, seed, dropout, draws):
         p = "du_"
         self.Hd = hd
-        rng = np.random.RandomState(seed)
         n = self.K * self.batch
         self.du_n = n
-        self.du_mask = [
-            (rng.rand(n, hd) < 1.0 - dropout).astype(np.float32)
-            / (1.0 - dropout) for _ in range(2)]
+        if draws is None:
+            rng = np.random.RandomState(seed)
+            self.du_mask = [
+                (rng.rand(n, hd) < 1.0 - dropout).astype(np.float32)
+                / (1.0 - dropout) for _ in range(2)]
+        else:
+            self.du_mask = draws["dum"]
         self._up(p + "dm0", self.du_mask[0])
         self._up(p + "dm1", self.du_mask[1])
         self._up(p + "y", np.concatenate(

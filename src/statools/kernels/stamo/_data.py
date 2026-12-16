@@ -30,9 +30,13 @@ class AnnDataset:
     modality's identity (the "raw" adjacency), then the paired mask.
     """
 
-    def __init__(self, xuids, arrays, adjs, mode="train", getitem_size=1):
+    def __init__(self, xuids, arrays, adjs, mode="train", getitem_size=1,
+                 *, anchor_counts_only=False):
         if mode not in ("train", "eval"):
             raise ValueError("Invalid `mode`!")
+        # Trainer consumes only x[:B] for reconstruction. xrep and adjacency
+        # still include every neighbour for the graph attention encoder.
+        self.anchor_counts_only = anchor_counts_only
         self.mode = mode
         self.xuids = [list(x) for x in xuids]
         self.arrays = {k: [np.asarray(a) for a in v] for k, v in arrays.items()}
@@ -115,7 +119,8 @@ class AnnDataset:
                     new_idx = np.concatenate([idx, neighbour])
                 else:
                     new_idx = idx
-                items.append(self._index_array(data, new_idx))
+                rows = idx if self.anchor_counts_only and block == "x" else new_idx
+                items.append(self._index_array(data, rows))
                 new_idx_list.append(new_idx)
         for ii, adj in enumerate(self.adjs):
             idx = new_idx_list[ii]
@@ -241,7 +246,7 @@ def step_noise(seed, step, *, M, H, L, hd, V, n, dropout=0.2, anneal=0.0,
     guidance sample's ``eps``, the two discriminator masks and -- when the
     burn-in is active -- the discriminator's input noise; the spatial edge
     pairs come last, each modality's negative sampler from one derived seed
-    (``_spatial_edges``, PyG's rule).
+    (``_spatial_edges``, undirected non-neighbours).
 
     ``adj`` is the minibatch's spatial submatrices when the caller wants the
     edge-loss pairs drawn here too; without it ``Step`` draws them itself.

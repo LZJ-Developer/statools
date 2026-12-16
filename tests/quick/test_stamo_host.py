@@ -211,6 +211,19 @@ def _ann(xuids, adjs=None, rows=3):
     return S.AnnDataset(xuids, arrays, adjs)
 
 
+def test_anchor_counts_only_keeps_neighbours_for_the_encoder():
+    ds = _ann([["a", "b", "c"]] * 2, [np.ones((3, 3))] * 2)
+    ds.getitem_size = 2
+    full = ds[0]
+    ds.anchor_counts_only = True
+    compact = ds[0]
+    assert full[0].shape[0] == 3
+    for k in range(2):
+        np.testing.assert_array_equal(compact[k], full[k][:2])
+    for actual, expected in zip(compact[2:], full[2:], strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
 def test_ann_dataset_shared_view_and_paired_mask():
     ds = _ann([["a", "b", "c"], ["b", "c", "d"]])
     # The shared view is the concatenation with duplicates dropped.
@@ -373,19 +386,13 @@ def test_graph_dataset_len_ceils_for_a_partial_batch():
 
 
 def _spatial_edges_one_at_a_time(adj, seed):
-    """The loop ``_spatial_edges`` used before 2026-11-29, kept as its oracle.
-
-    Note the second comprehension: ``{(b, a) for b, a in known}`` unpacks the
-    pair in the order it is written, so it re-adds the same tuples and a
-    reversed pair stays a legal negative. The vectorised version reproduces
-    that, quirk included.
-    """
+    """Independent rejection sampler for sparse graphs."""
     m = adj.shape[0]
     i, j = np.nonzero(adj > 0)
     keep = i <= j
     pos = np.stack([i[keep], j[keep]], 1).astype(np.int64)
-    known = {(int(a), int(b)) for a, b in pos}
-    known |= {(b, a) for b, a in known}
+    known = set(zip(i, j))
+    known |= {(b, a) for a, b in known}
     rng = np.random.RandomState(seed)
     neg = []
     while len(neg) < pos.shape[0]:
@@ -398,10 +405,7 @@ def _spatial_edges_one_at_a_time(adj, seed):
 
 def test_the_spatial_negatives_match_the_one_at_a_time_loop():
     rng = np.random.RandomState(5)
-    # the last two are dense enough that ~half the draws are rejected,
-    # so the block-and-queue path has to extend past its first block
-    for m, deg, seed in ((20, 2, 3), (60, 8, 9), (200, 4, 7), (300, 30, 5),
-                         (60, 60, 1), (120, 120, 2)):
+    for m, deg, seed in ((20, 2, 3), (60, 8, 9), (200, 4, 7), (300, 30, 5)):
         adj = np.zeros((m, m), np.float32)
         adj[rng.randint(0, m, m * deg), rng.randint(0, m, m * deg)] = 1.0
         p_ref, n_ref = _spatial_edges_one_at_a_time(adj, seed)
@@ -411,6 +415,27 @@ def test_the_spatial_negatives_match_the_one_at_a_time_loop():
         # no self-loop, no positive pair, in that order
         assert not np.any(n[:, 0] == n[:, 1])
         assert n.shape == (p.shape[0], 2)
+
+
+def test_spatial_negatives_cannot_contradict_the_symmetric_decoder():
+    adj = np.eye(3)
+    adj[0, 1] = adj[1, 0] = 1
+    pos, neg = S._spatial_edges(adj, 1)
+    assert (0, 1) in map(tuple, pos)
+    assert len(pos) == len(neg) == 4
+    assert all(a != b and not adj[a, b] and not adj[b, a] for a, b in neg)
+
+
+def test_dense_spatial_negatives_terminate_and_use_only_valid_pairs():
+    for m in (1, 3, 20):
+        pos, neg = S._spatial_edges(np.ones((m, m)), 1)
+        assert len(pos) == m * (m + 1) // 2 and neg.shape == (0, 2)
+    adj = np.ones((20, 20))
+    adj[0, 1] = adj[1, 0] = 0
+    pos, neg = S._spatial_edges(adj, 2)
+    assert len(neg) == len(pos)
+    assert all({a, b} == {0, 1} for a, b in neg)
+    np.testing.assert_array_equal(neg, S._spatial_edges(adj, 2)[1])
 
 
 def test_the_spatial_negatives_draw_down_from_the_same_seed():

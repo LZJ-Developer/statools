@@ -1299,7 +1299,7 @@ def port_step_section(rows, up, case, g, vertices):
     rows.exact("portstep.full_graph",
                tr.full_seen is not None
                and np.array_equal(tr.full_seen[1], enorm))
-    rows.exact("portstep.graph_cleared", tr.full is None)
+    rows.exact("portstep.graph_cleared", tr.full is None and tr._guidance_cache is None)
     # The dispatch pool pins the buffers each bind group was built from, and
     # this trainer builds a fresh Step -- both modalities' dense (M, F)
     # representations included -- per step. Without Device.forget the pool
@@ -1327,12 +1327,21 @@ def port_step_section(rows, up, case, g, vertices):
           f"graph's {eidx.shape[1]}")
 
     # ---- the optimizer's second moment carries
-    def two_steps(carry):
+    def two_steps(carry, *, rebuild=False):
         t = trainer(draws)
         t.set_graph(eidx, enorm, esgn)
         out = []
+        first = None
         for rec in runs[:2]:
+            if rebuild and first is not None:
+                t.set_graph(eidx, enorm, esgn)
+                rows.exact("portstep.graph_invalidated", t._guidance_cache is None)
             t.train_step(*rec["inputs"])
+            if first is None:
+                first = t._guidance_cache
+            elif carry:
+                rows.exact("portstep.graph_rebuilt" if rebuild else "portstep.graph_reused",
+                           first is not None and (t._guidance_cache is first) != rebuild)
             out.append({k: v.copy() for k, v in t.params.items()})
             if not carry:
                 t.optimizer = {k: np.zeros_like(v)
@@ -1340,6 +1349,9 @@ def port_step_section(rows, up, case, g, vertices):
         return out
 
     carried, reset = two_steps(True), two_steps(False)
+    rebuilt = two_steps(True, rebuild=True)
+    rows.exact("portstep.graph_cache_bitwise",
+               all(np.array_equal(carried[1][k], rebuilt[1][k]) for k in carried[1]))
     gap = max(float(np.abs(carried[1][k] - reset[1][k]).max())
               for k in carried[1])
     rows.exact("portstep.opt_state_carried", gap > 0.0)

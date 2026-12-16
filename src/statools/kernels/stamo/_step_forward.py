@@ -52,9 +52,9 @@ class _StepForward:
         cp.end()
         dev.submit(enc)
 
-    def _enc_fwd(self, cp, k):
+    def _encoder_mean(self, cp, k):
         dev, d, p = self.dev, self.dim[k], f"k{k}_"
-        m, H, L = d["m"], d["H"], d["L"]
+        m, H = d["m"], d["H"]
         self._attn_fwd(cp, self._layer(k, "0"), p + "out0")
         g, s = dev.grid(m * H)
         dev.dispatch(cp, "lky", [p + "out0", p + "lk0"], U(m * H, 0, s), g)
@@ -62,6 +62,11 @@ class _StepForward:
                                      p + "bn0", p + "bnstat"], U(m, H), H)
         self._mul(cp, p + "bn0", p + "dm", p + "h", m * H)
         self._attn_fwd(cp, self._layer(k, "l"), p + "loc")
+
+    def _enc_fwd(self, cp, k):
+        dev, d, p = self.dev, self.dim[k], f"k{k}_"
+        m, L = d["m"], d["L"]
+        self._encoder_mean(cp, k)
         self._attn_fwd(cp, self._layer(k, "s"), p + "pre")
         g, s = dev.grid(m * L)
         dev.dispatch(cp, "sp", [p + "pre", p + "std"], U(m * L, 0, s), g)
