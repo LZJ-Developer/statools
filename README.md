@@ -130,6 +130,31 @@ statools.stavelo(adata)                                   # spliced/unspliced �
 statools.stavag(adata)                                    # 空间可变基因（DVG/TVG）+ 基因模块
 ```
 
+**SEAREG 单切片配置**　省略参数时沿用 statools 的 500 轮、半径倍数 3、
+10 个分片和每 10 轮刷新负样本。要复用[上游 1.0.0 的新数据配置](https://github.com/xmyjy/SEAREG/blob/ebb3a689f601fb31987421994bea6de6c53358a3/seareg/defaults.py)，
+可按下例显式传入。示例采用 ME13_joint_2187，过滤后有 2,187 个 spot 和
+3,883,477 条二值正边。其他数据请替换为自己的过滤后统计量，已有运行可从
+`peaks_adata.uns["seareg"]["positives"]` 读取正边数。
+
+```python
+n_spots, positive_edges = 2187, 3_883_477
+pn_r = 10
+small = n_spots <= 2500
+shards = 10 * max(1, (positive_edges * pn_r + 69_999_999) // 70_000_000)
+statools.seareg(
+    peaks_adata, n_epochs=300 if small else 500,
+    spatial_neighbors=4 if small else 3, spatial_weight=0.5,
+    negative_refresh=5 if small else 10, pn_r=pn_r, shards=shards,
+)
+```
+
+`negative_refresh=0` 仅在重新分片时换负样本。多切片省略该参数时每 5 轮刷新，
+与每 50 轮更新的深度门控相互独立。实际间隔写入 `uns["seareg"]["training"]["batch"]`
+和运行记录。示例只对齐训练日程与空间图设置，聚类仍使用 statools 的引擎。
+
+内置 `mclust_eee` 统一使用 Python 实现 `mclust_py`（发行包 `pymclustR`）。
+安装 `statools[cluster]` 即可，不需要 R 或 rpy2。STAX 的邻域投票也在 Python 中完成。
+
 除 `stamarker` 外都可以不传 `n_domains`：默认值是教程自己的那个数，因为论文之间比 ARI 时
 k 和对照都得固定，改默认值会让两边的数不可比。传 `None` 时由 mclust EEE 在 4..12 里按 BIC
 选一个，并把整条 BIC 曲线和与次优的差写进记录——这是"看引擎怎么读"，不是"替你判断组织几层"

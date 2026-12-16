@@ -7,6 +7,9 @@
 
 ### Added
 
+- SEAREG 公开 `negative_refresh`。单切片默认 10，多切片默认 5，可设为 0 仅在
+  重新分片时刷新。运行记录保存实际间隔。README 提供上游单切片参数示例。
+
 - **用户层四动词与 Spatial Link**（`verbs.py`、`_links.py`、`_methods.py`、`_resolve.py`、
   `_staging.py`，ADR 0013）：`statools.link` / `domain` / `align` / `dynamics` 接收
   AnnData-like 对象，在 `uns['statools']['links']` 登记并解析 spatial Link，经只读暂存代理
@@ -37,6 +40,26 @@
   两种路径都跑通；`n_domains=None` 时的域数仍按 `SWEEP` 上缘记录为未分辨。
 
 ### Changed
+
+- SEAREG 多切片的 GPU 负样本与正则项权重缓存现在跟随采样器同时刷新。
+  旧实现每 5 轮重采样，缓存键每 10 轮才变化，可能从第 6 轮起复用旧负样本。
+  依赖旧轨迹的分析应使用旧提交回放。独立 T6 驱动已有正确的刷新周期。
+
+- STAligner 和 STACAME 共享单次三元组求导。STALocator 复用冻结切片编码。
+  STAVelo 按报告需要回读损失，STAMapper 跳过不参与 AMI 选择的推理。
+- STAGE 删除未使用的梯度归约，STADiffuser 全图训练复用输入及掩码。
+  SEAREG 限制采样缓存生命周期并按大小选择索引，STAVAG 用二分查找计算单次置换 SPS。
+
+- STAGATE 等使用 `seurat` 的入口复用全矩阵归一化结果。STAX 合并梯度裁剪与
+  Adam 提交，复用首尾轮读出，修复单轮训练记录缺失末轮损失的问题。
+
+- 聚类记录标明 Python 实现 `mclust_py`，层次初始化复用空闲槽位以降低内存占用。
+- STAMO 最终编码仅计算均值。STASCAN 训练省略 RGB 输入梯度，显式反向调用仍默认计算。
+
+- STAMO 的空间负采样排除反向邻边，完全图仅计算正项。相同种子的训练轨迹会改变。
+  旧结果用 `c874f6e` 回放。复用引导图，省去冗余噪声、计数矩阵上传和邻居计数切片。
+- STAMarker 默认使用 `marker_loss="class"`。旧实验可显式指定 `"batch"`。
+  两张 DLPFC 切片的平均 marker 排序改善，部分层下降，分层数据见 PORTING.md。
 
 - **STAGATE、STAX、STAMarker、STAligner、STAVELO、STADiffuser 的半径图统一委托
   `_links.spatial_graph`**：直接入口与 verb 用同一构造器生成同一条 `G + I` 边关系，保留各自
