@@ -570,6 +570,15 @@ def loop_case(dev, size=32, n_class=4, seed=41):
              want["grads"]["classifier.4.weight"],
              floor["grads"]["classifier.4.weight"])
 
+    # Re-run the same batch and dropout mask without differentiating pixels.
+    model.forward(mask.astype(np.float32))
+    model.loss(y_big[:n])
+    model.backward(input_grad=False)
+    fast = model.grads()
+    rows.claim("all parameter gradients match without RGB gradients",
+               got.keys() == fast.keys() and
+               all(np.array_equal(got[k], fast[k]) for k in got), "  (exact)")
+
     # a forward whose gradient dirtied the buffers must not leave state that
     # the next batch reads: predict() runs in eval mode on its own input
     probs = model.predict(x_small)

@@ -264,7 +264,7 @@ class StascanNet:
         dev.submit(enc)
         return float(dev.read("loss", (1,))[0])
 
-    def backward(self):
+    def backward(self, *, input_grad=True):
         """Every parameter gradient, in one compute pass over resident buffers.
 
         The chain: cross-entropy -> both linears -> dropout (same mask) -> ReLU
@@ -321,7 +321,8 @@ class StascanNet:
             gb, sb = dev.grid(m * cout)
             dev.dispatch(cp, "actg", [f"c{i}_y", f"c{i}_h", dy],
                          U(m * cout, 0, sb), gb, scope=self.b)
-            dev.conv_bwd(cp, self._src(i), f"c{i}_w", dy, f"c{i}_dx",
+            dx = f"c{i}_dx" if i or input_grad else None
+            dev.conv_bwd(cp, self._src(i), f"c{i}_w", dy, dx,
                          f"c{i}_w_g", (n, h, w, cin, cout, 3, 3), pad=1,
                          scope=self.b)
             # a conv's bias gradient is the column sum of its dY, which is
@@ -368,7 +369,7 @@ class StascanNet:
         self.forward(mask)
         loss = self.loss(labels)
         ok = int((self.logits().argmax(1) == np.asarray(labels)).sum())
-        self.backward()
+        self.backward(input_grad=False)
         self.step()
         return loss, ok
 

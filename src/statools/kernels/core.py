@@ -3012,7 +3012,7 @@ class Device:
 
         ``shape`` is the forward's (N, Hin, Win, Cin, Cout, KH, KW). ``x`` is
         the forward input, ``dy`` the forward output gradient in the (M, Cout)
-        layout, ``dx`` the NHWC dX and ``dw`` (K, Cout) -- the layout the
+        layout, ``dx`` the NHWC dX (None skips it), ``dw`` (K, Cout) -- the layout the
         forward's ``w`` is already in, so an optimiser reads it untransposed.
 
         dX is one tile gathering over input positions (why not matmul + col2im:
@@ -3036,21 +3036,24 @@ class Device:
                              f"dy/dw, got Cout={cout}")
         m = n * oh * ow
 
-        kred = kh * kw * cout
-        # Same widening as the forward (see ``_conv2d_block``): the block is
-        # (rows x cols) and the widest one the channel count pays for wins.
-        if cin % 128 == 0:
-            dxk, dxw, dxm = "conv2d_dx_r8c8", 128, 128
-        elif cin % 64 == 0:
-            dxk, dxw, dxm = "conv2d_dx_r8c4", 64, 128
-        else:
-            dxk, dxw, dxm = "conv2d_dx", 64, 64
-        self.dispatch(cp, dxk, [dy, w, dx],
-                      U(n * hin * win, cin, kred, oh | ow << 16,
-                        hin | win << 16, cout,
-                        stride | kh << 8 | pad << 16 | kw << 24, 0),
-                      ((cin + dxw - 1) // dxw, (n * hin * win + dxm - 1) // dxm),
-                      scope=scope)
+        # A fixed input (e.g. RGB pixels) has no preceding trainable layer.
+        # Its weights still need the full dW reduction below.
+        if dx is not None:
+            kred = kh * kw * cout
+            # Same widening as the forward (see ``_conv2d_block``): the block is
+            # (rows x cols) and the widest one the channel count pays for wins.
+            if cin % 128 == 0:
+                dxk, dxw, dxm = "conv2d_dx_r8c8", 128, 128
+            elif cin % 64 == 0:
+                dxk, dxw, dxm = "conv2d_dx_r8c4", 64, 128
+            else:
+                dxk, dxw, dxm = "conv2d_dx", 64, 64
+            self.dispatch(cp, dxk, [dy, w, dx],
+                          U(n * hin * win, cin, kred, oh | ow << 16,
+                            hin | win << 16, cout,
+                            stride | kh << 8 | pad << 16 | kw << 24, 0),
+                          ((cin + dxw - 1) // dxw, (n * hin * win + dxm - 1) // dxm),
+                          scope=scope)
 
         # Split the reduction so the card is busy: see the dW comment. 512 chunks is
         # ~3 workgroups per SM (170-SM card), which is where the partials cost

@@ -7,7 +7,9 @@ This times the four passes, then each of the thirteen convolutions on its own
 of the backward is not guessed from the two totals.
 
     python -m tools.ablate_stascan
+    python -m tools.ablate_stascan --compare-rgb
 """
+import argparse
 import time
 
 import numpy as np
@@ -55,7 +57,37 @@ def count(label, fn, dev):
     print(f"  {label:<30} {n_d[0]:5d} dispatch  {n_s[0]:3d} submit")
 
 
+def compare_rgb(net, x, y):
+    """Alternate full steps in both orders on one warmed-up device."""
+    times = {"with": [], "without": []}
+    backward = net.backward
+
+    def with_rgb(*, input_grad):
+        backward(input_grad=True)
+
+    try:
+        for i in range(17):
+            for mode in (list(times) if i % 2 else reversed(times)):
+                net.backward = with_rgb if mode == "with" else backward
+                start = time.perf_counter()
+                for _ in range(4):
+                    net.train_step(x, y)
+                net.dev.sync()
+                if i:
+                    times[mode].append((time.perf_counter() - start) * 250)
+    finally:
+        net.backward = backward
+    for mode, samples in times.items():
+        print(mode, "RGB gradient, ms/step p10/p50/p90",
+              np.percentile(samples, [10, 50, 90]))
+    print("pairs faster without RGB gradient",
+          int((np.asarray(times["with"]) > times["without"]).sum()), "/", len(times["with"]))
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compare-rgb", action="store_true")
+    args = parser.parse_args()
     n, size = 32, 224
     net = StascanNet(4, batch=n, size=size, seed=1234)
     net.dev.sync()
@@ -68,10 +100,18 @@ def main():
     net.dev.sync()
     dev, b = net.dev, net.b
 
+    if args.compare_rgb:
+        compare_rgb(net, x, y)
+        return
+
     print("phase")
     tf = timed("forward", net.forward)
     tl = timed("loss", lambda: net.loss(y))
-    tb = timed("backward", net.backward)
+
+    def training_backward():
+        net.backward(input_grad=False)
+
+    tb = timed("backward", training_backward)
     ts = timed("step (sgd)", net.step)
     tot = tf + tl + tb + ts
     print(f"  {'sum':<30}{tot:9.2f} ms")
@@ -79,7 +119,7 @@ def main():
     print("\ndispatches")
     count("forward", net.forward, dev)
     count("loss", lambda: net.loss(y), dev)
-    count("backward", net.backward, dev)
+    count("backward", training_backward, dev)
     count("step", net.step, dev)
 
     print("\nconv forward, per layer (the 3x3 itself, no bias/act/pool)")
@@ -98,7 +138,7 @@ def main():
         conv_f += timed(f"c{i:2d} {cin:4d}->{cout:4d} {h:3d}x{w:<3d}", f)
     print(f"  {'conv forward total':<30}{conv_f:9.2f} ms")
 
-    print("\nconv backward, per layer (dX + dW + the split-k sum)")
+    print("\nconv backward, per layer (dX except RGB, dW and split-k sum)")
     conv_b = 0.0
     for i, (cin, cout) in enumerate(CHANNELS):
         h, w = net.sizes[i]
@@ -106,7 +146,8 @@ def main():
         def f(i=i, cin=cin, cout=cout, h=h, w=w):
             enc = dev.create_command_encoder()
             cp = dev.pass_(enc)
-            dev.conv_bwd(cp, net._src(i), f"c{i}_w", f"c{i}_y", f"c{i}_dx",
+            dev.conv_bwd(cp, net._src(i), f"c{i}_w", f"c{i}_y",
+                         f"c{i}_dx" if i else None,
                          f"c{i}_w_g", (n, h, w, cin, cout, 3, 3), pad=1,
                          scope=b)
             cp.end()
