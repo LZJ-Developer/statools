@@ -4,6 +4,19 @@
 > 使用与安装见 [README](README.md)；每个数的复算命令与数据来源见 [验收记录](docs/acceptance.md)。
 > 机器可读的契约（参数、错误码、schemas）以 `python -m statools schema <tool>` 为准。
 
+## STADiffuser 三维查询更新（2026-12-16）
+
+[实测、迁移与复算](docs/stadiffuser-metal.md) 记录 Metal 上的原始对照、修正版本与实验路径。
+旧版查询按自身最小值重新编码，训练漏用了 z_division。新版本训练和查询共用训练原点与尺度。
+历史三维结果请按旧 pin 复现，新分析需重跑训练与生成。半径图使用原始 XYZ 距离，孤点查询拒绝。
+原默认保留 SpaAE、量化 U-Net 和 DDPM1000。可显式选择 sampler="ddim"、denoiser="mlp256"
+和 conditioning="continuous"。三者均不改变直接使用 SpaAE latent 的约定。
+
+M2 Max 上，T4 小区域同一 DDIM100 预算的公开入口中位耗时由 2.512 秒（U-Net）降至
+0.536 秒（连续坐标 MLP）。三种子、十次采样的 S11 留片观察值空间相关为 −0.0017
+（连续坐标 MLP）。现有证据仅支持实验性提速，不能据此声称能恢复未见平面的空间表达。
+下表保留历史教程口径。
+
 ## 两条判据
 
 每条算法线要回答两个问题，两个都过才算可用：
