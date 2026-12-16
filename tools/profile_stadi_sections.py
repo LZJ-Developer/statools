@@ -81,4 +81,4 @@ def main(dev):
 
 
 if __name__ == "__main__":
-    main(Device(int(sys.argv[1])))
+    main(Device(*map(int, sys.argv[1:])))
