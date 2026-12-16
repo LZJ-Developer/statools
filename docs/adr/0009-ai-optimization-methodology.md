@@ -2,7 +2,7 @@
 
 Status: proposed
 日期：2026-11-16
-来源：`docs/adr/优化.md`（原始笔记）与本次打包/移植审计经验
+来源：`docs/benchmarks.md`（原始笔记）与本次打包/移植审计经验
 适用范围：手写 kernel、GPU 移植、自定义 runtime、组学数据管线
 
 > 本文的等价要求适用于等价提速。修复错误、引入近似或新增交互能力时，先按 [ADR 0014](0014-algorithm-evolution.md) 的提案选择最小实验与验收依据。
@@ -199,7 +199,7 @@ AI 在提出优化前，必须按顺序给出：
 
 ### 9. 优化记录模板
 
-每个优化任务留一份记录，放在 PR 描述或 `docs/optimizations/<name>.md`：
+在 PR 描述中记录实验，合并后把有效结论更新到 [PORTING](../../PORTING.md)，跨方法计时统一更新到[性能对照表](../report-2026-12-03.md#五移植前后性能对照)。
 
 ```markdown
 # Optimization record: <name>

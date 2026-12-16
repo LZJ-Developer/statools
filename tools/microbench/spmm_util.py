@@ -5,7 +5,7 @@ achieved utilisation comes from nvidia-smi sampled while the kernel loops.
 utilization.gpu is the fraction of the sampling window at least one kernel was
 resident; utilization.memory is the fraction of memory-controller bandwidth.
 
-    PYTHONPATH=. .venv/bin/python tools/spmm_util.py
+    PYTHONPATH=. .venv/bin/python -m tools.microbench.spmm_util
 """
 import subprocess
 import time
@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 from statools.kernels.core import U
-from tools.spmm_bench import FEAT, SPMM, N, build, device, row_sorted
+from tools.microbench.spmm_bench import FEAT, SPMM, N, build, device, row_sorted
 
 
 def sample(seconds, period=0.2):

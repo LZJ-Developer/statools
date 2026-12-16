@@ -13,7 +13,7 @@ one. So the question "is this port bound by compute or by overhead" has a
 countable answer -- count dispatches per unit, price them at both ends, and
 compare with the wall.
 
-    python -m tools.count_passes
+    python -m tools.microbench.count_passes
 """
 import time
 

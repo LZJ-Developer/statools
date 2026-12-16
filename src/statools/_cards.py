@@ -8,7 +8,7 @@ attached to the schema, the catalogue and the rendered skill:
 * ``requires`` -- what the input must already carry, each row naming the error
   code that refuses an input without it (or ``None`` when nothing enforces it).
 * ``fails_as`` -- what a wrong answer looks like. Every row in
-  ``docs/usage-errors.md`` is a real run that produced a plausible number; this
+  ``docs/guide/usage-errors.md`` is a real run that produced a plausible number; this
   is the subset that belongs to one tool.
 * ``cost`` -- what the call spends, in the unit this machine can measure
   (wall-clock where a paired run exists, otherwise the scale it grows with).
@@ -346,7 +346,7 @@ CARDS: dict[str, Card] = {
                    "so"),),
         cost=("GPU. Historical U-Net tutorial run took 218.7 s at 3,431 spots "
               "(RTX 5090). E0/E5 train each section and a shared MLP. Frozen "
-              "queries skip training. See docs/stadiffuser-e5.md for validation."),
+              "queries skip training. See docs/stadiffuser/e5.md for validation."),
         fidelity=Fidelity(
             "close",
             "reconstruction 0.111 vs the authors' rerun 0.100; the radius "

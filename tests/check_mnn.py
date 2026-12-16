@@ -1,6 +1,6 @@
 """STAligner's MNN construction, against upstream's own ``create_dictionary_mnn``.
 
-Roadmap item 3 in ``docs/examples.md``: STAligner and STACAME both feed their
+STAligner and STACAME both feed their
 triplet loss from a mutual-nearest-neighbour pairing.  This compares the port
 in ``statools.kernels.mnn`` with the source of the definition, in-process:
 

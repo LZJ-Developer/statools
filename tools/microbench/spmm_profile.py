@@ -13,14 +13,14 @@ so this isolates three components on one 72M-edge graph (P22 scale):
 ``edge`` subtracted from ``base`` is the gather's share. The gap between ``base``
 and ``vec4`` is what a dataflow change (not a formula change) buys.
 
-    .venv/bin/python tools/spmm_profile.py
+    .venv/bin/python -m tools.microbench.spmm_profile
 """
 import time
 
 import numpy as np
 
 from statools.kernels.core import U
-from tools.spmm_bench import FEAT, SPMM, N, build, device, row_sorted
+from tools.microbench.spmm_bench import FEAT, SPMM, N, build, device, row_sorted
 
 HDR = SPMM.split("@group(0)")[0]          # the same P struct
 

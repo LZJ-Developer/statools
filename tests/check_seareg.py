@@ -5,7 +5,7 @@ What is compared, and against what. The reference here is written from
 ``seareg/loss.py:_weighted_ego_regularization`` rather than from the device
 code, in float64, on the motif-free single-section path -- the path the
 tutorial's default run takes. Torch is not imported: the CUDA fused scoring
-kernel is what the port is measured against in ``tools/bpr_bench.py``; this
+kernel is what the port is measured against in ``tools/microbench/bpr_bench.py``; this
 file is about arithmetic.
 
 * propagation -- ``out = (I + A) A E0`` over the symmetric-normalised block

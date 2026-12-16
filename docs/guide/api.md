@@ -1,18 +1,18 @@
 # 封装契约：一个工具什么时候算"封装完"
 
-> 预发布计划文档，中文。对外发布时按 CI 规则补英文权威版与镜像。
+[使用指南](verbs.md) · [常见误用](usage-errors.md) · [验收记录](../acceptance.md)
 
 五个部件，缺一不算完。前四件让 agent 能选对、调对、错了能改；第五件给人看。
 
 | # | 部件 | 要求 | 现状 |
 | --- | --- | --- | --- |
 | 1 | **typed 函数** | 关键字参数、`Annotated[..., Param(ge=, le=, choices=, description=)]`、默认值与卡片一致 | 14 个入口全部注册 |
-| 2 | **`describe()`** | 由签名与模块常量生成，不接受手写副本；`python -m statools schema --json` 可读 | 已实现，14 个入口在册 |
+| 2 | **`describe()`** | 由签名与模块常量生成，不接受手写副本；`python -m statools schema` 可读 | 已实现，14 个入口在册 |
 | 3 | **`ToolError`** | 每个码都在 `errors.CODES` 且至少一处抛出（`tests.check_codes` 双向比对）；未知码在构造时就报错 | 已实现 |
 | 4 | **叙述层** | docstring 首行是摘要；含 Use when / Not for / Writes | 随 1 一起 |
 | 5 | **可执行示例** | docstring 里的 doctest，秒级完成 | 随 1 一起 |
 
-`python -m statools doctor` 不在五件套里，但它决定第一印象：没有 Vulkan 适配器时
+`python -m statools doctor` 不在五件套里，但它决定第一印象：没有可用的 GPU 适配器时
 必须报一个带 fix 的失败，而不是一个空列表。
 
 ## 输入与返回
@@ -32,7 +32,7 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 StagateResu
 AnnData-like 对象（多对象方法收 `对象名 -> AnnData-like` mapping），解析对象上的 Link（空间、特征或显式关系），
 在暂存代理上运行同一方法实现，按 `<role>_<method>` 写回并记录解析与输出键；dict of arrays
 继续属于十四条直接入口。Link 格式、解析规则、多对象输入、清理与错误码见
-[docs/verbs.md](verbs.md)；设计决策记录在 spatia 仓库的 ADR 0013。
+[docs/guide/verbs.md](verbs.md)；设计决策记录在 spatia 仓库的 ADR 0013。
 
 ## 每条事实只有一个来源
 
@@ -83,7 +83,7 @@ AnnData-like 对象（多对象方法收 `对象名 -> AnnData-like` mapping）�
 `not_for_of()` 读它，schema 与页面因此引用的是同一句话——第二份拷贝才是会漂移的那份。
 
 - 注册一个没有卡的入口会在 import 时报错；卡片与工具对不上会让 skill 渲染报错。
-- `fails_as` 每一条都对应 `docs/usage-errors.md` 里一次真实的"看起来对的错数"。
+- `fails_as` 每一条都对应 `docs/guide/usage-errors.md` 里一次真实的"看起来对的错数"。
 - `cost` 只写本机能测到的量：有配对墙钟就写墙钟，没有就写"未测"，不拿别处的数字充数。
 
 ## 顺序知识在 recipe 里，不在命名空间里
@@ -151,13 +151,6 @@ raise ToolError("empty_graph", f"median degree {deg} outside [2, 30]",
 `retry_with` 是修复本身：给 agent 一个具体可重试的参数，而不是一句"失败了"。
 依据是结构化反馈把修复率从 10.9% 提到 28.1% 的那组实验；`fix` 给的是下一步，
 `retry_with` 给的是可以直接再调一次的值。
-
-## 不做的事
-
-- **不发 MCP server。** 有了 `describe()`，包一层约 30 行；现在多一个进程边界，
-  只有运维成本。
-- **不写 `llms.txt` / `AGENTS.md`。** 两项独立研究报告没有正确率收益。
-- **不写第二份 JSON Schema。** 手写副本是这套东西里最可能漂移的产物。
 
 ## 每工具的完成定义
 

@@ -1,6 +1,6 @@
 # STADiffuser whole-section experiment on Vulkan
 
-This is a research driver at statools 8bf9e34, following the [Metal pilot](stadiffuser-metal.md).
+This is a research driver at statools 8bf9e34, following the [Metal pilot](metal.md).
 The registered tool retains its defaults and its original graph batching semantics.
 Selecting the public MLP alone will not reproduce this protocol.
 

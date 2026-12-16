@@ -1,97 +1,88 @@
-# viewer-datasets：本机 h5ad 的统一入口
+# 数据集：L2 复现需要什么，从哪里来
 
-一个目录看全所有**输入数据**（不是跑出来的结果）。找数据先看 `INDEX.md`，那里每行写清
-形状、来源和被谁用。教程原文（notebook 与网页版教程）在隔壁 `../method-tutorials/`。
+`tools/run_l2_*.py` 与 `tests/check_*.py` 里的 L2 检查要读真实的教程数据。这些文件太大，
+不进仓库，也不该写死路径。本页说明它们放在哪、需要哪些、从哪里重新下载。
 
-## 在 statools 里怎么用
+完整的数据集清单（形状、大小、去重记录、缺口）随仓库放了一份快照：
+[`docs/datasets/INDEX.md`](INDEX.md)。下面是本仓库实际用到的那一部分。
 
-现在这份数据的消费者是 `statools` 的 L2 驱动，所以判据也放在那边：
+## 数据根怎么找
 
-| 文件 | 作用 |
-| --- | --- |
-| `statools/docs/datasets/manifest.json` | 机器可读清单：141 项的路径、字节数、`X` 形状、来源组、被谁用 |
-| `statools/tools/data_check.py` | 按清单核对本机数据；退出码 0 全过 / 77 缺失或未验证 / 1 不符 |
-| 本目录 `INDEX.md` | 人读的全量索引（附录，不作判据） |
+`tools/_data.py` 按顺序解析，两处都不硬编码：
+
+1. 环境变量 `STATOOLS_DATA`（工作台 checkout 用 `STATOOLS_SPATIA`）；
+2. `tools/.data_root` 一行文本，gitignored。
 
 ```bash
-python tools/data_check.py            # 从 statools 根目录跑
-python tools/data_check.py --all
-python tools/data_check.py --refresh  # 数据换过之后重读字节数与形状
+export STATOOLS_DATA=/path/to/viewer-datasets     # 目录下应有 dlpfc/ tutorial/ c3/ …
+python tools/run_l2_stagate.py                    # 缺配置时会直接说缺哪一项
 ```
 
-**换机器时注意**：本目录 59 项是指向别处的符号链接，其中 49 项的主副本在数据根之外
-（`../dlpfc-bench`、`../06-stamo`、`../07-camus`、`../08-camus-merfish`、`../09-crc-hd`、
-`../case-data`、`../tutorial-data`、`../project/stat-benchmark-data`）。只拷
-`viewer-datasets` 会得到断链，自查会逐条报 `missing` 并打印链接本来指向哪里。
+## 先跑一次自查，再跑驱动
 
-```
-viewer-datasets/
-  INDEX.md            每份数据一行：形状、大小、来源、对应的教程/案例
-  dlpfc/              DLPFC Visium 12 片，文件名 DLPFC_<切片号>.h5ad
-  tutorial/<工具>/    13 个工具教程需要的输入（多为指向别处的符号链接）
-  tutorial/seareg/    SEAREG 的 6 个教程输入（计数矩阵 + motif 注释，1.06 GB，上游无别处副本）
-  bench/              13 个工具做 diff test / ARI 的公共数据与真值标签
-  c2/ … c8/           论文案例数据（原有结构，未动）
-  3d/                 S11 与鼠胚 E9.5 的体积数据
-  stereo/             鼠胚 E7–9h Stereo-seq
-  crc-hd/             结直肠癌 8 µm
-  camus/              CAMUS scATAC + 配对 scRNA
-  DLPFC_151673/       早期的一次性工作区（含 runs/ 输出），保留原样
+L2 驱动一次只报一个缺失，拷完 9 GB 想知道"到底少了什么"时太慢。用自查：
+
+```bash
+python tools/data_check.py              # 只列问题 + 汇总
+python tools/data_check.py --all        # 逐项
+python tools/data_check.py --only seareg # 路径子串过滤
+python tools/data_check.py --root /mnt/ax   # 检查候选目录，先比再拷
 ```
 
-## 为什么有符号链接
+清单是 `docs/datasets/manifest.json`（141 项：路径、字节数、`X` 形状、来源、被谁用；
+矩阵与真值标签、坐标表都在内，跑出来的结果不在）。更新用
+`python tools/data_check.py --refresh`：只重读磁盘上的字节数与形状，不动来源分组。
+退出码沿用本仓库的四态：`0` 全部核对通过；`77` 有缺失或形状未能验证（**不是通过**）；
+`1` 文件在但大小或形状不对；`2` 清单本身有问题。缺 `h5py` 时降级为只核大小，结果计入 77。
 
-同一份数据被多个项目用。`case-data/`、`dlpfc-bench/`、`06-stamo/data/`、`08-camus-merfish/data/`、
-`tutorial-data/` 是各项目自己的目录，**有脚本按原路径读写它们**。所以这里做的是
-"一处看全"，不是"全部搬走"：
+清单里有 59 项是符号链接，其中 49 项的主副本在数据根之外——`../dlpfc-bench`、
+`../06-stamo`、`../07-camus`、`../08-camus-merfish`、`../09-crc-hd`、`../case-data`、
+`../tutorial-data`、`../project/stat-benchmark-data`。**只拷 `viewer-datasets` 会得到一堆断链**，
+自查会把它们报成 `missing` 并打印链接本来的目标，照那个清单补齐。
 
-| 标记 | 含义 |
-| --- | --- |
-| 普通文件 | 数据就在这里，本目录是它的主副本 |
-| `->` 符号链接 | 主副本在别处，链接只是入口；删链接不影响数据 |
+## 本仓库用到的文件
 
-新下载的文件（`dlpfc/DLPFC_151507..151510`、`DLPFC_151669..151672`、`tutorial/stascan/*`、
-`tutorial/stadiffuser/adata_raw.h5ad`）就是普通文件，主副本在这里。
+路径相对于 `STATOOLS_DATA`。`→` 表示该文件在数据集目录里是指向别处的符号链接，
+主副本在对应项目目录中。
 
-## 命名与内容约定
+| 路径 | 用在哪 | 原始来源 |
+| --- | --- | --- |
+| `dlpfc/DLPFC_151507.h5ad` | stagate T1、STARmap 对照 | HF `han-shu/st_datasets` @ `246a042e`，`DLPFC/DLPFC_151507.h5ad` |
+| `dlpfc/DLPFC_151676.h5ad` | stagate / stage / stavelo 的 T1 | 同上，`DLPFC/DLPFC_151676.h5ad` |
+| `tutorial/stagate/Data/DLPFC_annotations/151507_truth.txt` | stagate L2 的真值 | 教程 Drive 目录 `10lhz5VY7YfvHrtV40MwaqLmWz56U9eBP` |
+| `tutorial/stagate/Data/DLPFC_annotations/151673_truth.txt` | 同上 | 同上 |
+| `tutorial/stagate/Data/DLPFC_annotations/151676_truth.txt` | stagate T1 打分（ARI 0.60 的那份真值） | 同上 |
+| `tutorial/stagate/Data/STARmap/STARmap_20180505_BY3_1k.h5ad` | stagate T9 | 同上 |
+| `tutorial/stadiffuser/adata_raw.h5ad` | stadiffuser T1 | Drive 文件 `1Jal1XfMjiUqiiwWp4zraWHW8txff0eUQ` |
+| `tutorial/stamapper/MERFISH_hypothalamic_15.h5ad` | stamapper T1 | Drive 目录 `1xP3Fh94AwKu4OsH3khGq-KEw0VCoiRnL` 里的 `MERFISH_hypothalamic.zip` |
+| `tutorial/stavelo/DLPFC_151676_velo_in_tissue.h5ad` | stavelo T1 | → `dlpfc-bench/annotated/` |
+| `tutorial/stavag/cscc_P2_rep1.h5ad` | stavag Case I | → `tutorial-data/` |
+| `tutorial/stacame/`（目录） | stacame T1/T4 | T1 两份 → `case-data/`；T4 MERFISH 皮层来自 Drive 文件 `1C3Ace2tkCJMX2qOVOPlimKMUJDa1fMMy`（`4_Cortex.zip`） |
+| `tutorial/stalocator/`（目录） | stalocator T2 | `MTG_scRNAseq_down_1w.h5ad`、`M1_scRNAseq_down_1w.h5ad` → `tutorial-data/` |
+| `tutorial/stamo/`（目录） | stamo T1 | P22 RNA + H3K27ac → `06-stamo/data/`；GTF 来自 GENCODE mouse M25 |
+| `tutorial/stascan/`（目录） | stascan demo1 | `AbbyWY/STASCAN` 仓库 `Vignettes/Fawkner-Corbett_Intestinal_Slide6/` 五个文件 |
 
-- **切片文件**：`DLPFC_<4 位或 6 位切片号>.h5ad`，如 `DLPFC_151673.h5ad`。切片号与
-  spatialLIBD / 10x 的一致，不要自造别名。
-- **`X` 是原始整数计数**，未归一化、未 log、未选 HVG。归一化与 HVG 是调用方的事
-  （见 `docs/preprocessing.md` 与 `docs/l2-tutorials.md`）。
-- **`obs` 保留原始列**，至少要能回答"这批 spot 来自哪张切片、有没有层注释"：
-  `array_row`/`array_col`（或 `x`/`y`）、`in_tissue`、以及数据集自带的注释列
-  （DLPFC 是 `layer_guess`，案例数据是 `annotation` / `Ground Truth`）。
-- **`obsm['spatial']` 是物理坐标**，单位与数据集一致（Visium 是像素，Stereo-seq 是 µm）。
-- 注释列的**来源**写进 `INDEX.md`，不要只写"自带"——参考标签与分析用的先验要分开。
+标 `→` 的条目原始出处见 `docs/datasets/INDEX.md` 第 2 节"教程输入"的对应行；那一节同时记了
+哪些是 2026-11 重新下载、哪些是项目历史的副本。
 
-## 怎么加一份新数据
+## 下载之后先核形状
 
-1. 放进对应分类目录（新类别就新建一个短名目录）；
-2. 在 `INDEX.md` 加一行：路径、形状、大小、来源 URL（含 commit/版本）、被谁用；
-3. 如果原始下载是压缩包或 TSV，把"原始件"放在 `raw/` 子目录，转换脚本也留在旁边；
-4. 跑一次形状自检，与 `INDEX.md` 一致再收工：
+不要靠文件大小判断对不对，`.h5ad` 里 `X` 的形状是硬指标：
 
-   ```bash
-   python -c "import h5py,sys; f=h5py.File(sys.argv[1]); X=f['X']; \
-   print(X.shape if hasattr(X,'shape') else tuple(X.attrs['shape']))" <file>
-   ```
+```bash
+python - <<'PY'
+import h5py, sys
+for path in sys.argv[1:]:
+    with h5py.File(path) as f:
+        x = f["X"]
+        shape = x.shape if hasattr(x, "shape") else tuple(x.attrs["shape"])
+        print(f"{path}\t{shape}")
+PY
+```
 
-   稠密与稀疏两种存储都要能吃；`X` 缺失（如只有 embedding 的 `3d/mouse_E95_demo.h5ad`）
-   就在索引里写明"无 X"，不要当成坏文件。
+对照 `docs/datasets/INDEX.md` 每行给的行 × 列。形状对不上说明拿错了切片或版本。
 
 ## 不在这里的东西
 
-- **跑出来的结果**：`runs/`、`work/`、`_tracer/`、各项目下的 `results/`。它们是产物不是数据，
-  生命周期跟着项目走。本目录里 `DLPFC_151673/runs/`、`c4/runs/`、`c8/runs/` 属于历史遗留，
-  已在 `INDEX.md` 末尾单列。
-- **模型权重与 checkpoint**：见各项目自己的目录。
-- **非空间组学项目的数据**：`01-pbmc*`（scRNA）、`03-scatac*`、`04-hic`、`05-spatial-proteomics`、
-  `09-scenic-action` 的数据留在各自项目里——它们不是空间数据，进这个目录只会稀释"找空间数据"的这条入口。
-- **大型参考数据**（如 scRNA 参考）如果只被一个项目用，留在项目里，用符号链接进 `tutorial/`。
-
-## 已知缺口
-
-`INDEX.md` 末尾的"缺"一节记着教程还需要、但本机没有的数据。截至 2026-11-13，
-`spatia/docs/l2-tutorials.md` 那 15 行教程的输入都齐了；剩下的只有不在复现顺序里的可选教程数据。
-补数据前先在整机搜一遍（包括 `_tracer/*/downloads/` 下的压缩包），不要假设它不存在。
+运行产物（`runs/`、各项目的 `work/` `results/`）、模型权重、库自带的测试数据都不在数据集
+目录里，`docs/datasets/INDEX.md` 末尾"不在此索引的东西"一节写了它们各自属于谁。

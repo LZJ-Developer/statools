@@ -12,7 +12,7 @@ so the number is the model step, which is what the port replaces. Note that in
 the golden run the loader ran with four workers, so its forward/backward and
 its data pipeline overlapped.
 
-    python -m tools.run_stascan_step
+    python -m tools.microbench.run_stascan_step
 """
 import sys
 import time

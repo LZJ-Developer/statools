@@ -4,7 +4,7 @@ Status: proposed
 日期：2026-12-15
 上游：
 [ADR 0001](0001-human-and-agent-friendly-api.md)（面向研究者与 AI 的算法 API）、
-[ADR 0008](0008-platforms-and-doctor.md)（平台与 doctor 判定）、
+[发布检查](../release.md)（平台与 doctor 判定）、
 spatia 仓库 ADR 0013（statools 的用户层四动词与 Links，本机路径
 `spatia/docs/adr/0013-statools-spatial-verbs-and-links.md`；跨仓库不放进仓库内相对链接）。
 
@@ -20,7 +20,7 @@ spatia 仓库 ADR 0013（statools 的用户层四动词与 Links，本机路径
 - 没有 `docs/tutorials/`，没有可下载的 notebook，也没有安装页；
 - `src/statools/recipes/<tool>.md` 是上游教程的调用序列，供 skill 渲染，不是教程；
 - `docs/acceptance.md` 和 `tools/run_l2_*.py` 是数值证据，不是入门材料；
-- `docs/examples.md` 仍是预发布规划，里面的 `statools.datasets` 尚未实现；
+- 旧示例计划中的 `statools.datasets` 尚未实现；
 - 上游算法教程的离线镜像已经在本机 `method-tutorials`，但它们是“一个工具一篇”
   的论文教程，不能直接重跑，也不应成为 statools 的教程模板。
 
@@ -116,8 +116,6 @@ Reference               API、schema、错误码、数据策略、验收记录
   `recipes/<tool>.md` 提供。
 - **Reference 由契约生成。** schema、工具卡片、错误码、acceptance 继续从注册表
   和现有文档派生，不手写第二份事实。
-- `docs/examples.md` 的预发布计划在落地时标记为历史计划或改指向本 ADR，
-  不再作为用户教程入口。
 
 ### 2. 五篇教程的内容与数据
 

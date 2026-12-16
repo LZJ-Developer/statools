@@ -138,7 +138,7 @@ st.domain(adata, method="stagate")
 ## Before you report a number
 
 Each of these produces a result that looks fine and is not. The full list, with
-the check that catches each one, is `docs/usage-errors.md` in the repository.
+the check that catches each one, is `docs/guide/usage-errors.md` in the repository.
 
 - **The spots.** Score on the set the comparison uses, not every row in the
   file: 25 layer-less spots in DLPFC 151676 moved a tutorial's 19,954-edge

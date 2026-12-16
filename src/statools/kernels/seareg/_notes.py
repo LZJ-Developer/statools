@@ -40,7 +40,7 @@ streamed/checkpointed loss backends. They are different passes, not different
 arithmetic.
 
 Measured at P22 tutorial scale (32.8M positives, 6M triplets per epoch, d=64):
-see ``tools/bpr_bench.py`` for the standalone numbers and
+see ``tools/microbench/bpr_bench.py`` for the standalone numbers and
 ``tests/check_seareg.py`` for the diff test against float64 numpy.
 """
 

@@ -16,7 +16,7 @@
   运行原有 14 个方法实现，按 `<role>_<method>` 提交角色结果并清理旧键；运行记录新增
   `verb` / `method` / `resolution` / `output_keys`。14/14 方法完成 `MethodSpec` 注册；
   `stacame` / `stamo` / `stalocator` 在 verb 中接受 `对象名 -> AnnData-like` mapping 并逐对象
-  写回；`stacame` / `stamo` 可分别在不同 Link 半径上运行。公开说明见 `docs/verbs.md`，
+  写回；`stacame` / `stamo` 可分别在不同 Link 半径上运行。公开说明见 `docs/guide/verbs.md`，
   schema 由 `python -m statools schema` 的 `verbs` 段给出。
 - **其余 Link 类型、预计算 CSR 消费与动词 CLI**：`st.link` 现在支持 `species`（`homolog_map`）
   与 `modality`（`guidance`）特征关系——可登记到单个对象或一次原子写入多对象 mapping——
@@ -29,10 +29,10 @@
   `stale_link`，默认几何 Link 仍不存边。`python -m statools run` 扩展支持四个动词
   （`--method` / `--links` / `--key-added` / `--params`，`link` 用 `--link-type`）并输出
   JSON 错误；包内加入 `py.typed` 标记。新增 `_link_store` / `_link_validate` /
-  `_link_feature` / `_link_explicit` / `_cli` 拆分模块并更新 `docs/verbs.md`。
+  `_link_feature` / `_link_explicit` / `_cli` 拆分模块并更新 `docs/guide/verbs.md`。
 - **STADiffuser** 新增连续 XY/XYZ 条件、MLP256 和 DDIM 采样。
   E0 支持整片图解码，E5 支持独立逐点解码。可在自己的基因面板上训练、
-  保存并重复查询。用法和验证范围见[方法说明](docs/stadiffuser-e5.md)。
+  保存并重复查询。用法和验证范围见[方法说明](docs/stadiffuser/e5.md)。
 
 - **三物种 STACAME 的运行入口入库**（`tools/run_l2_stacame_three.py`）：鼠 T315 / 狨猴 T447 /
   猕猴 T36 与同源表，参数与 2026-12-07 的归档运行逐项一致（`n_domains=None`、2,000 个联合

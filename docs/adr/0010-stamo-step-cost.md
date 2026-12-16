@@ -3,7 +3,7 @@
 Status: proposed
 日期：2026-11-29
 来源：按 [ADR 0009](0009-ai-optimization-methodology.md) 的六问协议，对 `statools.stamo`
-在教程规模上做的一次分阶段 profile；原始笔记见 [`优化.md`](优化.md)。
+在教程规模上做的一次分阶段 profile；原始笔记见 [优化实验](../benchmarks.md)。
 
 ## Context
 

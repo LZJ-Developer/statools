@@ -1,41 +1,18 @@
 # statools
 
-把课题组 14 条空间组学算法做成一套能直接调用的 Python 包。读者有两类：想在自己的切片上跑
-这些方法的研究者，和替他们调方法的 agent。
+statools 用统一的 Python 接口提供 14 个空间组学算法。基础安装只依赖 NumPy 和 wgpu，
+计算使用 WGSL，可在支持的 Vulkan 或 Metal 设备上运行，无需安装 Torch 或 CUDA。
 
-计算是 numpy（主机）+ WGSL（WebGPU 的着色语言，设备）：前向、反向、优化器都写在 shader 里，
-于是部署里没有 torch、不用装 CUDA runtime 或 nvcc，装 Python 包就是装完。
-
-WGSL 在调用时编译成 **SPIR-V**，由 Vulkan 驱动在运行时编译执行：包本身不分发任何按显卡架构
-预编译的二进制，同一份 shader 在 NVIDIA、AMD、Intel 的 Vulkan 驱动上都能跑。这一层由
-`wgpu-py`（当前 0.33.0，PyPI 最新）→ wgpu-native → 驱动完成，不依赖 Vulkan SDK 或 nvcc。
-各方法的训练耗时、整跑记录与复测命令见[移植前后性能对照](https://github.com/LZJ-Developer/statools/blob/main/docs/report-2026-12-03.md#五移植前后性能对照)。
-梯度由手工实现，验证时用相同输入核对前向、梯度和一次参数更新
-（见[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md) §1）。
-需要一张 wgpu 能用的 GPU（Linux 上就是可用的 Vulkan 驱动）；缺驱动时
-`python -m statools doctor` 会指名失败项。Python ≥ 3.11。
-
-**状态**：14 个入口都能调用，也可以从四个用户动词（`link` / `domain` / `align` / `dynamics`）
-调用；每次调用都把输入摘要、参数规则与确定性类别写进 `uns['statools']['record']`。
-`docs/acceptance.md` 为 14 条各记了一次教程级 L2 运行；其中
-7 条有作者侧的数字可直接对照（教程或论文印出的数、教程提交的输出，或上游重跑）：
-STAGATE、STAligner、STACAME、STAX、STAMarker、STASCAN、STAMapper。差值逐条写在该行，有高有低
-（例如 STAGATE 0.5814 对 0.5147，STAX 0.5143 对教程 0.5763，STAligner 0.6080 对 0.6260，
-STAMarker 0.5124 对 0.5282）。其余 7 条的教程本身不印数字：STALocator、STAVelo、STAVAG 只核对
-结构与规模；STAGE 只印图（参照是上游重跑），STADiffuser、STAMO、SEAREG 的参照是上游重跑或记录值。STAMO 的端口
-自己在 2026-11-30 跑过教程级（同一输入，早停 225/300、7 个域、跨模态 latent ARI
-0.7057）；它与上游同输入运行（0.5029）不是 like-for-like——一次拟合 vs 预训练→FGW→微调、
-log1p peak vs LSI、mclust EEE vs tied GMM、早停轮数不同，只作量级参考。逐条证据、缺口与下一步见
-[移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md)，每个数的复算口径见
-[验收记录](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md)。
+[安装](#安装) · [调用示例](#怎么调用) · [文档导航](#文档) · [开发与验证](https://github.com/LZJ-Developer/statools/blob/main/AGENTS.md)
 
 ## 安装
 
-从仓库 checkout 安装：
+使用 Python 3.11 或更高版本，在虚拟环境中安装。
 
 ```bash
 git clone git@github.com:LZJ-Developer/statools.git && cd statools
-pip install .          # 基础依赖只有 numpy 和 wgpu
+pip install .
+python -m statools doctor  # 检查本机设备和后端
 pip install anndata    # 需要读写 .h5ad 时；statools 运行时不依赖它
 pip install '.[prep]'  # 需要 seurat_v3 的 HVG 时加 scanpy + scikit-misc
 ```
@@ -46,7 +23,7 @@ pip install '.[prep]'  # 需要 seurat_v3 的 HVG 时加 scanpy + scikit-misc
 
 入口收 AnnData 风格对象（按 `obs`/`obsm`/`layers`/`X` 鸭子类型，不 import anndata）：就地写回并
 返回这个对象；传 dict of arrays 则返回该工具的 `Result`。完整合同见
-[四个动词与 Link](docs/verbs.md)。
+[四个动词与 Link](https://github.com/LZJ-Developer/statools/blob/main/docs/guide/verbs.md)。
 
 ### 四个动词
 
@@ -92,7 +69,7 @@ st.align(adata, method="stamapper", reference=scrna)
 是 method 参数而不是 mapping 成员。`st.link` 支持 `spatial`、`species`、`modality`、
 `slice`、`reference`、`image`、`learned` 七种类型：`species` / `modality` 分别被
 `stacame` / `stamo` 消费，后四种显式边 Link 已可登记、校验并随 h5ad 往返；每条方法的 Link
-输入、命名规则、清理与错误码见 [docs/verbs.md](docs/verbs.md)。
+输入、命名规则、清理与错误码见 [docs/guide/verbs.md](https://github.com/LZJ-Developer/statools/blob/main/docs/guide/verbs.md)。
 
 ### 直接调用方法
 
@@ -205,7 +182,7 @@ python -m statools acceptance                            # 每个工具与上游
   `python -m statools` 都记一行；`python tools/ttfsc.py --log session.jsonl` 读出
   "到达第一次成功运行用了几次调用"——探测与失败都算。它读包自己的日志，不依赖会话记录。
 
-细节见 [接口契约](https://github.com/LZJ-Developer/statools/blob/main/docs/api.md)。
+细节见 [接口契约](https://github.com/LZJ-Developer/statools/blob/main/docs/guide/api.md)。
 
 ## 验证
 
@@ -217,20 +194,12 @@ python -m tests.quick           # 无设备、无额外依赖
 
 ## 文档
 
-| 文件 | 内容 |
+| 任务 | 入口 |
 | --- | --- |
-| [PORTING.md](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md) | 移植进度：每条线的状态、设计决定、依赖、验证、待办 |
-| [docs/verbs.md](https://github.com/LZJ-Developer/statools/blob/main/docs/verbs.md) | 四个用户动词、七种 Link、预计算 CSR、多对象输入、命令行、结果命名与错误 |
-| [docs/acceptance.md](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md) | 验收记录：每个数的来源、复算命令、对照口径 |
-| [docs/api.md](https://github.com/LZJ-Developer/statools/blob/main/docs/api.md) | 入口与返回结构的契约 |
-| [docs/examples.md](https://github.com/LZJ-Developer/statools/blob/main/docs/examples.md) | 六个示例的预发布计划（含 `statools.datasets` 规划） |
-| [docs/usage-errors.md](https://github.com/LZJ-Developer/statools/blob/main/docs/usage-errors.md) | "看起来对的错数"清单：症状、为什么看起来没问题、哪一步能抓住它 |
-| [REVIEW_BRIEF.md](https://github.com/LZJ-Developer/statools/blob/main/REVIEW_BRIEF.md) | 评审单：范围、优先级、怎么跑、怎么报 |
+| 选择方法与解读结果 | [四个动词与 Link](https://github.com/LZJ-Developer/statools/blob/main/docs/guide/verbs.md) · [接口契约](https://github.com/LZJ-Developer/statools/blob/main/docs/guide/api.md) · [常见误用](https://github.com/LZJ-Developer/statools/blob/main/docs/guide/usage-errors.md) |
+| 复现实验 | [数据准备](https://github.com/LZJ-Developer/statools/blob/main/docs/datasets/README.md) · [验收记录](https://github.com/LZJ-Developer/statools/blob/main/docs/acceptance.md) · [上游来源与许可](https://github.com/LZJ-Developer/statools/blob/main/docs/provenance.md) |
+| 比较移植效果 | [性能对照表](https://github.com/LZJ-Developer/statools/blob/main/docs/report-2026-12-03.md#五移植前后性能对照) · [复测命令](https://github.com/LZJ-Developer/statools/blob/main/docs/benchmarks.md) · [移植进度](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md) |
+| 检查 STADiffuser 三维查询 | [E0 与 E5](https://github.com/LZJ-Developer/statools/blob/main/docs/stadiffuser/e5.md) · [整切片验证](https://github.com/LZJ-Developer/statools/blob/main/docs/stadiffuser/sections.md) · [Metal 实测](https://github.com/LZJ-Developer/statools/blob/main/docs/stadiffuser/metal.md) |
+| 参与开发 | [仓库导航](https://github.com/LZJ-Developer/statools/blob/main/AGENTS.md) · [设计决策](https://github.com/LZJ-Developer/statools/blob/main/docs/adr/README.md) · [发布检查](https://github.com/LZJ-Developer/statools/blob/main/docs/release.md) · [更新记录](https://github.com/LZJ-Developer/statools/blob/main/CHANGELOG.md) |
 
-## 打包与许可
-
-```bash
-uv build --no-sources       # 或 python -m build
-```
-
-许可见 [LICENSE](https://github.com/LZJ-Developer/statools/blob/main/LICENSE)。
+[项目许可](https://github.com/LZJ-Developer/statools/blob/main/LICENSE)

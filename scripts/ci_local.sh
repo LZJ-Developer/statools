@@ -73,7 +73,7 @@ for f in tests/check_*_api.py; do
 done
 
 say "artifact (installed outside the checkout)"
-# ADR 0002: a release is accepted on the installed artifact, not on the source
+# See docs/release.md. A release is accepted on the installed artifact, not on the source
 # tree. The stale wheel sat in dist/ from 2026-11-13 until 2026-12-12 because
 # nothing ever installed one -- every stage above was green while the only
 # publishable candidate was missing 179 modules. Nothing is written into the
@@ -87,6 +87,22 @@ ART_DIR=$(mktemp -d /tmp/statools-release-XXXXXX)
 SMOKE_DIR=$(mktemp -d /tmp/statools-smoke-XXXXXX)
 trap 'rm -rf "$ART_DIR" "$SMOKE_DIR"' EXIT
 uv build --no-sources --out-dir "$ART_DIR" >/dev/null
+# Local Git excludes are not necessarily honored by the build backend.
+if [ -e .git ]; then
+  "$PY" - "$ART_DIR"/statools-*.tar.gz <<'SDIST'
+import os
+import subprocess
+import sys
+import tarfile
+
+tracked = set(os.fsdecode(subprocess.check_output(["git", "ls-files", "-z"])).split("\0"))
+with tarfile.open(sys.argv[1]) as archive:
+    files = {m.name.partition("/")[2] for m in archive if not m.isdir()}
+extra = files - tracked - {"PKG-INFO"}
+if extra:
+    raise SystemExit(f"untracked files in sdist: {sorted(extra)}")
+SDIST
+fi
 uvx twine check "$ART_DIR"/* >/dev/null
 for ART in "$ART_DIR"/statools-*.whl "$ART_DIR"/statools-*.tar.gz; do
   rm -rf "$SMOKE_DIR"

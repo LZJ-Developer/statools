@@ -13,7 +13,7 @@ is deterministic without compensated summation -- the reason this primitive can
 carry a tool's numerics at all.
 
 Run with the statools venv (no torch):
-    .venv/bin/python tools/spmm_bench.py
+    .venv/bin/python -m tools.microbench.spmm_bench
 """
 import sys
 import time

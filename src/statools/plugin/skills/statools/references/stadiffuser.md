@@ -119,7 +119,7 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 
 - an autoencoder read out at 30 epochs (per-gene Pearson 0.005) is still falling; the loss at the readout epoch says so
 
-**Cost.** GPU. Historical U-Net tutorial run took 218.7 s at 3,431 spots (RTX 5090). E0/E5 train each section and a shared MLP. Frozen queries skip training. See docs/stadiffuser-e5.md for validation.
+**Cost.** GPU. Historical U-Net tutorial run took 218.7 s at 3,431 spots (RTX 5090). E0/E5 train each section and a shared MLP. Frozen queries skip training. See docs/stadiffuser/e5.md for validation.
 
 **Parity with upstream.** `close` -- reconstruction 0.111 vs the authors' rerun 0.100; the radius graph is edge-identical (docs/acceptance.md, STADiffuser row).
 

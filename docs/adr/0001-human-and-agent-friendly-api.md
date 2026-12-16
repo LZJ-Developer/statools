@@ -355,5 +355,5 @@ Python Result 保留数组；JSON 适配通过 artifact 描述提供 URI/句柄�
 - [Anthropic Agent 工具设计实践](https://www.anthropic.com/research/writing-tools-for-agents)：
   功能边界、响应信息量及真实任务评估；不能仅凭 schema 判断易用性。
 
-相关仓库文档：[API 现状](../api.md)、[验收阶梯](../acceptance.md)、
-[预处理](../preprocessing.md)、[打包实践](../packaging-best-practices.md)。
+相关仓库文档：[API 现状](../guide/api.md)、[验收阶梯](../acceptance.md)、
+[预处理](../../src/statools/prep.py)、[发布检查](../release.md)。

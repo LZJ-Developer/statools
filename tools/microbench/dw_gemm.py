@@ -54,7 +54,7 @@ tile), i.e. ~790 GB/s of a ~1.8 TB/s card, so what is left is tile reuse
 Where the *default* split comes from, and how it is checked, is in
 ``kernels/core.Device.dw_split`` and ``tests/check_dw_gemm.py``.
 
-    python -m tools.dw_gemm
+    python -m tools.microbench.dw_gemm
 """
 import math
 import sys

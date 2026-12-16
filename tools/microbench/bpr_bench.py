@@ -14,12 +14,12 @@ does not: every term is a weighted sum over rows,
             -  ds_t     * p[neg_t]     -> sparse matmul, rows = spots
 
 so the four gradients are four ``spmm`` calls with 6M edges each -- the same
-kernel measured against cuSPARSE in ``tools/spmm_bench.py``, which needs no
+kernel measured against cuSPARSE in ``tools/microbench/spmm_bench.py``, which needs no
 float atomics because each destination row is owned by exactly one workgroup.
 That is the whole point of this file: the backward reuses a primitive we
 already know is fast, and only the scoring kernel is new.
 
-    PYTHONPATH=. .venv/bin/python tools/bpr_bench.py
+    PYTHONPATH=. .venv/bin/python -m tools.microbench.bpr_bench
 """
 import sys
 import time
@@ -27,7 +27,7 @@ import time
 import numpy as np
 
 from statools.kernels.core import U
-from tools.spmm_bench import SPMM, device
+from tools.microbench.spmm_bench import SPMM, device
 
 HDR = SPMM.split("@group(0)")[0]
 
