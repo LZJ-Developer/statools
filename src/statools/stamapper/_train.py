@@ -216,18 +216,20 @@ def _train(feat, edges, y_all, weights, n_class, hidden, n_epochs, seed,
         # ``_cur_epoch > 500``) is checked once per epoch: stop only on an
         # epoch boundary, so the last step is a whole epoch's work
         boundary = (step % per_epoch == 0) or step == int(n_epochs)
-        if scoring or by_ami:
+        # AMI can select a checkpoint only on eligible epoch boundaries.
+        # In accuracy mode every step remains a candidate.
+        eligible = boundary and epoch >= AMI_FLOOR_EPOCH
+        if (by_ami and eligible) or (not by_ami and scoring):
             here = scored_logits()
             acc = (float((here[eval_rows].argmax(1) == eval_truth).mean())
                    if scoring else None)
             if by_ami:
                 # train_minibatch keeps the best-AMI checkpoint from epoch
                 # ``n_pass - 1`` (= 100) on and never checks train accuracy
-                if boundary and epoch >= AMI_FLOOR_EPOCH:
-                    ami = _ami(ami_truth, here[ami_rows].argmax(1))
-                    if best is None or ami > best_ami:
-                        best, best_ami, best_acc = here, ami, acc
-                        best_step, best_epoch = step, epoch
+                ami = _ami(ami_truth, here[ami_rows].argmax(1))
+                if best is None or ami > best_ami:
+                    best, best_ami, best_acc = here, ami, acc
+                    best_step, best_epoch = step, epoch
             elif best is None or acc > best_acc:
                 best, best_acc, best_step, best_epoch = here, acc, step, epoch
             if (boundary and patience is not None and best_epoch is not None

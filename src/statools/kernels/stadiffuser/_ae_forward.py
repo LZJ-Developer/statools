@@ -119,6 +119,10 @@ class _AEForward:
         """One forward submit; leaves the activations for ``backward``."""
         self.set_input(x)
         self.set_masks(masks)
+        self.forward_resident()
+
+    def forward_resident(self):
+        """Reuse the input and dropout masks already bound to this graph."""
         dev = self.dev
         enc = dev.create_command_encoder()
         cp = enc.begin_compute_pass()

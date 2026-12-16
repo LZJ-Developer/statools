@@ -80,6 +80,15 @@ def check_autoencoder(dev, rng):
     assert l_fresh == l_carried, (l_fresh, l_carried)
     for k in w_fresh:
         assert np.array_equal(w_fresh[k], w_carried[k]), k
+    # A constant full graph needs only one upload, including the eval masks.
+    src, dst = _graph(m, 300, np.random.RandomState(5))
+    ae = Autoencoder(dev, m, w0, src, dst, **KW_AE)
+    ae.set_input(xs)
+    ae.set_masks(None)
+    assert [float(ae.train_resident()[0]) for _ in range(3)] == l_fresh
+    for k, value in ae.params_now().items():
+        np.testing.assert_array_equal(value, w_fresh[k])
+    ae.release()
     return 3, t_fresh, t_carried
 
 

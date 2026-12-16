@@ -124,7 +124,7 @@ class Veloc:
         cp.end()
         dev.submit(enc)
 
-    def step(self):
+    def step(self, *, report=True):
         """Forward, both cosine terms, the backward, the clip and Adam."""
         dev, n, e, F = self.dev, self.n, self.e, self.F
         H1, H2, H3 = self.H1, self.H2, self.H3
@@ -196,6 +196,8 @@ class Veloc:
                          (ln + 63) // 64)
         cp.end()
         dev.submit(enc)
+        if not report:
+            return None
         return float(self.dev.read("pds", (n,)).sum() + self.dev.read("pdu", (n,)).sum())
 
     def grads(self):

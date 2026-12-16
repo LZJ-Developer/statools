@@ -142,7 +142,7 @@ class JointStep:
         self.dev.dispatch(cp, "sumv", [part, spart], U(groups), 1,
                           scope=self.b)
 
-    def step(self, reg="mg", proj=None):
+    def step(self, reg="mg", proj=None, *, report=True):
         """Forward, both losses, both backwards, both Adam steps.
 
         ``reg`` is ``"wu"`` for model.py:213's warm-up (j <= 5, no +-5 margin)
@@ -249,6 +249,9 @@ class JointStep:
         dev.submit(enc)
 
         # -- readouts ----------------------------------------------------
+        if not report:
+            return None
+
         def q(nm):
             return float(self.read(nm, (1,))[0])
 

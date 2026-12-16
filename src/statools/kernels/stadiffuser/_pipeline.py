@@ -156,10 +156,13 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
                          F=AE_FEED_FORWARD, drop=AE_DROPOUT, lr=LR,
                          wd=WEIGHT_DECAY, max_norm=GRAD_CLIP)
         losses = []
+        # Full graph only. This path uses all-one masks throughout.
+        ae.set_input(matrix)
+        ae.set_masks(None)
         for _ in range(int(n_epochs)):
-            losses.append(float(ae.train_step(matrix)[0]))
-        # get_recon's eval forward: masks None is all ones, so dropout is off.
-        latent, recon = ae.run(matrix)
+            losses.append(float(ae.train_resident()[0]))
+        ae.forward_resident()
+        latent, recon = ae.latent(), ae.recon()
         return (ae, np.asarray(latent, np.float32),
                 np.asarray(recon, np.float32), losses, w)
 

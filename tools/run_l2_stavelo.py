@@ -142,11 +142,11 @@ def main(argv):
     t0 = time.perf_counter()
     model = Veloc(x, src, dst, {"s": s_dense, "u": u_dense, "ds": ds, "du": du},
                   dims=(s_dense.shape[1], 512, 30, 512), seed=1234)
-    hist = []
     for epoch in range(epochs):
-        hist.append(model.step())
-        if epoch in (0, 9, 99, epochs - 1):
-            print(f"  epoch {epoch + 1:5d}  loss {hist[-1]:.4f}")
+        report = epoch in (0, 9, 99, epochs - 1)
+        loss = model.step(report=report)
+        if report:
+            print(f"  epoch {epoch + 1:5d}  loss {loss:.4f}")
     seconds = time.perf_counter() - t0
     model.forward()
     F = s_dense.shape[1]

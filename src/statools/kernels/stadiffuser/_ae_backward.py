@@ -159,7 +159,12 @@ class _AEBackward:
 
     def train_step(self, x, masks=None):
         """One batch of ``train_autoencoder``: forward, backward, clip, AdamW."""
-        self.forward(x, masks)
+        self.set_input(x)
+        self.set_masks(masks)
+        return self.train_resident()
+
+    def train_resident(self):
+        self.forward_resident()
         self.backward()
         self.reduce()
         out = self.stats()

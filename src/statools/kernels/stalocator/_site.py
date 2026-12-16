@@ -79,7 +79,7 @@ class SiteStep:
         self.dev.dispatch(cp, "wadd", [src, dst], U(length, fbits(w)),
                           (length + 63) // 64, scope=self.b)
 
-    def step(self, proj=None):
+    def step(self, proj=None, *, report=True):
         """Forward, both losses, both backwards, one Adam over E_s and D_s."""
         dev, b, n, L, C = self.dev, self.b, self.n, self.L, self.C
         if proj is None:
@@ -141,6 +141,9 @@ class SiteStep:
                                  (ln + 63) // 64, scope=b)
         cp.end()
         dev.submit(enc)
+
+        if not report:
+            return None
 
         def q(nm):
             return float(self.read(nm, (1,))[0])

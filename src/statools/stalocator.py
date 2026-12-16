@@ -266,10 +266,12 @@ def stalocator(
     ss = SiteStep(dev, n, L=L, n_coord=2, seed=int(seed), lr=LR, K=K,
                   lambdalat=LAMDALAT, lambdarec=LAMDAREC,
                   w_swd=W_SWD, w_l1=W_L1)
-    site = _localization(ss, js, emb_b, coords / sf, n, steps, rng)
+    # E_B is frozen and row independent after integration.
+    encoded_b = js.encode(emb_b, which="B")
+    site = _localization(ss, encoded_b, coords / sf, n, steps, rng)
 
     map_a = ss.localize(js.encode(emb_a)).astype(np.float64) * sf
-    map_b = ss.localize(js.encode(emb_b, which="B")).astype(np.float64) * sf
+    map_b = ss.localize(encoded_b).astype(np.float64) * sf
     mapped = _within(map_a, coords, rad)
     groups = _distance_by_group(map_a, mapped, coords, ref_groups, landmark)
 
@@ -707,20 +709,20 @@ def _integration(js, emb_a, emb_b, n, steps, rng):
         ia = rng.choice(emb_a.shape[0], n)
         ib = rng.choice(emb_b.shape[0], n)
         js.set_inputs(emb_a[ia], emb_b[ib])
-        losses = js.step(reg="wu" if j <= WARMUP else "mg")
+        losses = js.step(reg="wu" if j <= WARMUP else "mg", report=j == steps - 1)
     return {"steps": steps, "seconds": time.perf_counter() - t0,
             "final": {k: round(float(v), 6) for k, v in losses.items()}}
 
 
-def _localization(ss, js, emb_b, coord_n, n, steps, rng):
+def _localization(ss, encoded_b, coord_n, n, steps, rng):
     t0 = time.perf_counter()
     losses = None
-    for _ in range(steps):
-        ib = rng.choice(emb_b.shape[0], n)
+    for j in range(steps):
+        ib = rng.choice(encoded_b.shape[0], n)
         # z_B, not z_A: the site network is trained against the section's own
         # encoding (see JointStep.encode's which=).
-        ss.set_inputs(js.encode(emb_b[ib], which="B"), coord_n[ib])
-        losses = ss.step()
+        ss.set_inputs(encoded_b[ib], coord_n[ib])
+        losses = ss.step(report=j == steps - 1)
     return {"steps": steps, "seconds": time.perf_counter() - t0,
             "final": {k: round(float(v), 6) for k, v in losses.items()}}
 

@@ -123,8 +123,11 @@ def _train(x, src, dst, s, u, ds_obs, du_obs, n, k, n_epochs, seed, lr):
     model = Veloc(x, src, dst, obs, dims, seed=int(seed), lr=float(lr),
                   wd=WEIGHT_DECAY, max_norm=GRAD_CLIP, term_w=TERM_W)
     losses = []
-    for _ in range(int(n_epochs)):
-        losses.append(float(model.step()))
+    # Only the first loss and the last five feed the run record.
+    for epoch in range(int(n_epochs)):
+        value = model.step(report=epoch == 0 or epoch >= int(n_epochs) - 5)
+        if value is not None:
+            losses.append(float(value))
     model.forward()
     dev = model.dev
     velocity = np.asarray(dev.read("ds", (n, k)), np.float32)

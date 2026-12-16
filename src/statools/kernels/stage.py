@@ -88,10 +88,7 @@ class Stage:
         # the two chains meet at z; the last layers' outputs are the model's
         self.named["z"] = self.layers[self.enc[-1]]["h"]
         self.named["rec"] = self.layers[self.dec[-1]]["h"]
-        self.named.update({f"comb{i}": self.dev.buf(self.W) for i in range(6)})
         self.dev.register(self.b, self.named)
-        self.parts = [f"{t}_part_{p}" for t in self.layers
-                      for p in ("W", "b", "gamma", "beta")]
 
     # ---- construction -------------------------------------------------
     def _mk(self, tag, xin, k, out, kind, rng):
@@ -113,8 +110,6 @@ class Stage:
              "m_b": dev.buf(out), "v_b": dev.buf(out),
              "m_gamma": dev.buf(out), "v_gamma": dev.buf(out),
              "m_beta": dev.buf(out), "v_beta": dev.buf(out)}
-        G.update({f"part_{p}": dev.buf(self.W)
-                  for p in ("W", "b", "gamma", "beta")})
         self.layers[tag], self.grads[tag] = L, G
         for kk, v in L.items():
             if not isinstance(v, (str, int)):
@@ -277,15 +272,7 @@ class Stage:
 
     def update(self):
         dev = self.dev
-        enc = dev.create_command_encoder()
-        cp = dev.pass_(enc)
-        for tag in self.grads:
-            for name in ("W", "b", "gamma", "beta"):
-                ln = int(np.prod(self.shape[f"{tag}_{name}"]))
-                dev.dispatch(cp, "sq", [f"{tag}_g_{name}", f"{tag}_part_{name}"],
-                             U(ln, 0, self.W * 64), self.W)
-        cp.end()
-        dev.submit(enc)
+        # Adam uses a constant clip factor of one. No norm reduction is needed.
         self.t += 1
         c1, c2 = 1 - 0.9 ** self.t, 1 - 0.999 ** self.t
         enc = dev.create_command_encoder()
