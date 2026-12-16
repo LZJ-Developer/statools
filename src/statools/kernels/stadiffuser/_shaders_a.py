@@ -102,6 +102,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mean = t[0] / f32(n);
+  workgroupBarrier(); // all lanes must read the mean before reusing t
   var sq: f32 = 0.0;
   i = li.x;
   loop {
@@ -344,6 +345,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mx = t[0];
+  workgroupBarrier();
   if (li.x < p.a) { s[li.x] = exp(s[li.x] - mx); }
   t[li.x] = select(0.0, s[li.x], li.x < p.a);
   workgroupBarrier();

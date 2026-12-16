@@ -161,6 +161,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mean = t[0] / f32(m);
+  workgroupBarrier(); // all lanes must read the mean before reusing t
   var sq: f32 = 0.0;
   for (var i: u32 = li.x; i < m; i = i + 64u) {
     let d = X[base + i] - mean;
@@ -176,6 +177,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let inv = 1.0 / sqrt(t[0] / f32(m) + 1e-5);
+  workgroupBarrier(); // t is reused for gradient reductions
   var s1: f32 = 0.0;
   var s2: f32 = 0.0;
   for (var i: u32 = li.x; i < m; i = i + 64u) {
