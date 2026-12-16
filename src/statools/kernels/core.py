@@ -2773,6 +2773,13 @@ class Device:
         cp.dispatch_workgroups(*groups) if isinstance(groups, tuple) else \
             cp.dispatch_workgroups(groups)
 
+    def forget_buffers(self, retired):
+        """Evict bindings for retired per-batch buffers after submission."""
+        for key in list(self._slot):
+            if not retired.isdisjoint(key[1]):
+                del self._slot[key]
+                self._used.pop(key, None)
+
     def _bind(self, key, name, bufs, uni, a, scope):
         """A uniform buffer and bind group holding exactly ``a``, for this pass.
 

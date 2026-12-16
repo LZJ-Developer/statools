@@ -553,7 +553,7 @@ def stadiffuser(
     src, dst, degree, median_degree = _build_graph(coords, radius_used)
 
     from statools.kernels.core import Device
-    from statools.kernels.stadiffuser import Autoencoder, Train
+    from statools.kernels.stadiffuser import Autoencoder, Simulate
     dev = Device()
     rng = np.random.RandomState(int(seed))
 
@@ -582,14 +582,13 @@ def stadiffuser(
     # only the positional codes, the query graph and the buffers are new.
     query = None
     if sample_coords is not None:
-        tq = Train(dev, m, _merge_trained(w_dn, train), codes_q, lr=LR,
-                   wd=WEIGHT_DECAY, max_norm=GRAD_CLIP)
+        tq = Simulate(dev, m, w_dn, codes_q, shared=train.shared_buffers())
         query_latent = _sample(tq, m, int(seed), int(n_sampling_steps))
         require_finite(
             query_latent, "the sampled latent at the query coordinates",
             fix="the sampler diverged; re-run with another seed",
             retry_with={"seed": int(seed) + 1})
-        ae_q = Autoencoder(dev, m, _merge_trained(w_ae, ae), src_q, dst_q,
+        ae_q = Autoencoder(dev, m, w_ae, src_q, dst_q, shared=ae.shared_buffers(),
                            H=AE_HIDDEN, L=LATENT, F=AE_FEED_FORWARD,
                            drop=AE_DROPOUT, lr=LR, wd=WEIGHT_DECAY,
                            max_norm=GRAD_CLIP)
@@ -1091,9 +1090,8 @@ def _neighbor_batches(src, dst, n, batch_size, rng):
 def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
     """``(autoencoder, latent, recon, losses, weights)``: one step per epoch.
 
-    ``weights`` is the dict at construction; the trained values are read back
-    with ``autoencoder.params_now()`` when the model is reused at new
-    coordinates (that call and this dict merge into the trained state).
+    The initial weights supply shapes. Query models bind the fitted device
+    buffers directly. No weight leaves the device between training and draws.
 
     ``batch_size=None`` is the L2 driver's protocol: one step over the whole
     slice per epoch. An int is the authors' protocol: every epoch walks the
@@ -1153,7 +1151,7 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
                      wd=WEIGHT_DECAY, max_norm=GRAD_CLIP, shared=shared)
     latent, recon = ae.run(matrix)
     return (ae, np.asarray(latent, np.float32),
-            np.asarray(recon, np.float32), losses, ae.params_now())
+            np.asarray(recon, np.float32), losses, w)
 
 
 def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
@@ -1209,7 +1207,7 @@ def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
         tr.release(keep_buffers=shared)
     train = Train(dev, n, w, codes, lr=LR, wd=WEIGHT_DECAY,
                   max_norm=GRAD_CLIP, shared=shared)
-    return train, losses, float(np.mean(zero)), _merge_trained(w, train)
+    return train, losses, float(np.mean(zero)), w
 
 
 
@@ -1225,26 +1223,10 @@ def _sample(train, n, seed, steps):
     ts, prevs = _sampling_plan(steps)
     rng = np.random.RandomState(int(seed))
     train.set_x(rng.randn(n, LATENT).astype(np.float32))
-    zs = [None if t == 0 else rng.randn(n * LATENT).astype(np.float32)
-          for t in ts]
+    zs = (None if t == 0 else rng.randn(n * LATENT).astype(np.float32)
+          for t in ts)
     train.run(ts, prevs, zs, record=False)
     return np.asarray(train.read("x", (n, LATENT)), np.float32)
-
-
-def _merge_trained(initial, model):
-    """The construction dict with the trained values read back from the device.
-
-    ``params_now`` covers the tensors the optimiser owns; the frozen buffers
-    (``pos_enc``, ``time_proj.weight``) come from the construction dict, so
-    the merged state is exactly what the fitted model holds.
-    """
-    state = dict(initial)
-    state.update(model.params_now())
-    return state
-
-
-
-# ---------------------------------------------------------------- readouts
 
 
 def _pearson_summary(recon, matrix):

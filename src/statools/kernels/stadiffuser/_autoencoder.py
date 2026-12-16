@@ -293,6 +293,7 @@ class Autoencoder(_AEBuild, _AEForward, _AEBackward):
         for name, b in self.graph.b.items():
             if self.dev.names.get(name) is b:
                 del self.dev.names[name]
+        self.dev.forget_buffers({id(b) for b in self.b.values()} - keep)
         for b in self.b.values():
             if id(b) not in keep:
                 b.destroy()
