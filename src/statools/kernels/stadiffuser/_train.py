@@ -59,7 +59,7 @@ class Train(Simulate):
             else:
                 b["m:" + k] = shared["m"][k]
                 b["v:" + k] = shared["v"][k]
-        # Optimiser and grad-norm dispatches, eight tensors per launch: one
+        # Optimiser and grad-norm dispatches, chunked tensors per launch: one
         # table, built by the same helper ``Autoencoder`` calls.
         self._chunks = _opt.chunks(dev, b, self.keys, self.size)
         b["gpart"] = dev.buf(len(self.keys))
@@ -105,6 +105,7 @@ class Train(Simulate):
         if self.shared is not None:
             keep |= {id(x) for tag in ("w", "m", "v", "t")
                      for x in self.shared[tag].values()}
+        self.dev.forget([b for b in self.b.values() if id(b) not in keep])
         for b in self.b.values():
             if id(b) not in keep:
                 b.destroy()

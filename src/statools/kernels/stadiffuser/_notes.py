@@ -135,7 +135,9 @@ CUBIC = (-0.01171875, -0.03515625, 0.11328125, 0.43359375,
 # carries. ``_shaders_c``'s generated update and ``_opt``'s host-side bias
 # correction both read the betas from here, so they cannot drift apart.
 B1, B2 = 0.9, 0.999
-SLOTS = 8
+# Metal needs room for two common buffers, a uniform and a size table
+# alongside four buffers per tensor (31 total). Seven slots need 32.
+SLOTS = 6
 
 
 # --------------------------------------------------------------- shaders

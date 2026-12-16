@@ -19,18 +19,18 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     let co = i % p.d;
     let l = row % p.b;
     let base = (row - l) * p.c;         // b*L*Cin
-    var acc: f32 = B[co];
+    var sums = vec4<f32>(0.0);
     for (var ci: u32 = 0u; ci < p.c; ci = ci + 1u) {
       let wb = (co * p.c + ci) * 5u;
       let xb = base + ci;
       for (var j: u32 = 0u; j < 5u; j = j + 1u) {
         let q = i32(l + j) - 2;
         if (q >= 0 && q < i32(p.b)) {
-          acc = acc + X[xb + u32(q) * p.c] * W[wb + j];
+          sums[ci % 4u] = sums[ci % 4u] + X[xb + u32(q) * p.c] * W[wb + j];
         }
       }
     }
-    O[i] = acc;
+    O[i] = (sums.x + sums.z) + (sums.y + sums.w) + B[co];
     i = i + p.e;
   }
 }
@@ -102,6 +102,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mean = t[0] / f32(n);
+  workgroupBarrier(); // all lanes must read the mean before reusing t
   var sq: f32 = 0.0;
   i = li.x;
   loop {
@@ -344,6 +345,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mx = t[0];
+  workgroupBarrier();
   if (li.x < p.a) { s[li.x] = exp(s[li.x] - mx); }
   t[li.x] = select(0.0, s[li.x], li.x < p.a);
   workgroupBarrier();

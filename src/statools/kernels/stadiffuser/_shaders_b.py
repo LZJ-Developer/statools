@@ -71,16 +71,16 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   let j = g.x % 5u;
   let ci = (g.x / 5u) % p.c;
   let co = g.x / (5u * p.c);
-  var acc: f32 = 0.0;
+  var sums = vec4<f32>(0.0);
   for (var b: u32 = 0u; b < p.a; b = b + 1u) {
     for (var l: u32 = 0u; l < p.b; l = l + 1u) {
       let m = i32(l) + i32(j) - 2;
       if (m >= 0 && m < i32(p.b)) {
-        acc = acc + DY[(b * p.b + l) * p.d + co] * X[(b * p.b + u32(m)) * p.c + ci];
+        sums[b % 4u] = sums[b % 4u] + DY[(b * p.b + l) * p.d + co] * X[(b * p.b + u32(m)) * p.c + ci];
       }
     }
   }
-  O[g.x] = acc;
+  O[g.x] = (sums.x + sums.z) + (sums.y + sums.w) + 0.0;
 }
 """
 
@@ -118,16 +118,16 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     let rem = x % (p.b * p.c);
     let l = rem / p.c;
     let ci = rem % p.c;
-    var acc: f32 = 0.0;
+    var sums = vec4<f32>(0.0);
     for (var co: u32 = 0u; co < p.d; co = co + 1u) {
       for (var j: u32 = 0u; j < 5u; j = j + 1u) {
         let m = i32(l) - i32(j) + 2;
         if (m >= 0 && m < i32(p.b)) {
-          acc = acc + DY[(row * p.b + u32(m)) * p.d + co] * W[(co * p.c + ci) * 5u + j];
+          sums[co % 4u] = sums[co % 4u] + DY[(row * p.b + u32(m)) * p.d + co] * W[(co * p.c + ci) * 5u + j];
         }
       }
     }
-    O[x] = acc;
+    O[x] = (sums.x + sums.z) + (sums.y + sums.w) + 0.0;
     x = x + p.e;
   }
 }
@@ -161,6 +161,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mean = t[0] / f32(m);
+  workgroupBarrier(); // all lanes must read the mean before reusing t
   var sq: f32 = 0.0;
   for (var i: u32 = li.x; i < m; i = i + 64u) {
     let d = X[base + i] - mean;
@@ -176,6 +177,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let inv = 1.0 / sqrt(t[0] / f32(m) + 1e-5);
+  workgroupBarrier(); // t is reused for gradient reductions
   var s1: f32 = 0.0;
   var s2: f32 = 0.0;
   for (var i: u32 = li.x; i < m; i = i + 64u) {

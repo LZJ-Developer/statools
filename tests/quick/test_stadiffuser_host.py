@@ -12,19 +12,17 @@ the training functions, never at module import.
 import numpy as np
 
 from statools._numeric import pearson_cols
+from statools._stadiffuser_input import _build_graph, _prepare, _quantise, _read_input
+from statools._stadiffuser_report import _params_record
 from statools.errors import ToolError
-from statools.prep import normalise
-from statools.stadiffuser import (
-    _build_graph,
+from statools.kernels.stadiffuser._pipeline import (
     _incoming_csr,
     _neighbor_batches,
     _neighbor_subgraph,
-    _params_record,
-    _prepare,
-    _quantise,
-    _read_input,
     _sampling_plan,
 )
+from statools.prep import normalise
+from statools.stadiffuser import stadiffuser
 
 GRID = np.array([[i, j] for i in range(3) for j in range(3)], np.float64)
 
@@ -136,7 +134,7 @@ def test_quantise_subtracts_each_axis_minimum_and_fits_the_table():
     coords = _grid(11, 9, 125.0)              # 0..1250 and 0..1000
     codes, stats = _quantise(coords, 125.0)
     assert codes.min() == 0 and codes.max() == 10
-    assert stats == {"division": 125.0, "max_code": 10,
+    assert {k: stats[k] for k in ("division", "max_code", "pos_enc_rows", "span")} == {"division": 125.0, "max_code": 10,
                      "pos_enc_rows": 1000, "span": 1250.0}
     # Shifting the slice does not change its codes: the shift is per axis.
     shifted, _ = _quantise(coords + np.array([5000.0, -7000.0]), 125.0)
@@ -284,7 +282,7 @@ def _no_verdict(obj):
 
 
 def test_params_record_labels_the_defaults_and_the_measurements():
-    rec = _params_record(**_record_args())
+    rec = _params_record(stadiffuser, **_record_args())
     assert rec["radius"]["rule"] == "the tutorial's rad_cutoff=150 on Visium pixels"
     assert rec["radius"]["evidence"] == {"edges": 23397, "median_degree": 6.0}
     assert "tracer budget" in rec["n_epochs"]["rule"]
@@ -305,7 +303,7 @@ def test_params_record_labels_the_defaults_and_the_measurements():
 
 
 def test_params_record_says_caller_when_a_value_was_changed():
-    rec = _params_record(**_record_args(radius=200, n_epochs=2000,
+    rec = _params_record(stadiffuser, **_record_args(radius=200, n_epochs=2000,
                                         n_denoise_steps=7,
                                         n_sampling_steps=50, division=200.0,
                                         seed=7))
@@ -404,3 +402,33 @@ def test_the_same_seed_repeats_and_another_seed_redraws():
     three = _neighbor_batches(src, dst, 10, 4, np.random.RandomState(4))
     assert any(a.tolist() != b.tolist()
                for (a, _, _), (b, _, _) in zip(one, three, strict=True))
+
+
+def test_stadiffuser_training_frame_survives_crops_and_gaps():
+    p = np.array([[50., -10., 0.], [175., -10., 10.], [300., -10., 70.]])
+    for dim in (2, 3):
+        coords = p[:, :dim]
+        codes, frame = _quantise(coords, 125., 1.)
+        assert frame["origin"] == coords.min(0).tolist()
+        for ids in ([2], [1, 2], [2, 0, 1]):
+            q, _ = _quantise(coords[ids], 125., 1., frame=frame)
+            np.testing.assert_array_equal(q, codes[ids])
+    for z in (10, 70):
+        q, _ = _quantise(np.column_stack((p[:, :2], np.full(3, z))),
+                         125., 1., frame=frame)
+        assert q[:, 2].tolist() == [z] * 3
+    for bad in (-1, 1000, np.nan, 1e30):
+        try:
+            _quantise(np.array([[50., -10., bad]]), 125., 1., frame=frame)
+        except ToolError as exc:
+            assert exc.code == "coordinate_frame_mismatch"
+        else:
+            raise AssertionError(bad)
+
+
+def test_stadiffuser_graph_uses_physical_gap():
+    xy = _grid(3, 3, 100.)
+    for gap in (70., 300.):
+        p = np.column_stack((np.tile(xy, (2, 1)), np.repeat([0., gap], 9)))
+        src, dst, _, _ = _build_graph(p, 150)
+        assert bool(np.any(p[src, 2] != p[dst, 2])) == (gap < 150)

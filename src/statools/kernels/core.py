@@ -899,6 +899,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mx = t[0];
+  workgroupBarrier(); // finish reading the maximum before reducing the sum
   var s: f32 = 0.0;
   b = li.x;
   loop {
@@ -956,6 +957,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     step = step / 2u;
   }
   let mx = t[0];
+  workgroupBarrier(); // finish reading the maximum before reducing the sum
   var s: f32 = 0.0;
   c = li.x;
   loop {

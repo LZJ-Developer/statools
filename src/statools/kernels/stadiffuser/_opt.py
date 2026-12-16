@@ -1,6 +1,6 @@
 """The optimiser contract both of STADiffuser's halves run.
 
-``sd_adamw8``/``sd_sq18`` put eight tensors in one dispatch, and this module is
+``sd_adamw8``/``sd_sq18`` put SLOTS tensors in one dispatch, and this module is
 the one place the chunking, the dispatch geometry and the host-side bias
 correction are defined. ``Train`` (the denoiser) and ``Autoencoder`` (stage 1,
 ``train_autoencoder``) build the same table and call the same two loops, so the
