@@ -12,19 +12,17 @@ the training functions, never at module import.
 import numpy as np
 
 from statools._numeric import pearson_cols
+from statools._stadiffuser_input import _build_graph, _prepare, _quantise, _read_input
+from statools._stadiffuser_report import _params_record
 from statools.errors import ToolError
-from statools.prep import normalise
-from statools.stadiffuser import (
-    _build_graph,
+from statools.kernels.stadiffuser._pipeline import (
     _incoming_csr,
     _neighbor_batches,
     _neighbor_subgraph,
-    _params_record,
-    _prepare,
-    _quantise,
-    _read_input,
     _sampling_plan,
 )
+from statools.prep import normalise
+from statools.stadiffuser import stadiffuser
 
 GRID = np.array([[i, j] for i in range(3) for j in range(3)], np.float64)
 
@@ -284,7 +282,7 @@ def _no_verdict(obj):
 
 
 def test_params_record_labels_the_defaults_and_the_measurements():
-    rec = _params_record(**_record_args())
+    rec = _params_record(stadiffuser, **_record_args())
     assert rec["radius"]["rule"] == "the tutorial's rad_cutoff=150 on Visium pixels"
     assert rec["radius"]["evidence"] == {"edges": 23397, "median_degree": 6.0}
     assert "tracer budget" in rec["n_epochs"]["rule"]
@@ -305,7 +303,7 @@ def test_params_record_labels_the_defaults_and_the_measurements():
 
 
 def test_params_record_says_caller_when_a_value_was_changed():
-    rec = _params_record(**_record_args(radius=200, n_epochs=2000,
+    rec = _params_record(stadiffuser, **_record_args(radius=200, n_epochs=2000,
                                         n_denoise_steps=7,
                                         n_sampling_steps=50, division=200.0,
                                         seed=7))
