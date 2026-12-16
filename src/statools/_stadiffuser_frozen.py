@@ -30,7 +30,7 @@ def invalid(message):
 
 
 @lru_cache(maxsize=3)
-def shapes(kind):
+def shapes(kind, width):
     from statools.kernels.stadiffuser import init_ae_weights
     from statools.kernels.stadiffuser._counts import init_count
     from statools.kernels.stadiffuser._mlp import init_mlp
@@ -40,27 +40,61 @@ def shapes(kind):
         w = init_mlp(rng)
         w.update(center=np.zeros(32), half=np.ones(32))
     else:
-        w = (init_count if kind == "e5" else init_ae_weights)(rng, 2000)
+        w = (init_count if kind == "e5" else init_ae_weights)(rng, width)
     return {k: v.shape for k, v in w.items()}
 
 
 def load_bundle(folder, source):
     try:
         path = Path(folder)
-        root = path.parent.parent
-        if (
-            not re.fullmatch(r"(e5|w1_300)-scaled-\d+-500", path.name)
-            or not path.parent.name.isdigit()
-        ):
-            raise invalid("unsupported bundle name")
-        stage = path.name.split("-")[0]
-        seal = (root / "freeze.json").read_bytes()
-        manifest = json.loads(seal)
+        portable = (path / "manifest.json").is_file()
+        if portable:
+            seal = (path / "manifest.json").read_bytes()
+            manifest = json.loads(seal)
+            config = manifest["training"]
+            width = manifest["width"]
+            genes = manifest["genes"]
+            if (
+                manifest["schema"] != "statools.stadiffuser/1"
+                or config["model"] not in ("E0", "E5")
+                or config["denoiser"] != "mlp256"
+                or config["conditioning"] != "continuous"
+                or config["latent_scale"] != "training minmax"
+                or not isinstance(width, int)
+                or not 2 <= width <= 8192
+                or not 0 < config["radius"] < np.inf
+            ):
+                raise invalid("invalid section model metadata")
+            if genes is not None and (
+                np.shape(genes) != (width,)
+                or record.digest(np.asarray(genes, str)) != manifest["inputs"]["genes"]
+            ):
+                raise invalid("invalid gene panel")
+            stage = config["model"].lower()
+            expected = manifest["inputs"]["source"]["sha256"]
+        else:
+            root = path.parent.parent
+            if (
+                not re.fullmatch(r"(e5|w1_300)-scaled-\d+-500", path.name)
+                or not path.parent.name.isdigit()
+            ):
+                raise invalid("unsupported bundle name")
+            stage = path.name.split("-")[0]
+            seal = (root / "freeze.json").read_bytes()
+            manifest = json.loads(seal)
+            expected = manifest["sha256"]["fly.h5ad"]
+            width, genes = 2000, None
+            config = {
+                "ae_seed": int(path.parent.name),
+                "denoiser_seed": int(path.name.split("-")[2]),
+                "denoiser_epochs": 500,
+                "radius": 1.4,
+            }
         hashes = manifest["sha256"]
         if (
             not isinstance(source, str)
             or not re.fullmatch("[0-9a-f]{64}", source)
-            or source != hashes["fly.h5ad"]
+            or source != expected
         ):
             raise invalid("source SHA-256 differs from the registered training dataset")
         inputs = {
@@ -70,7 +104,7 @@ def load_bundle(folder, source):
 
         def checked(file, name):
             raw = file.read_bytes()
-            key = str(Path("exp") / file.relative_to(root))
+            key = file.name if portable else str(Path("exp") / file.relative_to(root))
             sha = hashlib.sha256(raw).hexdigest()
             if hashes[key] != sha:
                 raise invalid(f"checksum mismatch for {key}")
@@ -80,28 +114,29 @@ def load_bundle(folder, source):
         def params(file, kind):
             with np.load(io.BytesIO(checked(file, kind)), allow_pickle=False) as d:
                 result = {}
-                for k, shape in shapes(kind).items():
+                for k, shape in shapes(kind, width).items():
                     v = d[k]
                     if v.shape != shape or v.dtype != np.float32 or not np.isfinite(v).all():
                         raise invalid(f"bad tensor {k}")
                     result[k] = v
                 return result
 
-        frame = json.loads(checked(path / "frame.json", "frame"))
+        frame = manifest["frame"] if portable else json.loads(checked(path / "frame.json", "frame"))
         if (
             frame["encoding"] != "training-range-repeat64-v1"
             or frame != manifest.get("frame", frame)
-            or np.shape(frame["origin"]) != (3,)
-            or np.shape(frame["scales"]) != (3,)
+            or np.shape(frame["origin"]) not in (((2,), (3,)) if portable else ((3,),))
+            or np.shape(frame["scales"]) != np.shape(frame["origin"])
             or not np.isfinite([frame["origin"], frame["scales"]]).all()
-            or min(frame["scales"]) <= 0
+            or min(frame["scales"]) < 0
+            or (not portable and min(frame["scales"]) == 0)
         ):
-            raise invalid("invalid frozen XYZ frame")
-        ae = params(path.parent / (stage + ".npz"), stage)
+            raise invalid("invalid frozen coordinate frame")
+        ae = params(path / "ae.npz" if portable else path.parent / (stage + ".npz"), stage)
         dn = params(path / "dn.npz", "dn")
         if dn["half"].min() <= 0:
             raise invalid("nonpositive latent range")
-        return stage, frame, ae, dn, inputs
+        return stage, frame, ae, dn, inputs, config, genes, width
     except (
         OSError,
         KeyError,
@@ -134,11 +169,11 @@ def run(data, bundle, source, ids, coords, seed, steps, sampler, result_cls, wri
         names = np.asarray(ids)
     except (ValueError, TypeError, OverflowError) as exc:
         raise invalid("invalid query coordinates or IDs") from exc
-    if q.ndim != 2 or q.shape[1] != 3 or len(q) == 0 or not np.isfinite(q).all():
+    if q.ndim != 2 or q.shape[1] not in (2, 3) or len(q) == 0 or not np.isfinite(q).all():
         raise ToolError(
             "missing_spatial",
-            "expected finite registered XYZ coordinates",
-            fix="pass sample_coords with one XYZ row per query",
+            "expected finite registered XY or XYZ coordinates",
+            fix="pass sample_coords with one coordinate row per query",
         )
     n = len(q)
     if (
@@ -150,27 +185,41 @@ def run(data, bundle, source, ids, coords, seed, steps, sampler, result_cls, wri
         raise invalid("supply one unique integer or string ID per query row")
     if not isinstance(seed, (int, np.integer)) or not 0 <= int(seed) < 2**32:
         raise invalid("invalid sample seed")
-    stage, frame, ae, dn, inputs = load_bundle(bundle, source)
+    stage, frame, ae, dn, inputs, config, genes, width = load_bundle(bundle, source)
+    if q.shape[1] != len(frame["origin"]):
+        raise ToolError(
+            "coordinate_frame_mismatch",
+            "query dimensions differ from training",
+            fix="use the same XY or XYZ columns as training",
+        )
+    for axis, span in enumerate(frame["scales"]):
+        if span == 0 and np.any(q[:, axis] != frame["origin"][axis]):
+            raise invalid("query varies along a constant training axis")
+    radius = config["radius"]
     point = stage == "e5"
     # Bound the expression buffer to 128 MiB and the eight dense
     # attention buffers of the E0 autoencoder to 384 MiB in aggregate.
-    if n * 2000 * 4 > 128 * 2**20 or (not point and 8 * n * n * 4 > 384 * 2**20):
+    if (
+        n > 65535
+        or n * max(width, 512) * 4 > 128 * 2**20
+        or (not point and 8 * n * n * 4 > 384 * 2**20)
+    ):
         raise invalid("query exceeds the supported batch size for this decoder")
     codes, _ = encode(q, 1.0, 0.1, "continuous", frame)
     graph = {"kind": "pointwise", "edges": 0}
     if not point:
-        if n < 3 or np.ptp(q[:, 2]) > 1e-8:
+        if n < 3 or (q.shape[1] == 3 and np.ptp(q[:, 2]) > 1e-8):
             raise ToolError(
                 "empty_graph",
                 "E0 requires a single supported XY section",
                 fix="query one dense plane or explicitly choose an E5 checkpoint",
             )
-        src, dst, degree, med = _build_graph(q[:, :2], 1.4)
+        src, dst, degree, med = _build_graph(q[:, :2], radius)
         if degree.min() == 0:
             raise ToolError(
                 "empty_graph", "isolated E0 query rows", fix="supply the complete section"
             )
-        graph = {"kind": "XY", "radius": 1.4, "edges": len(src), "median_degree": float(med)}
+        graph = {"kind": "XY", "radius": radius, "edges": len(src), "median_degree": float(med)}
     center, half = dn.pop("center"), dn.pop("half")
     dev = Device()
     net = MLPSample(dev, n, dn, codes)
@@ -198,6 +247,8 @@ def run(data, bundle, source, ids, coords, seed, steps, sampler, result_cls, wri
         "evidence": evidence,
         "model": model,
     }
+    if genes is not None:
+        query["genes"] = np.asarray(genes, str)
     inputs.update(query_ids=record.digest(names), sample_coords=record.digest(q))
     outputs = {"query_" + k: record.digest(query[k]) for k in ("codes", "latent", "sampled")}
     summary = {
@@ -213,9 +264,7 @@ def run(data, bundle, source, ids, coords, seed, steps, sampler, result_cls, wri
         k: record.param(v, "verified frozen training protocol")
         for k, v in {
             "model": model,
-            "ae_seed": int(Path(bundle).parent.name),
-            "denoiser_seed": int(Path(bundle).name.split("-")[2]),
-            "denoiser_epochs": 500,
+            **config,
             "coordinate_frame": frame,
             "decoder": graph,
             "latent_scale": "training minmax",

@@ -148,7 +148,62 @@ On 233 the median of three warm calls took 44.43 + 0.32 ms for one point,
 S07 predictions exactly. The float64 test independently checks NB likelihood,
 42 parameter directional derivatives, repeated points and reordered queries.
 
-## Frozen queries through the public tool
+## Fit a new panel, then query it
+
+`statools.stadiffuser` defaults to the legacy fit-and-sample path. For the
+section models, fit once with `method="e5"` for independent point decoding
+or `method="e0"` for dense graph decoding. Both use continuous coordinates,
+MLP256 and latent min–max scaling. Sampling options belong to the query call.
+
+```python
+from statools import stadiffuser
+
+common = dict(denoiser="mlp256", conditioning="continuous")
+fit = stadiffuser(
+    {"x": counts, "coords": xyz, "genes": gene_names},
+    method="e5", save_bundle="my-model", radius=1.4,
+    n_epochs=200, alignment_epochs=300, diffusion_epochs=500,
+    seed=2024, diffusion_seed=41, **common,
+)
+result = stadiffuser(
+    {}, frozen_bundle="my-model", source_sha256=fit.summary["source_sha256"],
+    sample_coords=query_xyz, query_ids=ordered_ids,
+    seed=410000, sampler="ddim", n_sampling_steps=100, **common,
+)
+expression = result.query["sampled"]
+panel = result.query["genes"]
+```
+
+- Supply raw integer counts on the complete panel, at least 100 rows
+  overall, positive library sizes and 2–8192 columns. Names are optional.
+  Choose the XY radius in the data's units. The example uses T4 units.
+  The graph requires median degree 2–30 and no isolated rows.
+- For one XY plane, use two columns for both calls and set
+  `alignment_epochs=0`. For XYZ stacks, equal Z values define sections.
+  Training sorts sections by Z and restores the original row order for
+  latent and reconstruction. Graphs stay inside each section.
+  Allow 3–3431 rows per section, at least 15 with alignment. All sections
+  reside on the device together. A large stack can exhaust device memory.
+- Alignment uses adjacent-section MNNs refreshed every 50 epochs. Each
+  diffusion epoch shuffles all rows, using complete batches of 256 or
+  one smaller batch when fewer rows exist. Inspect the recorded updates.
+  The legacy `n_denoise_steps` budget does not control this mode.
+- The fit returns only latent, reconstruction, gene order, summary and
+  provenance. A new directory holds ae.npz, dn.npz and manifest.json.
+  Existing directories are refused. Keep the manifest digest and source
+  digest separately. By default source identity covers the training arrays.
+  To bind a registered file, pass its SHA-256 during fitting and verify
+  that file before querying. The two weight files are checked on load.
+  Only use trusted manifests. No checkpoints or expression data ship here.
+- With AnnData read the fit summary from `uns["STADIFFUSER_summary"]`.
+  A frozen query replaces this tool's previous outputs. Pass an empty
+  dict for queries to preserve training fields on the original object.
+  Predictions depend on row order and batch shape through the noise stream.
+  E0 additionally depends on the complete query graph.
+- Run `python -m tests.check_stadiffuser_portable` for a small round trip
+  with both models, both coordinate dimensions and interleaved sections.
+
+## Frozen T4 queries through the public tool
 
 Use the original trusted manifest and preserve the relative directory layout.
 The manifest binds the training file and model inputs by SHA-256. A checksum
@@ -265,3 +320,15 @@ S11 gap in this comparison. Three AE starts and correlated draws on
 one specimen do not establish a superior initialization distribution.
 Additional seeds and new held-out specimens are needed before changing
 the training default. Keep the original sealed E5 for deployment tests.
+
+### Public fit parity check
+
+For both models, call the section fit with the original nine T4 training
+planes in increasing Z order (8,996 by 2,000), radius 1.4, seed 2024,
+diffusion_seed 41, n_epochs 200, alignment_epochs 300 and diffusion_epochs
+500. On RTX PRO 5000 Blackwell Vulkan, the largest absolute difference
+from the corresponding frozen research tensors was zero across all
+44 E0 AE tensors, 21 E5 AE tensors and 46 diffusion tensors per model
+(including latent scaling). The device was selected by the test harness.
+After reloading, DDIM100 draw 410000 gave S11 measured bin Pearson
+0.08857057 for E0 and 0.10087911 for E5. This is one paired seed check.

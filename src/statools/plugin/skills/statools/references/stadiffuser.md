@@ -15,8 +15,14 @@
   scales. Use commensurate XYZ units for the radius graph. The default
   uses sinusoidal codes. Experimental mlp256 supports continuous
   coordinates and either sampler. Both models use direct SpaAE latents.
-- For a trusted frozen T4 bundle, pass frozen_bundle, source_sha256,
-  query_ids and sample_coords in registered XYZ. Use denoiser="mlp256",
+- To fit a reusable model choose method="e5" for points or "e0" for
+  dense sections. Set save_bundle, denoiser="mlp256" and conditioning=
+  "continuous". Supply raw counts in panel order and an XY radius.
+  Use n_epochs for pretraining, alignment_epochs for adjacent Z planes,
+  and diffusion_epochs for the MLP. Fit returns latent, reconstruction,
+  summary and record. Query separately using summary["source_sha256"].
+- For a trusted frozen bundle, pass frozen_bundle, source_sha256,
+  query_ids and sample_coords in the training XY or XYZ frame. Use denoiser="mlp256",
   conditioning="continuous", sampler="ddim", n_sampling_steps=100.
   E0 requires one dense section. E5 supports individual points or paths.
   Pass {} as the result container or an AnnData object. Only the query,
@@ -40,7 +46,9 @@
   and no isolated points. Predictions depend on the query neighborhood.
 
 ## Writes
-  Frozen queries write only the three uns entries below.
+  Frozen queries write only the three uns entries below. Section fitting
+  writes only STADIFFUSER_latent, STADIFFUSER_recon, summary and provenance.
+  Switching modes clears stale STADiffuser outputs on the same object.
 - `data.obsm['STADIFFUSER']`: the `(n_spots, 32)` sampled latent.
 - `data.obsm['STADIFFUSER_latent']`: the `(n_spots, 32)`
   autoencoder latent the denoiser trained on.
@@ -227,7 +235,7 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 - s
 - o
 
-**Cost.** GPU. Historical U-Net tutorial run took 218.7 s at 3,431 spots (RTX 5090). A query adds a second draw. Experimental MLP and DDIM require separate validation.
+**Cost.** GPU. Historical U-Net tutorial run took 218.7 s at 3,431 spots (RTX 5090). E0/E5 train each section and a shared MLP. Frozen queries skip training. See docs/stadiffuser-e5.md for validation.
 
 **Parity with upstream.** `close` -- reconstruction 0.111 vs the authors' rerun 0.100; the radius graph is edge-identical (docs/acceptance.md, STADiffuser row).
 
@@ -237,7 +245,7 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 | --- | --- | --- | --- | --- |
 | `data` | Any | required |  | AnnData-like object with obs/obsm/layers and spot coordinates, or a dict with 'x' (n x G float32 counts), 'coords' (n x 2, or n x 3 for a stack), and optionally 'genes'. |
 | `spatial_key` | str | `spatial` |  | obsm key holding the spot coordinates, in the slice's own coordinate units. Two columns (x/y) or three (x/y/z, the third being the section's z) are read; more are refused. |
-| `radius` | int | `150` | 1 .. 1000 | Radius-graph cutoff in coordinate units. The default is the tutorial's rad_cutoff=150 on Visium pixels, where the L2 run's graph is edge-for-edge identical to the tutorial's uns['spatial_net']; on another platform 150 may be the wrong unit and the graph is refused with a radius measured on this slice instead. |
+| `radius` | float | `150` | 1 .. 1000 | Radius-graph cutoff in coordinate units. The default is the tutorial's rad_cutoff=150 on Visium pixels, where the L2 run's graph is edge-for-edge identical to the tutorial's uns['spatial_net']; on another platform 150 may be the wrong unit and the graph is refused with a radius measured on this slice instead. |
 | `n_epochs` | int | `30` | 10 .. 5000 | Autoencoder epochs. The default is the L2 driver's tracer (30), whose measured reconstruction is 0.005; the row's 0.111 is at 2,000 epochs, so raise this for a usable latent rather than reading the default as a quality number. |
 | `batch_size` | int | None | None | 1 .. 100000 | Seed spots per training batch. None runs one step over the whole slice per epoch, the L2 driver's protocol and the setting the 0.111 reconstruction row was measured with. An int follows the authors' NeighborLoader: each epoch walks the slice once in batches of this many seed spots, each seed followed by up to 5 then 3 incoming neighbours, one step per sampled subgraph and a cosine learning-rate schedule over the epochs. The authors' cli default is 64. |
 | `n_denoise_steps` | int | `100` | 1 .. 5000 | Training batches for the denoiser, one batch per step (full or neighbor batch). 100 is the L2 driver's measured budget; the authors' cli runs 1,000 epochs of NeighborLoader batches. |
@@ -250,8 +258,13 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 | `division` | float | `125.0` | 1.0 .. 10000.0 | Divisor that turns coordinates into the denoiser's positional codes: q = round((coord - per-axis min) / division), which must stay inside the 1000-row table. The default is the tutorial's value on Visium pixels; another unit is refused with a division measured on this slice. |
 | `z_division` | float | None | None | 1.0 .. 10000.0 | Divisor for the third coordinate of a 3-D stack; None uses `division` for every axis. Upstream's 3-D card takes a separate --new-spatial-z-division because the section spacing is not the pixel spacing. |
 | `sample_coords` | typing.Any | None | None |  | Coordinates to draw at with the trained models -- an (m x 2) or (m x 3) array in the same frame as the input, e.g. a new slice, a grid, or an oblique section's points. None samples at the input's own spots. Upstream's pipeline.simulate takes spatial_coord the same way. |
-| `frozen_bundle` | str | None | None |  | Trusted sealed E0 w1_300-scaled or E5 e5-scaled run directory. Query only. Specify mlp256 and continuous. |
-| `source_sha256` | str | None | None |  | SHA-256 of the registered source file bound to the frozen model. |
+| `method` | str | `legacy` | legacy, e0, e5 | legacy fits and samples. e0 fits SpaAE, e5 fits a count VAE. Both section methods require save_bundle, mlp256 and continuous. |
+| `save_bundle` | str | None | None |  | New directory for a reusable full-panel E0/E5 model. Never overwritten. |
+| `alignment_epochs` | int | `0` | 0 .. 5000 | Additional adjacent-plane MNN alignment epochs after section pretraining. Zero disables alignment. Requires multiple discrete Z planes when positive. |
+| `diffusion_epochs` | int | `500` | 1 .. 5000 | E0/E5 denoiser epochs using batches up to 256, dropping partial tails. |
+| `diffusion_seed` | int | None | None |  | E0/E5 denoiser initialization and training streams. Defaults to seed. |
+| `frozen_bundle` | str | None | None |  | Trusted E0/E5 save_bundle or sealed T4 run directory. Query only. Specify mlp256 and continuous. |
+| `source_sha256` | str | None | None |  | Source file SHA-256 or the fitted summary source_sha256 for an array bundle. |
 | `query_ids` | typing.Any | None | None |  | Unique integer or string identifiers in frozen sample_coords row order. |
 | `seed` | int | `1234` |  | Seed for the autoencoder weights, the denoiser weights, the training noise draws and the sampling noise; same-seed runs repeat on this device path. |
 
