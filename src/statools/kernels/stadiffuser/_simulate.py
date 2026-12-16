@@ -324,7 +324,12 @@ class Simulate:
         """
         dev = self.dev
         rec = []
-        for t, prev, z in zip(ts, prevs, zs, strict=True):
+        for index, (t, prev, z) in enumerate(zip(ts, prevs, zs, strict=True)):
+            # Streaming removes the Python noise list, but a fast host can
+            # still enqueue hundreds of full U-Net command buffers on Metal.
+            # Bound outstanding submissions without reading back the latent.
+            if not record and index and index % 128 == 0:
+                dev.queue.on_submitted_work_done_sync()
             if z is not None:
                 dev.queue.write_buffer(self.b["z"], 0,
                                        np.ascontiguousarray(z, np.float32).tobytes())

@@ -270,5 +270,3 @@ def _sample(train, n, seed, steps, sampler="ddpm"):
           for t in ts)
     train.run(ts, prevs, zs, record=False, sampler=sampler)
     return np.asarray(train.read("x", (n, LATENT)), np.float32)
-
-
