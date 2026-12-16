@@ -60,3 +60,19 @@ def step_coeffs(ac, t, prev):
         "s2": math.sqrt(var) if t > 0 else 0.0,
         "noise": t > 0,
     }
+
+
+def ddim_coeffs(ac, t, prev):
+    """Stochastic DDIM with eta=1 and epsilon rederived after clipping.
+
+    Expand sqrt(ap)*clip(x0) + direction*(x-sqrt(a)*clip(x0))/sqrt(1-a)
+    into the existing WGSL affine update. The terminal state has ap=1.
+    """
+    a = float(ac[t])
+    ap = float(ac[prev]) if prev >= 0 else 1.
+    var = (1 - ap) * (1 - a / ap) / (1 - a)
+    direction = math.sqrt(max(0., 1 - ap - var))
+    c1 = direction / math.sqrt(1 - a)
+    return dict(s1=math.sqrt(1 - a), inv=1 / math.sqrt(a),
+                c0=math.sqrt(ap) - c1 * math.sqrt(a), c1=c1,
+                s2=math.sqrt(var), noise=prev >= 0)

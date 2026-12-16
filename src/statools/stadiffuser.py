@@ -35,7 +35,7 @@ class StadiffuserResult:
     """What the array form returns: both latents, both matrices, the record.
 
     ``latent`` is the autoencoder's (n, 32) training latent, ``recon`` its
-    (n, n_hvg) reconstruction. ``sampled_latent`` is the DDPM's (n, 32) draw
+    (n, n_hvg) reconstruction. ``sampled_latent`` is the sampler's (n, 32) draw
     and ``sampled`` is that latent decoded to (n, n_hvg) expression; both are
     model-inferred. ``gene_index`` are the input's column positions for the
     selected HVGs, so a caller can put the matrices back on the input's width.
@@ -142,9 +142,13 @@ def stadiffuser(
             ("tools/run_l2_stadiffuser.py measured loss 1.3336 -> 0.2793 in "
              "100 steps, against a predict-zero score of ~1.003"),
             "stadiffuser/cli.py --denoiser-max-epochs defaults to 1000"]})] = 100,
+    sampler: Annotated[str, Param(
+        description="DDPM uses leading steps. Experimental DDIM uses a trailing grid, "
+                    "eta=1 and epsilon recomputed after clipping.",
+        choices=("ddpm", "ddim"))] = "ddpm",
     n_sampling_steps: Annotated[int, Param(
-        description="DDPM steps used to sample the latent. 1000 is the "
-                    "tutorial's DDPMScheduler; a shorter value calls "
+        description="Reverse steps used to sample the latent. 1000 is the "
+                    "tutorial's DDPM default. Short DDPM calls "
                     "set_timesteps, which applies the denoiser at larger jumps "
                     "than it was trained for, so it is a different trajectory "
                     "rather than a prefix of the 1000-step one.",
@@ -206,11 +210,11 @@ def stadiffuser(
             ("tools/run_l2_stadiffuser.py constructs RandomState(1234) and uses "
              "it for both halves")]})] = 1234,
 ) -> Any:
-    """Simulate a fresh spatial slice with a graph autoencoder and a coordinate-conditioned DDPM.
+    """Simulate a fresh spatial slice with a graph autoencoder and a coordinate-conditioned diffusion.
 
     Use when
         - The user asks to simulate another slice of the same tissue at the
-          same coordinates: the DDPM samples a latent per spot and the
+          same coordinates: the denoiser samples a latent per spot and the
           autoencoder decodes it into expression.
         - The user wants the autoencoder's latent and reconstruction alongside
           the generated slice, and the denoiser's noise-prediction loss, to
@@ -290,6 +294,9 @@ def stadiffuser(
     ('stadiffuser', 1234)
     """
     t0 = time.perf_counter()
+    if sampler not in ("ddpm", "ddim") or not 10 <= n_sampling_steps <= 1000:
+        raise ToolError("invalid_experiment", "invalid reverse schedule",
+                        fix="choose ddpm or ddim with 10 to 1000 reverse steps")
 
     # Validate the two scale parameters before any device work: a bad divisor
     # is cheaper to refuse than to discover after the autoencoder has trained.
@@ -361,7 +368,7 @@ def stadiffuser(
 
     train, denoise_losses, predict_zero, w_dn = _train_denoiser(
         dev, latent, q, rng, int(n_denoise_steps), batch_size, src, dst)
-    sampled_latent = _sample(train, n, int(seed), int(n_sampling_steps))
+    sampled_latent = _sample(train, n, int(seed), int(n_sampling_steps), sampler)
     require_finite(
         sampled_latent, "the sampled latent",
         fix="the sampler diverged; re-run with another seed",
@@ -379,7 +386,7 @@ def stadiffuser(
     query = None
     if sample_coords is not None:
         tq = Simulate(dev, m, w_dn, codes_q, shared=train.shared_buffers())
-        query_latent = _sample(tq, m, int(seed), int(n_sampling_steps))
+        query_latent = _sample(tq, m, int(seed), int(n_sampling_steps), sampler)
         require_finite(
             query_latent, "the sampled latent at the query coordinates",
             fix="the sampler diverged; re-run with another seed",
@@ -402,13 +409,13 @@ def stadiffuser(
             "graph": {"edges": int(src_q.size),
                       "median_degree": float(med_q)},
             "spatial": spatial_q,
-            "evidence": "model-inferred: a fresh DDPM draw at these "
+            "evidence": f"model-inferred: a fresh {sampler.upper()} draw at these "
                         "coordinates, decoded by the trained autoencoder. The "
                         "points are not measured spots, so there is no "
                         "expression to compare against at them.",
         }
 
-    summary, provenance = report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
+    summary, provenance = report(stadiffuser, sampler, dev, t0, x, coords, xs, src, degree, median_degree,
         n, k, batch_size, radius_used, n_epochs, ae_losses, denoise_losses,
         n_denoise_steps, predict_zero, n_sampling_steps, seed, spatial_key,
         division, spatial_stats, z_division, n_hvg, hvg_flavor, query,

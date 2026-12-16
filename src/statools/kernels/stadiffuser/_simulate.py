@@ -6,7 +6,7 @@ import numpy as np
 
 from statools.kernels.core import U, fbits
 from statools.kernels.stadiffuser._notes import CUBIC, LAT
-from statools.kernels.stadiffuser._schedule import schedule, step_coeffs
+from statools.kernels.stadiffuser._schedule import ddim_coeffs, schedule, step_coeffs
 from statools.kernels.stadiffuser._shaders import attach
 
 
@@ -266,8 +266,8 @@ class Simulate:
         self.b[eps_out] = self.b[h]
         return eps_out
 
-    def step_layers(self, cp, t, prev):
-        co = step_coeffs(self.ac, t, prev)
+    def step_layers(self, cp, t, prev, sampler="ddpm"):
+        co = (ddim_coeffs if sampler == "ddim" else step_coeffs)(self.ac, t, prev)
         tot = self.n * LAT
         g, s = self.dev.grid(tot)
         self.dev.dispatch(
@@ -305,7 +305,7 @@ class Simulate:
         cp.end()
         dev.submit(enc)
 
-    def run(self, ts, prevs, zs, record=True):
+    def run(self, ts, prevs, zs, record=True, *, sampler="ddpm"):
         """``simulate``'s loop: one pass per step, everything on the device.
 
         x_{t-1} becomes x_t by swapping the two buffer objects between steps, so
@@ -324,7 +324,7 @@ class Simulate:
             cp = enc.begin_compute_pass()
             self.emb_layers(cp, t)
             self.denoise_layers(cp)
-            self.step_layers(cp, t, prev)
+            self.step_layers(cp, t, prev, sampler)
             cp.end()
             dev.submit(enc)
             if record:

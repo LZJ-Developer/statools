@@ -91,7 +91,7 @@ def _batch_rule(batch_size) -> str:
 def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_code,
                    n_epochs, ae_losses, recon_pearson, n_denoise_steps,
                    denoise_losses, predict_zero, n_sampling_steps, n_hvg,
-                   hvg_flavor, selected_hvgs, seed, batch_size) -> dict:
+                   hvg_flavor, selected_hvgs, seed, batch_size, sampler="ddpm") -> dict:
     """The params half of the record, each value next to the rule behind it.
 
     The evidence carried next to each budget is what was measured *in this run*,
@@ -125,8 +125,8 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
         "n_denoise_steps": _record.param(
             int(n_denoise_steps), _denoise_rule(stadiffuser, n_denoise_steps), dn),
         "n_sampling_steps": _record.param(
-            int(n_sampling_steps), _sample_rule(stadiffuser, n_sampling_steps),
-            {"schedule": "DDPMScheduler.set_timesteps"}),
+            int(n_sampling_steps), _sample_rule(stadiffuser, n_sampling_steps) if sampler == "ddpm" else "DDIM trailing",
+            {"schedule": schedule_name(sampler)}),
         "n_hvg": _record.param(
             int(n_hvg), _record.rule_for(stadiffuser, "n_hvg", n_hvg),
             {"selected": int(selected_hvgs)}),
@@ -150,7 +150,12 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
     }
 
 
-def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
+def schedule_name(sampler):
+    return ("DDPMScheduler.set_timesteps" if sampler == "ddpm" else
+            "DDIM trailing, eta=1, clipped epsilon recomputed, alpha_final=1")
+
+
+def report(stadiffuser, sampler, dev, t0, x, coords, xs, src, degree, median_degree,
         n, k, batch_size, radius_used, n_epochs, ae_losses, denoise_losses,
         n_denoise_steps, predict_zero, n_sampling_steps, seed, spatial_key,
         division, spatial_stats, z_division, n_hvg, hvg_flavor, query,
@@ -195,7 +200,7 @@ def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
         },
         "sampling": {
             "steps": int(n_sampling_steps),
-            "schedule": "DDPMScheduler.set_timesteps",
+            "schedule": schedule_name(sampler),
             "initial": "N(0, 1) at every spot",
             "seed": int(seed),
         },
@@ -214,9 +219,7 @@ def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
             "latent": "model-inferred (SpaAE encoder)",
             "recon": "model-inferred (SpaAE decoder); the Pearson is an "
                      "in-sample reconstruction readout, not a held-out score",
-            "sampled_latent": "model-inferred (DDPM sampler); the sampler is "
-                              "diff-checked against the vendors' trajectory, "
-                              "its output quality is not measured",
+            "sampled_latent": f"model-inferred ({sampler.upper()}, direct SpaAE latent)",
             "sampled": "model-inferred (decoded fresh draw; not a denoised "
                        "copy of the measured spots)",
         },
@@ -226,10 +229,11 @@ def report(stadiffuser, dev, t0, x, coords, xs, src, degree, median_degree,
     # beside them, and ``provenance['params']`` is the same table projected
     # back to its values.
     params = _params_record(
-        stadiffuser,         spatial_key, radius_used, graph_stats, division,
+        stadiffuser, spatial_key, radius_used, graph_stats, division,
         spatial_stats["max_code"], n_epochs, ae_losses, pearson,
         n_denoise_steps, denoise_losses, predict_zero, n_sampling_steps,
-        n_hvg, hvg_flavor, k, seed, batch_size)
+        n_hvg, hvg_flavor, k, seed, batch_size, sampler)
+    params["sampler"] = _record.param(sampler, _record.rule_for(stadiffuser, "sampler", sampler))
     params["z_division"] = _record.param(
         None if z_division is None else float(z_division),
         _record.rule_for(stadiffuser, "z_division", z_division))
