@@ -41,10 +41,10 @@ class StadiffuserResult:
     selected HVGs, so a caller can put the matrices back on the input's width.
     """
 
-    latent: np.ndarray
-    sampled_latent: np.ndarray
-    recon: np.ndarray
-    sampled: np.ndarray
+    latent: np.ndarray | None
+    sampled_latent: np.ndarray | None
+    recon: np.ndarray | None
+    sampled: np.ndarray | None
     gene_index: np.ndarray
     summary: dict
     provenance: dict
@@ -209,6 +209,13 @@ def stadiffuser(
                     "e.g. a new slice, a grid, or an oblique section's points. "
                     "None samples at the input's own spots. Upstream's "
                     "pipeline.simulate takes spatial_coord the same way.")] = None,
+    frozen_bundle: Annotated[str | None, Param(
+        description="Trusted sealed E0 w1_300-scaled or E5 e5-scaled run directory. "
+                    "Query only. Specify mlp256 and continuous.")] = None,
+    source_sha256: Annotated[str | None, Param(
+        description="SHA-256 of the registered source file bound to the frozen model.")] = None,
+    query_ids: Annotated[Any | None, Param(
+        description="Unique integer or string identifiers in frozen sample_coords row order.")] = None,
     seed: Annotated[int, Param(
         description="Seed for the autoencoder weights, the denoiser weights, "
                     "the training noise draws and the sampling noise; same-seed "
@@ -234,7 +241,15 @@ def stadiffuser(
           scales. Use commensurate XYZ units for the radius graph. The default
           uses sinusoidal codes. Experimental mlp256 supports continuous
           coordinates and either sampler. Both models use direct SpaAE latents.
+        - For a trusted frozen T4 bundle, pass frozen_bundle, source_sha256,
+          query_ids and sample_coords in registered XYZ. Use denoiser="mlp256",
+          conditioning="continuous", sampler="ddim", n_sampling_steps=100.
+          E0 requires one dense section. E5 supports individual points or paths.
+          Pass {} as the result container or an AnnData object. Only the query,
+          summary and record are produced. Previous training slots are removed.
+          Keep ordered IDs, source panel order and model-inferred evidence.
     Not for
+        - Applying a frozen model to another dataset or coordinate system.
         - Denoising the measured spots: the sample is a fresh draw at the input
           coordinates, not a cleaned copy of the input; use stage's recovery
           mode for denoised expression at the measured spots.
@@ -242,12 +257,14 @@ def stadiffuser(
           no ``n_domains`` and no ARI; use stagate or stamarker for domains.
         - Spatially variable genes: use stavag, which tests genes against
           coordinates and reports a p-value.
-        - A section far larger than 3,431 spots: the autoencoder's attention
+        - For graph decoders, a section far larger than 3,431 spots: the autoencoder's attention
           is still dense over spots (n x n buffers), so memory grows
           quadratically even with neighbor batches during training.
-        - Isolated query points. Provide a graph with median degree 2 to 30
+        - Isolated query points with graph decoders. E5 accepts an isolated point.
+          For graph decoders provide a graph with median degree 2 to 30
           and no isolated points. Predictions depend on the query neighborhood.
     Writes
+        Frozen queries write only the three uns entries below.
         - ``data.obsm['STADIFFUSER']``: the ``(n_spots, 32)`` sampled latent.
         - ``data.obsm['STADIFFUSER_latent']``: the ``(n_spots, 32)``
           autoencoder latent the denoiser trained on.
@@ -311,6 +328,20 @@ def stadiffuser(
             or not 10 <= n_sampling_steps <= 1000):
         raise ToolError("invalid_experiment", "invalid reverse schedule",
                         fix="choose ddpm or ddim with 10 to 1000 reverse steps")
+
+    if frozen_bundle is not None:
+        from statools._stadiffuser_frozen import run
+        if (denoiser != "mlp256" or conditioning != "continuous"
+                or (radius, n_epochs, batch_size, n_denoise_steps, n_hvg, hvg_flavor,
+                    division, z_division, spatial_key) !=
+                   (RADIUS, 30, None, 100, 3000, "seurat", DIVISION, None, "spatial")):
+            raise ToolError("invalid_experiment", "incompatible frozen configuration",
+                            fix="select mlp256 and continuous and omit training options")
+        return run(data, frozen_bundle, source_sha256, query_ids, sample_coords, seed,
+                   n_sampling_steps, sampler, StadiffuserResult, WRITES)
+    if source_sha256 is not None or query_ids is not None:
+        raise ToolError("invalid_experiment", "query metadata without a frozen model",
+                        fix="pass frozen_bundle or omit the frozen query metadata")
 
     # Validate the two scale parameters before any device work: a bad divisor
     # is cheaper to refuse than to discover after the autoencoder has trained.

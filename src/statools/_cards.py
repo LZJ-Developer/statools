@@ -293,7 +293,7 @@ CARDS: dict[str, Card] = {
     ),
     "stadiffuser": Card(
         question=("How do I simulate a fresh slice of this tissue at observed or new "
-                  "coordinates?"),
+                  "coordinates or query a frozen E5 point or E0 section?"),
         why=("returns a sampled latent and its decoded expression, next to the "
              "autoencoder's latent and reconstruction; the sample is a fresh "
              "draw, not a denoised copy"),
@@ -309,11 +309,11 @@ CARDS: dict[str, Card] = {
             "graph is edge-identical",
             "docs/acceptance.md, STADiffuser row"),
         requires=(
-            ("raw counts", "invalid_data_type"),
+            ("raw counts for fitting or sealed weights for a query", "invalid_data_type"),
             ("coordinates in a shared frame", "missing_spatial"),
             ("compatible sampler and conditioning", "invalid_experiment"),
             ("valid scales and positional codes", "coordinate_frame_mismatch"),
-            ("supported radius graph for each draw", "empty_graph"),
+            ("supported radius graph except for frozen E5", "empty_graph"),
         ),
     ),
     "stascan": Card(

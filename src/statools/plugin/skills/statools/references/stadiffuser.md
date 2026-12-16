@@ -15,8 +15,16 @@
   scales. Use commensurate XYZ units for the radius graph. The default
   uses sinusoidal codes. Experimental mlp256 supports continuous
   coordinates and either sampler. Both models use direct SpaAE latents.
+- For a trusted frozen T4 bundle, pass frozen_bundle, source_sha256,
+  query_ids and sample_coords in registered XYZ. Use denoiser="mlp256",
+  conditioning="continuous", sampler="ddim", n_sampling_steps=100.
+  E0 requires one dense section. E5 supports individual points or paths.
+  Pass {} as the result container or an AnnData object. Only the query,
+  summary and record are produced. Previous training slots are removed.
+  Keep ordered IDs, source panel order and model-inferred evidence.
 
 ## Not for
+- Applying a frozen model to another dataset or coordinate system.
 - Denoising the measured spots: the sample is a fresh draw at the input
   coordinates, not a cleaned copy of the input; use stage's recovery
   mode for denoised expression at the measured spots.
@@ -24,13 +32,15 @@
   no `n_domains` and no ARI; use stagate or stamarker for domains.
 - Spatially variable genes: use stavag, which tests genes against
   coordinates and reports a p-value.
-- A section far larger than 3,431 spots: the autoencoder's attention
+- For graph decoders, a section far larger than 3,431 spots: the autoencoder's attention
   is still dense over spots (n x n buffers), so memory grows
   quadratically even with neighbor batches during training.
-- Isolated query points. Provide a graph with median degree 2 to 30
+- Isolated query points with graph decoders. E5 accepts an isolated point.
+  For graph decoders provide a graph with median degree 2 to 30
   and no isolated points. Predictions depend on the query neighborhood.
 
 ## Writes
+  Frozen queries write only the three uns entries below.
 - `data.obsm['STADIFFUSER']`: the `(n_spots, 32)` sampled latent.
 - `data.obsm['STADIFFUSER_latent']`: the `(n_spots, 32)`
   autoencoder latent the denoiser trained on.
@@ -91,11 +101,11 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 
 **The input must carry**
 
-- raw counts (refused as `invalid_data_type`)
+- raw counts for fitting or sealed weights for a query (refused as `invalid_data_type`)
 - coordinates in a shared frame (refused as `missing_spatial`)
 - compatible sampler and conditioning (refused as `invalid_experiment`)
 - valid scales and positional codes (refused as `coordinate_frame_mismatch`)
-- supported radius graph for each draw (refused as `empty_graph`)
+- supported radius graph except for frozen E5 (refused as `empty_graph`)
 
 **A wrong answer looks like**
 
@@ -240,6 +250,9 @@ fixed graph, where upstream uses `NeighborLoader` mini-batches.
 | `division` | float | `125.0` | 1.0 .. 10000.0 | Divisor that turns coordinates into the denoiser's positional codes: q = round((coord - per-axis min) / division), which must stay inside the 1000-row table. The default is the tutorial's value on Visium pixels; another unit is refused with a division measured on this slice. |
 | `z_division` | float | None | None | 1.0 .. 10000.0 | Divisor for the third coordinate of a 3-D stack; None uses `division` for every axis. Upstream's 3-D card takes a separate --new-spatial-z-division because the section spacing is not the pixel spacing. |
 | `sample_coords` | typing.Any | None | None |  | Coordinates to draw at with the trained models -- an (m x 2) or (m x 3) array in the same frame as the input, e.g. a new slice, a grid, or an oblique section's points. None samples at the input's own spots. Upstream's pipeline.simulate takes spatial_coord the same way. |
+| `frozen_bundle` | str | None | None |  | Trusted sealed E0 w1_300-scaled or E5 e5-scaled run directory. Query only. Specify mlp256 and continuous. |
+| `source_sha256` | str | None | None |  | SHA-256 of the registered source file bound to the frozen model. |
+| `query_ids` | typing.Any | None | None |  | Unique integer or string identifiers in frozen sample_coords row order. |
 | `seed` | int | `1234` |  | Seed for the autoencoder weights, the denoiser weights, the training noise draws and the sampling noise; same-seed runs repeat on this device path. |
 
 ## Choosing the defaults
@@ -257,7 +270,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stadiffuser.py constructs RandomState(1234) and uses it for both halves.
 
 ## What you get
-**Array/dict form** returns `StadiffuserResult`: `latent` (ndarray), `sampled_latent` (ndarray), `recon` (ndarray), `sampled` (ndarray), `gene_index` (ndarray), `summary` (dict), `provenance` (dict), `query` (dict | NoneType).
+**Array/dict form** returns `StadiffuserResult`: `latent` (ndarray | NoneType), `sampled_latent` (ndarray | NoneType), `recon` (ndarray | NoneType), `sampled` (ndarray | NoneType), `gene_index` (ndarray), `summary` (dict), `provenance` (dict), `query` (dict | NoneType).
 **AnnData form** writes:
 
 - `obsm['STADIFFUSER']` -- the (n_spots, 32) sampled latent.

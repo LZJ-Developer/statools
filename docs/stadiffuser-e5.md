@@ -1,7 +1,7 @@
 # STADiffuser E0 platform replay and E5 point queries
 
 2026-12-16. Research drivers for the [whole-section protocol](stadiffuser-sections.md).
-The public tool retains its previous model and input contract. Runtime kernels
+The public tool keeps its fitting defaults and adds explicit frozen queries. Runtime kernels
 use NumPy and wgpu. The offline score and differential check also use SciPy.
 
 ## E0 cross-platform replay
@@ -147,3 +147,121 @@ On 233 the median of three warm calls took 44.43 + 0.32 ms for one point,
 (sampling + decoding). The 1096-point run reproduced all three frozen
 S07 predictions exactly. The float64 test independently checks NB likelihood,
 42 parameter directional derivatives, repeated points and reordered queries.
+
+## Frozen queries through the public tool
+
+Use the original trusted manifest and preserve the relative directory layout.
+The manifest binds the training file and model inputs by SHA-256. A checksum
+does not authenticate a manifest obtained from an unknown source. Verify the
+manifest against the published digest above before deploying it. The caller
+must supply the digest of the actual registered T4 file. The caller also
+owns the mapping from objects to XYZ and panel columns.
+
+```python
+from statools import stadiffuser
+
+result = stadiffuser(
+    {}, frozen_bundle=run_dir, source_sha256=registered_sha256,
+    query_ids=ordered_ids, sample_coords=registered_xyz,
+    denoiser="mlp256", conditioning="continuous", sampler="ddim",
+    n_sampling_steps=100, seed=410000,
+)
+expression = result.query["sampled"]
+```
+
+Point the run directory at exp/2024/e5-scaled-41-500 for E5 or
+exp/2024/w1_300-scaled-41-500 under the E0 freeze. Both runs use the
+stored 3D frame even on a constant-Z section. E0 builds a radius-1.4 XY
+graph on a single dense plane and uses attention across its rows. E5
+can query a single location. Neither branch fits a new model, substitutes
+a decoder or writes measured expression. Keep all 2,000 source columns.
+The four training fields of the dict result are None. On an object,
+the tool replaces its previous training outputs with the uns query,
+summary and provenance. Run `python -m tests.check_stadiffuser_frozen`.
+
+### Metal replay and public call costs
+
+Frozen E5 AE 2024, stream 41, DDIM100 seeds 410000–410002. Across
+S07, S04 and S11 the maximum absolute change in bin or spot Pearson
+versus the 233 Vulkan replay was 2.85e-8. Comparing every 37th expression
+row gave a maximum absolute change of 2.86e-6. Decoding 1 or 17 fixed
+latent rows on Metal reproduced the full decode subset exactly.
+
+Median of three warm M2 Max calls, wall milliseconds with readback.
+The resident test uses S07 for small batches. Public calls use S11 rows,
+reload and verify the bundle, construct the device and models, sample,
+decode and digest the result. These timings exclude H5AD I/O and ACP.
+Only the first public call in the process was cold (E5 one point, 685.5 ms).
+Peak process RSS across the public series was 416 MiB.
+
+| Model | Rows | Resident sample + decode | Public median | Public min–max |
+|---|---:|---:|---:|---:|
+| E5 | 1 | 127.01 + 1.79 | 190.09 | 186.43–192.88 |
+| E5 | 17 | 137.35 + 1.77 | 210.46 | 206.16–212.83 |
+| E5 | 1193 | 339.64 + 4.78 | 415.83 | 412.16–418.75 |
+| E0 | 1193 | 344.55 + 7.63 | 434.22 | 430.52–440.36 |
+
+A second public API replay on 233 selected H200 NVL through Vulkan. On
+S11 draw 0, E0 and E5 raw bin scores were .08857057 and .10087911.
+Every 37th generated row differed from Metal by at most 1.91e-6.
+
+## S11 differential diagnosis
+
+Use the training XY minimum, width 4 and at least 5 spots per bin.
+Average log-normalized expression within each bin, correlate across
+bins per gene, exclude constant measured targets and average across
+genes. Average the resulting scalar over draws. Reconstruction and
+generation refer to separate tasks. The table uses measured targets.
+
+On 233 an isolated PyTorch oracle used the Next AE4 initializer,
+the Next variational autoencoder, MLP256 and the historical scheduler.
+For each comparison both implementations read identical tensors.
+Checkpoints were either initial weights or frozen statools AE 2024
+and denoiser 41. The diagnostic forward and backward pass used S11
+counts, a shared dropout mask, posterior noise and beta .73. Its updates
+were discarded. The diffusion step used 256 training rows with common
+positions, clean latents, timesteps and Gaussians. All diagnostic inputs
+were kept separate from training for the scores below.
+
+| Maximum absolute difference | Initial | Frozen |
+|---|---:|---:|
+| GAT | 1.79e-6 | 2.15e-6 |
+| Posterior mean | 9.09e-7 | 1.13e-6 |
+| AE expression | 1.19e-6 | 2.86e-6 |
+| Fourier embedding | 7.74e-4 | 5.42e-4 |
+| Predicted noise | 6.79e-6 | 2.12e-5 |
+| Predicted noise with identical noisy latent and embedding | 1.67e-6 | 3.34e-6 |
+
+The graph edge sets matched. Across the AE and MLP the maximum gradient
+difference was 4.47e-8 and the maximum parameter difference after one
+AdamW update was 3.28e-5. With identical initial noise and per-step
+innovations, frozen DDIM100 differed by at most 3.81e-6 in latent space
+and 8.82e-6 in expression. The resulting bin scores were .10087910995
+and .10087911198. This bounds the discrepancy for this draw.
+
+### Retraining controls
+
+Consume the native AE initialization draws, replace only the initial
+tensors with the historical Next values, and rerun the same 200 + 300
+AE epochs and 500 diffusion epochs (17,500 updates). Recompute MNNs.
+Their counts can change subsequent RNG consumption. The layer check
+fixes stochastic inputs exactly. Full retraining controls the starting
+stream and budget, with no guarantee of identical stochastic trajectories.
+
+| Slice | AE seeds | Diffusion seeds | Draws per pair | Native | Next AE initialization | Archived Next |
+|---|---|---|---:|---:|---:|---:|
+| S11 | 2024–26 | 41–43 | 3 | .101143 | .104648 | .105432 |
+| S07 | 2024–26 | 42–43 | 3 | .164718 | .164850 | .164855 |
+| S04 | 2024–26 | 42–43 | 3 | .172253 | .173049 | .172439 |
+
+S11 improved for each AE seed. With stream 41 alone, replacing only
+the time projection changed the per-AE scores by at most .00015.
+Replacing the entire initial denoiser changed them by −.001090,
++.000751 and +.000027. Retraining the AE in the Next environment and
+fitting the statools denoiser gave .105487, .106679 and .106146.
+
+The particular AE initial tensors account for about 82% of the mean
+S11 gap in this comparison. Three AE starts and correlated draws on
+one specimen do not establish a superior initialization distribution.
+Additional seeds and new held-out specimens are needed before changing
+the training default. Keep the original sealed E5 for deployment tests.
