@@ -92,25 +92,6 @@ class Train(Simulate):
                 "v": {k: self.b["v:" + k] for k in self.keys},
                 "step": int(self.step_no)}
 
-    def release(self, keep_buffers=None):
-        """Destroy this model's buffers; ``keep_buffers`` survives.
-
-        Same contract as the autoencoder's: the callers that rebuild a model
-        per batch hand their weight and moment buffers forward and must not
-        have them destroyed with the rest.
-        """
-        keep = set()
-        for tag in ("w", "m", "v", "t"):
-            keep |= {id(x) for x in (keep_buffers or {}).get(tag, {}).values()}
-        if self.shared is not None:
-            keep |= {id(x) for tag in ("w", "m", "v", "t")
-                     for x in self.shared[tag].values()}
-        self.dev.forget_buffers({id(b) for b in self.b.values()} - keep)
-        for b in self.b.values():
-            if id(b) not in keep:
-                b.destroy()
-        self.b.clear()
-
     def grads(self):
         return {k: self.read("g:" + k, self.shape[k]) for k in self.keys}
 
