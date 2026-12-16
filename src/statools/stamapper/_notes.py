@@ -135,4 +135,4 @@ SIM_NEIGHBORS = 5
 # the count matrix itself, not a sample of it. An int here bounds the graph.
 PER_CELL = None
 TARGET_SUM = 1e4
-MIN_SHARED_GENES = 100         # the product card's precondition
+MIN_SHARED_GENES = 100         # minimum reference overlap

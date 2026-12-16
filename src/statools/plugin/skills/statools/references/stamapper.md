@@ -102,8 +102,8 @@ vocabulary lacks can never be predicted.
 | `hidden` | int | `256` | 16 .. 2048 | Cell/gene hidden width. The L2 driver's 256; PARAMETERS.py's h_dim is 512, so a caller reproducing the authors' configuration passes 512. |
 | `dropout_hidden` | float | `0.2` | 0.0 .. 0.9 | Dropout on each layer's activated output during the training step (embed layer and both hidden applications, as BaseMixConvLayer.apply_out and GeneralRGCLayer._apply order it). PARAMETERS.py's dropout=0.2. Scoring ignores it: the logits are read in eval mode, as upstream's infer_for_nodes does. 0 is the path the float64 reference and the earlier PORTING.md numbers were measured with. |
 | `dropout_attn` | float | `0.6` | 0.0 .. 0.9 | Train-mode dropout on the head's softmax'd attention coefficients, ahead of the message pass. PARAMETERS.py's attn_drop=0.6; 0 is eval. |
-| `max_reference` | int | None | None | 2 .. 100000 | Cap on reference cells, sampled stratified by class so every class survives. None keeps the whole reference (the tutorial's protocol); the product card subsamples to 1000 for runtime. |
-| `seed` | int | `1234` |  | Seeds the graph's edge sampling and the model's weight draw (module weights at seed, seed+1, seed+2). The L2 driver's 1234; the product card and the tutorial use 42. |
+| `max_reference` | int | None | None | 2 .. 100000 | Cap on reference cells, sampled stratified by class so every class survives. None keeps the whole reference (the tutorial's protocol). Set a smaller cap to reduce runtime. |
+| `seed` | int | `1234` |  | Seeds the graph's edge sampling and the model's weight draw (module weights at seed, seed+1, seed+2). The L2 driver's 1234; the tutorial uses 42. |
 
 ## Choosing the defaults
 

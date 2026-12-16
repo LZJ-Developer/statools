@@ -476,7 +476,7 @@ def seareg(
     target.obsm["SEAREG"] = z
     target.obs["seareg_domain"] = labels
     # The run's own numbers (peak filter, graph, BPR, sizes) travel with the
-    # object so the product's runner can record them without re-deriving them
+    # object so a caller can record them without re-deriving them
     # from the labels; `uns['statools']` stays the provenance shape every tool
     # writes.
     target.uns["seareg"] = summary

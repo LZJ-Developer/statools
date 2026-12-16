@@ -198,7 +198,7 @@ def stascan(
                     "fit this slice when one exists.",
         ge=1e-4, le=100.0, unit="pixels per coordinate unit",
         basis={"kind": "claim", "evidence": [
-            ("the product card documents image_scale as the factor that puts "
+            ("image_scale maps "
              "full-resolution Space Ranger coordinates on a hires image"),
             ("tools/run_l2_stascan.py reads the full-resolution positions "
              "file, so its own scale is 1.0")]})] = IMAGE_SCALE,

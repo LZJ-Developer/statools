@@ -201,13 +201,13 @@ def stamapper(
     max_reference: Annotated[int | None, Param(
         description="Cap on reference cells, sampled stratified by class so "
                     "every class survives. None keeps the whole reference (the "
-                    "tutorial's protocol); the product card subsamples to 1000 "
-                    "for runtime.",
+                    "tutorial's protocol). Set a smaller cap to reduce "
+                    "runtime.",
         ge=2, le=100000)] = None,
     seed: Annotated[int, Param(
         description="Seeds the graph's edge sampling and the model's weight "
                     "draw (module weights at seed, seed+1, seed+2). The L2 "
-                    "driver's 1234; the product card and the tutorial use 42.",
+                    "driver's 1234; the tutorial uses 42.",
         basis={"kind": "claim", "evidence": [
             "tools/run_l2_stamapper.py seeds its RNG and CGGC with 1234",
             "the authors' tutorial uses 42"]})] = 1234,

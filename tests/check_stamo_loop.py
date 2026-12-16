@@ -38,8 +38,8 @@ and how many times:
   steps, and the step's keyed draws.
 
 Which upstream tree this compares against.  :func:`_upstream` imports the copy
-``$STAMO_SRC`` names, or else the vendored patched checkout under ``spatia``'s
-``algorithms/packages/stamo/STAMO`` -- the one the product runs.  In that copy
+``$STAMO_SRC`` names, or else the vendored patched checkout in
+``upstream/stamo/STAMO``.  In that copy
 ``AnnDataset.__getitem__`` expands each fetch with the precomputed one-hop
 in-neighbour table ``_expand_neighbors`` (data.py 495, 552) rather than
 ``k_hop_subgraph`` per fetch, and builds the spatial submatrix with
@@ -101,22 +101,6 @@ from tests.check_stamo import du_fwd, fwd, num_grad, rms_step
 BAR_MIN = 2e-6
 BAR_FACTOR = 32.0
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# $STAMO_SRC points at a copy elsewhere; by default the patched upstream sits
-# in `spatia`'s `algorithms/packages`, beside this checkout.
-STAMO_CANDIDATES = tuple(s for s in (
-    os.environ.get("STAMO_SRC"),
-    # The vendored checkout that sits beside this repo. It carries the
-    # ``STAMO/`` package the guard below looks for; the ``spatia`` copy does
-    # not, so without this candidate the check SKIPped on a machine that has
-    # the reference -- and a check that can never run is not a cautious one,
-    # it is an absent one. Order matters: the first candidate holding a
-    # ``STAMO/`` wins, and ``$STAMO_SRC`` still overrides both.
-    os.path.abspath(os.path.join(ROOT, os.pardir, ".statools", "src", "STAMO")),
-    os.path.abspath(os.path.join(
-        ROOT, os.pardir, "spatia", "algorithms", "packages", "stamo", "STAMO")),
-) if s)
-
-
 # ------------------------------------------------------------------- rows
 class Rows:
     """One line per quantity; a row is over its bar when ratio > 1."""
@@ -226,10 +210,9 @@ def _upstream():
     stand-ins replace module-level names only; the functions compared below
     are upstream's own.
     """
-    src = os.environ.get("STAMO_SRC") or next(
-        (s for s in STAMO_CANDIDATES if os.path.isdir(os.path.join(s, "STAMO"))),
-        None)
-    if src is None:
+    src = os.environ.get("STAMO_SRC") or os.path.join(
+        ROOT, "upstream", "stamo", "STAMO")
+    if not os.path.isfile(os.path.join(src, "STAMO/__init__.py")):
         # No upstream checkout: the comparison cannot run. SKIP (77), not a
         # failure -- the gate counts it as unverified, which is what it is.
         print("SKIP: set STAMO_SRC to the directory containing STAMO/; "

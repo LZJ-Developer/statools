@@ -164,7 +164,7 @@ def staligner(
                     "the model sees only the intersection of the sections' "
                     "lists, which can be far smaller. Clamped to the gene "
                     "count. The tutorial's and the measured row's value is "
-                    "5000; the product card's own default is 3000.",
+                    "5000.",
         ge=500, le=20000,
         basis={"kind": "claim", "evidence": [
             ("Tutorial_DLPFC.md:70: highly_variable_genes(flavor='seurat_v3', "
@@ -219,7 +219,7 @@ def staligner(
                     "PYTHONHASHSEED is pinned.",
         basis={"kind": "claim", "evidence": [
             "tools/run_l2_staligner.py uses seed 42",
-            ("the product card records two same-seed runs differing until "
+            ("PORTING.md records cross-process differences until "
              "PYTHONHASHSEED was pinned")]})] = 42,
     cluster: Annotated[str, Param(
         description="Clustering engine that turns the joint latent into "
@@ -262,8 +262,7 @@ def staligner(
           the domains were cut from.
         - ``data.uns['STAligner_summary']``: the summary the array form
           returns, including ``slices_by_domain`` -- how many spots of each
-          section land in each domain, which is the per-section check the
-          product card names.
+          section land in each domain.
         The section column named by ``slice_key`` is read and left as it is;
         the array form returns the same arrays in a :class:`StalignerResult`.
         Provenance and the run record are published in ``data.uns['statools']``.

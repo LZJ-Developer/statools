@@ -38,14 +38,14 @@ same kind of weight dict.
 
 Not here, and why: the data pipeline (``prepare_dataset``, ``NeighborLoader``'s
 mini-batch sampler), the class-conditional branch (``num_class_embeds`` is None
-in the product path) and the LR schedule, which is a per-epoch host decision
+in the baseline) and the LR schedule, which is a per-epoch host decision
 rather than part of a step. ``time_proj.weight`` is
 ``nn.Parameter(..., requires_grad=False)`` in diffusers 0.17.1's
 ``GaussianFourierProjection``, so it is frozen here too and gets no gradient.
 
-The shape the product path builds
+The reference U-Net configuration
 ---------------------------------
-``service/tools/runners/stadiffuser.py:264-267`` constructs
+The baseline constructs
 ``SpaUNet1DModel(in_channels=17, out_channels=1)``, so ``DownBlock1DNoSkip``
 *concatenates* a 16-channel timestep embedding onto the single latent channel
 (``unet_1d_blocks.py`` ``DownBlock1DNoSkip.forward``). That is the U-Net's one
@@ -68,10 +68,10 @@ width to 32. The seven blocks, in ``models.py:286-311``'s order, are
 Not here
 --------
 The host data pipeline (``prepare_dataset``), the noise draw, and two branches
-the 2-D product card does not take: ``spatial_encoding=
+the 2-D baseline does not take: ``spatial_encoding=
 "sinusoidal3d"`` (the 3-D card splits the same 32-wide table into 10/10/12 for
 x/y/z -- a different gather, not a new encoding) and the optional class
-embedding (``num_class_embeds=None`` in the product path).
+embedding (``num_class_embeds=None`` in the baseline).
 
 Layout
 ------

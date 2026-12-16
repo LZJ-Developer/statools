@@ -5,8 +5,7 @@ Status: proposed
 上游：
 [ADR 0001](0001-human-and-agent-friendly-api.md)（面向研究者与 AI 的算法 API）、
 [发布检查](../release.md)（平台与 doctor 判定）、
-spatia 仓库 ADR 0013（statools 的用户层四动词与 Links，本机路径
-`spatia/docs/adr/0013-statools-spatial-verbs-and-links.md`；跨仓库不放进仓库内相对链接）。
+[四个动词与 Link](../guide/verbs.md)。
 
 ## Context
 

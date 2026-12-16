@@ -186,8 +186,10 @@ python -m statools acceptance                            # 每个工具与上游
 
 ## 验证
 
+基础安装可运行设备诊断和不需要额外依赖的方法。要验证全部接口，请按[发布检查](https://github.com/LZJ-Developer/statools/blob/main/docs/release.md)准备测试依赖与参考权重。
+
 ```bash
-python -m tests.quick           # 无设备、无额外依赖
+python -m tests.quick           # 无需 GPU，缺少可选依赖的检查会跳过
 ./scripts/ci_local.sh           # lint + unit + 接口契约
 ./scripts/ci_local.sh --full    # 另跑全部 check_*.py
 ```

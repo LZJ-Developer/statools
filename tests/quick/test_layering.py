@@ -169,3 +169,22 @@ def test_the_error_type_is_a_leaf():
     assert not internal, (
         "errors.py must stay a leaf or the allowed edges form a cycle: "
         f"{internal}")
+
+
+def test_no_downstream_checkout_required():
+    """Watch package, fixtures and drivers for reverse dependencies and UI paths."""
+    import re
+
+    downstream = re.compile(
+        r"(?<![a-z])spatia(?![a-z])|\bservice[./]tools[./]runners\b|"
+        r"paper[\\/]figure[\\/]|\bworkbench\b", re.IGNORECASE)
+    hits = []
+    this_file = pathlib.Path(__file__).resolve()
+    for folder in (SRC, ROOT / "tools", ROOT / "tests", ROOT / "scripts"):
+        for path in folder.rglob("*"):
+            if path.suffix not in {".py", ".md", ".sh"} or path == this_file:
+                continue
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if downstream.search(line):
+                    hits.append(f"{path.relative_to(ROOT)}:{number}")
+    assert not hits, "Move downstream integrations out of the toolbox: " + ", ".join(hits)

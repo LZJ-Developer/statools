@@ -1,4 +1,4 @@
-"""The product's domain readout: a named engine at exactly G, or a named callable.
+"""Domain readout: a named engine at exactly G, or a named callable.
 
 Every entry point that clusters an embedding into domains (stagate, seareg,
 stacame and stamarker) names the engine, so the engine must live in one place:

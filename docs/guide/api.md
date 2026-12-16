@@ -32,7 +32,7 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 StagateResu
 AnnData-like 对象（多对象方法收 `对象名 -> AnnData-like` mapping），解析对象上的 Link（空间、特征或显式关系），
 在暂存代理上运行同一方法实现，按 `<role>_<method>` 写回并记录解析与输出键；dict of arrays
 继续属于十四条直接入口。Link 格式、解析规则、多对象输入、清理与错误码见
-[docs/guide/verbs.md](verbs.md)；设计决策记录在 spatia 仓库的 ADR 0013。
+[docs/guide/verbs.md](verbs.md)。
 
 ## 每条事实只有一个来源
 
@@ -125,8 +125,7 @@ adata.uns["statools"]["runs"]["stagate"] # 按工具存的历史记录
   重跑会替换它的记录，指向旧记录的下游指针随之删除，而不是留一个查不到的哈希。
 - `--out` 目录里已经有运行产物（`run.manifest.json`、`results.h5ad` 或 `arrays.npz`）时
   **不覆盖**：这一次写进 `<out>/<UTC 时间戳>/` 并在 stderr 说明。没有这些文件的目录照常复用。
-- 因此把 `--out` 指到工作台为这次运行建的账本目录（`runs/<run-id>/`）下，这次运行的
-  记录就与工作台的账目放在一起：一个运行，两处可查，不需要任何一边认识另一边。
+- 可为每次调用指定独立的 `--out runs/<run-id>/`，通过目录中的清单追溯输入与输出。
 
 ## 冷启动可以被量：`STATOOLS_EVENT_LOG` 与 `tools/ttfsc.py`
 

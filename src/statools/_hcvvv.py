@@ -1,9 +1,8 @@
 """Exact, faster VVV agglomerative initialisation (Fraley 1998).
 
-Adapted from the product's ``spatia_algo_common.hcvvv``, where it was
-first verified against ``mclust_py``'s own linkage on both real embeddings the
+Verified against ``mclust_py``'s own linkage on both real embeddings the
 tools cluster. ``tests/check_hcvvv.py`` is that comparison inside this
-repository, run against the library's *two* paths (the O(n^2) one the product
+repository, run against the library's *two* paths (the O(n^2) one the library
 takes above ``_HCVVV_FAST_THRESHOLD`` and the O(n^3) one it keeps below): merge
 pairs identical, heights within 4e-15.
 

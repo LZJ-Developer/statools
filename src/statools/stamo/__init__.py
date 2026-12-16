@@ -96,15 +96,15 @@ def stamo(
         description="obsm key holding a modality's coordinates, in that "
                     "section's own coordinate units.",
         basis={"kind": "lookup", "by": "the input's obsm keys",
-               "values": {"spatial": "the workbench adapter's coordinates"}})] = "spatial",
+               "values": {"spatial": "per-observation coordinates"}})] = "spatial",
     rep_key: Annotated[str | None, Param(
         description="obsm key holding a modality's encoder representation (the "
-                    "workbench's X_feat). None disables the lookup. A dict "
+                    "default is X_feat). None disables the lookup. A dict "
                     "modality uses 'rep' or 'representation' regardless. When "
                     "neither is present the representation is derived from the "
                     "counts by library-size normalisation + log1p -- for peaks "
                     "that is not the tutorial's LSI.",
-        basis={"kind": "lookup", "by": "the workbench adapter's obsm keys",
+        basis={"kind": "lookup", "by": "the input's obsm keys",
                "values": {"X_feat": "configure_dataset(use_rep='X_feat')",
                           "None": "derive the representation from the counts"}})] = "X_feat",
     coords: Annotated[Any, Param(
@@ -119,7 +119,7 @@ def stamo(
                     "a measured count.",
         ge=2, le=20,
         basis={"kind": "claim", "evidence": [
-            "tools/run_l2_stamo.py: n_domains=7, the product card's default",
+            "tools/run_l2_stamo.py: seven components for the P22 baseline",
             ("the tutorial's Tutorial1_RNA_H3K27ac.ipynb clusters the joint "
              "latent with leiden at 1.3 and fixes no G, so no published ARI "
              "count exists to default to")]})] = 7,
@@ -130,10 +130,10 @@ def stamo(
                     "when no representation is supplied; a supplied "
                     "representation and a differing selection together are "
                     "refused. The tutorial's 5,000 genes and 100,000 peaks are "
-                    "the workbench adapter's prep, not this entry's default.",
+                    "P22 preprocessing settings, not this entry's default.",
         basis={"kind": "claim", "evidence": [
-            ("tools/run_l2_stamo.py: TUTORIAL n_hvg=5000, n_peak=100000, both "
-             "selected by the workbench adapter"),
+            ("tools/run_l2_stamo.py: 5000 genes and 100000 peaks "
+             "selected before genomic filtering"),
             ("kernels/stamo/'s module docstring: HVG selection, LSI/PCA and "
              "the spatial graph stay the caller's")]})] = None,
     hvg_flavor: Annotated[str, Param(
@@ -144,7 +144,7 @@ def stamo(
                     "supplied or n_features is None.",
         choices=("seurat", "seurat_v3"),
         basis={"kind": "claim", "evidence": [
-            ("the workbench's _hvg_order ranks raw counts with "
+            ("tools/run_l2_stamo.py ranks raw counts with "
              "highly_variable_genes(flavor='seurat_v3')")]})] = "seurat_v3",
     radius: Annotated[Any, Param(
         description="Radius-graph cutoff in coordinate units: a number for "
@@ -196,7 +196,7 @@ def stamo(
                     "what the between-modality ARI is computed from, so "
                     "skipping them leaves that reading absent rather than zero.",
         basis={"kind": "claim", "evidence": [
-            "tools/run_l2_stamo.py: skip_unimodal_clustering=False"]})] = False,
+            "tools/run_l2_stamo.py fits independent partitions for the ARI"]})] = False,
     seed: Annotated[int, Param(
         description="Base seed: weights, dropout, the reparameterisation noise, "
                     "the spatial negatives and both dataset shuffles are keyed "
@@ -205,14 +205,12 @@ def stamo(
             "tools/run_l2_stamo.py: seed=666"]})] = 666,
     cluster: Annotated[str, Param(
         description="Clustering engine that turns a latent into domains. "
-                    "'mclust_eee' is the model the product's 'mclust' names "
-                    "(one shared EEE covariance) and the engine the L2 driver "
-                    "ran. A callable is a test hook only and must be named with "
+                    "'mclust_eee' fits a shared EEE covariance, as in the "
+                    "torch-free P22 run. A callable is a test hook only and must be named with "
                     "cluster_name.",
         choices=_clustering.ENGINES,
         basis={"kind": "claim", "evidence": [
-            ("tools/run_l2_stamo.py: clustering='mclust'; the adapter maps it "
-             "to mclust EEE"),
+            "tools/run_l2_stamo_port.py uses mclust EEE",
             ("the engine is part of the result: the same latent under another "
              "engine is a different partition")]})] = _clustering.DEFAULT_ENGINE,
     cluster_name: Annotated[str | None, Param(
@@ -239,15 +237,14 @@ def stamo(
           stacame; this entry pairs rows, not tissue regions.
         - A tutorial-level STAMO reproduction: upstream's pretrain -> FGW
           anchor pairing -> fine-tune-with-adopted-weights run needs torch and
-          lives in the workbench runner. This entry is one fit stage from a
+          is run by tools/run_l2_stamo.py. This entry is one fit stage from a
           fresh initialisation.
         - Genomic guidance from a GTF, or the peak LSI representation: the
           caller supplies the edges and the representation. Nothing here reads
           a GTF or runs bedtools.
         - A section whose dense n x n spatial adjacency (4 n^2 bytes per
           modality, held twice: once per dataset and once in the inference
-          step) does not fit. The workbench's batched encoder is the path for
-          that scale; this entry's inference pass is full-batch.
+          step) does not fit. This entry uses full-batch inference.
 
     Writes
         - ``data[m].obsm['STAMO']``: that modality's ``(n_spots, latent_dim)``
@@ -271,7 +268,7 @@ def stamo(
     one step against a float64 transcription (``check_stamo``) and the host
     side against upstream's own classes (``check_stamo_loop``). The defaults are the L2 driver's protocol, with the
     deviations and their consequences in the module docstring; the one
-    default that is only the product card's choice is ``n_domains=7``, because
+    explicit choice for the P22 comparison is ``n_domains=7``, because
     the tutorial's leiden@1.3 names no count. The spatial graph is the shared
     symmetric radius graph. Spatial negatives exclude self and both directions
     of each edge because the inner-product decoder is symmetric. Complete

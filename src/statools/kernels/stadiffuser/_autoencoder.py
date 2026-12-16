@@ -15,8 +15,7 @@ from statools.kernels.stadiffuser._shaders import attach
 # it: `train_autoencoder` (pipeline.py:198-272, one batch is 258-263) and
 # `get_recon` (pipeline.py:105-196, the eval forward is 161-165).
 #
-# The network, in the product configuration
-# (service/tools/runners/stadiffuser.py:225-230) --
+# Autoencoder configuration used in the paired check
 #
 #     SpaAE(input_dim=n_vars, block_list=["AttnBlock"],
 #           gat_dim=[512, 32], block_out_dims=[32, 32])
@@ -65,10 +64,10 @@ from statools.kernels.stadiffuser._shaders import attach
 #
 # Not ported, and why
 # -------------------
-# * `SpaVAE` (vae.py:76-113) -- the product path constructs `SpaAE`; `SpaVAE`'s
+# * `SpaVAE` (vae.py:76-113) -- the baseline constructs `SpaAE`; `SpaVAE`'s
 #   forward does not run as written (`self.in_gat(...)` on a `ModuleList`).
 # * `train_autoencoder_multi` (pipeline.py:309) and the triplet/MNN machinery --
-#   a different objective, off in the product path.
+#   a different objective, off in the baseline.
 # * the `NeighborLoader` mini-batch sampler, `prepare_dataset`'s
 #   normalization and `get_recon`'s AnnData bookkeeping -- host data pipeline.
 #
@@ -111,7 +110,7 @@ class Autoencoder(_AEBuild, _AEForward, _AEBackward):
         self.H, self.L, self.F = int(H), int(L), int(F)
         self.drop = float(drop)
         self.lr, self.wd, self.max_norm = float(lr), float(wd), float(max_norm)
-        # product config: gat_dim [H, L], blocks [L, L]
+        # baseline config: gat_dim [H, L], blocks [L, L]
         self.G = int(np.shape(w["in_gat.0.lin.weight"])[1])
         self.graph = Graph(dev, src, dst, self.n)
         self.e = self.graph.e

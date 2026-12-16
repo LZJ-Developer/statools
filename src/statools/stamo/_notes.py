@@ -28,7 +28,7 @@ returned.
 
 Measured facts (``docs/acceptance.md`` and ``tools/run_l2_stamo.py``)
 ---------------------------------------------------------------------
-The tutorial-level run is the workbench's ``service/tools/runners/stamo.py``:
+The tutorial-level run is in ``tools/run_l2_stamo.py``:
 it wires upstream's ``models.train`` (pretrain, then FGW anchor pairing, then
 fine-tune with the pretrained weights), needs torch, and runs in a torch venv
 that has no wgpu. It reports **no number** -- the tutorial plots a joint UMAP,
@@ -37,7 +37,7 @@ L2 ARI for STAMO to compare against. ``tools/run_l2_stamo.py`` records the
 tutorial's protocol: RNA ``n_hvg=5000``, peaks ``n_peak=100000``,
 ``rad_cutoff=1.3`` in P22 array units, ``latent_dim=50``, ``max_epochs=300``,
 ``align_burnin=50``, ``batch_size=128``, ``n_domains=7``, clustering
-``mclust``, seed 666.
+``tied_gmm``, seed 666.
 
 What *is* measured is the port itself. ``tests/check_stamo.py`` holds one
 training step -- every loss term, every forward tensor, every parameter
@@ -61,7 +61,7 @@ What this entry does not cover, and does not claim
   here.
 * **Data preparation.** The tutorial's RNA HVGs, the peak LSI block
   (``Epigenome_preprocess``), the GTF/bedtools genomic guidance graph and the
-  workbench's ``Cal_Spatial_Net`` are the caller's (or the workbench's). This
+  upstream ``Cal_Spatial_Net`` are the caller's responsibility. This
   entry either reads a supplied representation or derives one by
   library-size normalisation + ``log1p``; for peaks that is *not* the
   tutorial's LSI representation.
@@ -83,7 +83,7 @@ Deviations from the authors' configuration, with their consequence
   GTF and bedtools (the rank-paired fallback encodes rank adjacency, not
   genomics, and says so);
 * the derived representation is the shared ``prep.normalise`` (target 1e4,
-  ``log1p``), where the workbench's RNA path calls ``sc.pp.normalize_total``
+  ``log1p``), where the upstream baseline calls ``sc.pp.normalize_total``
   with scanpy's default target (the median library size); a caller who needs
   the tutorial's exact matrix supplies ``rep`` instead;
 * the representation is supplied or log-normalised counts, not peak LSI;
@@ -95,7 +95,7 @@ Deviations from the authors' configuration, with their consequence
   portable to another section; a radius outside the [2, 30] median-degree
   window is refused with a measured retry;
 * ``n_features`` is the caller's (``None`` keeps every feature); the tutorial's
-  5,000 genes and 100,000 peaks belong to the workbench's prep;
+  5,000 genes and 100,000 peaks belong to P22 preprocessing;
 * ``n_domains`` defaults to the driver's 7, but the tutorial clusters with
   ``leiden`` at resolution 1.3 and names no count, so 7 is a choice, not the
   tutorial's count and not a published ARI's count;

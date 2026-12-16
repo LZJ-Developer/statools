@@ -1,6 +1,6 @@
 """One source of truth for parameters: the function signature.
 
-The product's tool cards carry a hand-written ``params`` block. Hand-written
+Hand-written parameter
 copies drift, and a drifted schema is worse than none: an agent then builds
 arguments against a contract the code does not honour. So the schema here is
 *emitted* from the signature — types, defaults, ranges and enums live in

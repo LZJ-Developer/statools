@@ -43,7 +43,7 @@ WEIGHT_DECAY = 1e-4
 GRAD_CLIP = 5.0
 TARGET_SUM = 1e4
 
-# The upstream commit the product's card names; recorded so a result can be
+# The upstream commit is recorded so a result can be
 # traced to the code it reproduces.
 UPSTREAM_COMMIT = "ae1158ca8cf1eb6bb8ee198298552d44c9ac21db"
 

@@ -10,7 +10,7 @@
 
 `tools/_data.py` 按顺序解析，两处都不硬编码：
 
-1. 环境变量 `STATOOLS_DATA`（工作台 checkout 用 `STATOOLS_SPATIA`）；
+1. 环境变量 `STATOOLS_DATA`；
 2. `tools/.data_root` 一行文本，gitignored。
 
 ```bash

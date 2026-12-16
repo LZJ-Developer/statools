@@ -146,7 +146,7 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
                           "lr": LR, "weight_decay": WEIGHT_DECAY,
                           "grad_clip": GRAD_CLIP,
                           "timesteps": N_TRAIN_TIMESTEPS}},
-            "the vendors' product configuration (vae.SpaAE, models."
+            "the reference configuration (vae.SpaAE, models."
             "SpaUNet1DModel); the L2 driver passes the same optimiser values"),
     }
 

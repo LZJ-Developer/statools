@@ -127,7 +127,7 @@ def _encode(trainer, mods, seed, n_epochs):
 def _between_modalities(own_labels, names):
     """Pairwise ARIs between the independent per-modality partitions.
 
-    Upstream's workbench reports ``ari_rna_ct`` for exactly this comparison:
+    The upstream baseline reports ``ari_rna_ct`` for exactly this comparison:
     do the two modalities put the same spots in the same domains? It is a
     reading of two model outputs against each other, never against a truth.
     """

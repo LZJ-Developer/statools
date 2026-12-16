@@ -27,8 +27,8 @@ def _read_input(data, spatial_key):
                 f"{sorted(str(k) for k in data.layers) or 'none'}. This model's "
                 f"two inputs are raw counts in layers['{SPLICED}'] and "
                 f"layers['{UNSPLICED}']",
-                fix="produce the two layers (scvelo's loom output, or the "
-                    "workbench's stavelo runner) and store them on the object; "
+                fix="supply aligned spliced and unspliced counts in layers, "
+                    "for example from a loom file; "
                     "there is no expression-only path here, use stagate for "
                     "domains",
             )
@@ -112,8 +112,8 @@ def _read_input(data, spatial_key):
             "invalid_data_type",
             f"coordinates have {coords.shape[1]} columns; this entry's card is "
             "the 2-D section",
-            fix="pass obsm['spatial'] with exactly two columns; a 3-D stack "
-                "needs the workbench's 3-D card",
+            fix="pass obsm['spatial'] with exactly two columns; for 3-D data, "
+                "select a single 2-D section before analysis",
         )
     if not np.isfinite(coords).all():
         raise ToolError(

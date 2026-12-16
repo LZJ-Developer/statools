@@ -2,7 +2,7 @@
 
 ## Scope and migration
 
-Spatia 10c6914 pins statools c69d8ca. These changes are local to statools.
+The historical baseline is statools c69d8ca.
 Use that pin to reproduce historical runs on compatible devices. For Metal,
 c4fbf1b is the first runnable revision here. Eight AdamW tensors need 34
 storage bindings. Seven still overflow with a uniform and Metal's size table.
@@ -234,7 +234,5 @@ noise loss without the public sampling path. The T4 scoring driver uses
 kernel-level fixed fits to separate draw variation from retraining.
 The profile driver separately exercises the public sample_coords API.
 
-The default U-Net and MLP were checked on Metal. Vulkan, E7–9h with verified
-gene names, and a user-confirmed ACP selection with audit readback remain
-unverified. The Spatia probes exercise fixtures. They cannot certify a real
-scientific selection. No production runner or product dependency was added.
+The default U-Net and MLP were checked on Metal. Vulkan and E7–9h with verified
+gene names were unverified in this experiment. No production runner or product dependency was added.

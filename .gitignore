@@ -19,11 +19,8 @@ htmlcov/
 .codebase-memory/
 
 # machine-local paths (never committed)
+/.statools/cache/
 tools/.data_root
-tools/.spatia_root
-
-# Local browser spike captures
-/spike-shots/
 
 # Local authoring prompt, also excluded from the source distribution
 /docs/adr/架构设计.md

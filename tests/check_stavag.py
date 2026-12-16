@@ -2,8 +2,7 @@
 
 The reference is upstream's code, run in-process. ``DVG_detection``,
 ``TVG_detection`` and ``gene_modules`` from ``STAVAG.py`` are loaded by path
-from ``$STAVAG_SRC`` (or the vendored checkout beside this one) and called on
-the same array this port is fed, so the comparison is against the definition
+from ``$STAVAG_SRC`` or ``upstream/stavag/STAVAG`` and called on the same array this port is fed, so the comparison is against the definition
 rather than a transcription of it -- the port's statistic is a LightGBM gain
 with no closed form, and a re-implementation of it would only prove the
 transcription.
@@ -80,15 +79,6 @@ from statools.kernels.stavag import (
 from tests import SKIP
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# $STAVAG_SRC is the directory containing STAVAG.py; by default the vendored
-# checkout beside this one.
-STAVAG_CANDIDATES = tuple(s for s in (
-    os.environ.get("STAVAG_SRC"),
-    os.path.abspath(os.path.join(
-        ROOT, os.pardir, "spatia", "algorithms", "packages", "stavag",
-        "STAVAG")),
-) if s)
-
 EXACT = 1e-12       # gain, sps, pval: measured difference 0.0
 MODULE_TOL = 1e-12  # scipy vs numpy correlation distance: measured 2.2e-16
 NUM_PERM = 100      # the smallest accepted empirical-null count
@@ -141,10 +131,9 @@ def expect(code, fn):
 # ---------------------------------------------------------------- upstream
 def _upstream():
     """Upstream's ``STAVAG.py`` as a module, loaded by path."""
-    path = os.environ.get("STAVAG_SRC") or next(
-        (s for s in STAVAG_CANDIDATES
-         if os.path.isfile(os.path.join(s, "STAVAG.py"))), None)
-    if path is None:
+    path = os.environ.get("STAVAG_SRC") or os.path.join(
+        ROOT, "upstream", "stavag", "STAVAG")
+    if not os.path.isfile(os.path.join(path, "STAVAG.py")):
         print("SKIP: set STAVAG_SRC to the directory containing STAVAG.py; "
               "the statistic is compared against upstream's own "
               "DVG_detection")

@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 对拍默认读取仓库内上游源码。P22 论文对照移至下游，通用读数的独立测试保留在 `tests/quick/test_seareg_regulatory.py`。
+- STAMO 上游基线由独立驱动直接训练，要求基因组注释，按历史对照默认使用 tied GMM。移植版仍使用原聚类设置。
+
 ### Added
 
 - SEAREG 公开 `negative_refresh`。单切片默认 10，多切片默认 5，可设为 0 仅在

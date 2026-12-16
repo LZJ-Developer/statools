@@ -27,8 +27,7 @@
   the domains were cut from.
 - `data.uns['STAligner_summary']`: the summary the array form
   returns, including `slices_by_domain` -- how many spots of each
-  section land in each domain, which is the per-section check the
-  product card names.
+  section land in each domain.
   The section column named by `slice_key` is read and left as it is;
   the array form returns the same arrays in a `StalignerResult`.
   Provenance and the run record are published in `data.uns['statools']`.
@@ -93,7 +92,7 @@ start used only when `pretrain_epochs=0` -- are in the module docstring.
 | `radius` | int | None | `150` | 1 .. 1000 | Radius-graph cutoff in coordinate units, applied to every section. The default is the tutorial's 150 on Visium pixels. None derives one per section from its measured nearest-neighbour spacing (~2x nn_p50). A radius leaving any section's median degree outside [2, 30] is refused with the radius measured on the section that failed. |
 | `n_epochs` | int | `1000` | 10 .. 5000 | Total training epochs: pretrain_epochs of reconstruction plus the rest with the triplet term. The L2 driver and the tutorial both use 1000. A pilot run cuts it near the floor but must stay above pretrain_epochs. |
 | `pretrain_epochs` | int | `500` | 0 .. 5000 | Reconstruction-only epochs before the triplet term joins. Must be below n_epochs, or the alignment phase never runs and the result is stagate wearing an aligner's name; that is refused rather than silently reported as aligned. |
-| `n_hvg` | int | `5000` | 500 .. 20000 | Genes ranked per section, on that section's raw counts; the model sees only the intersection of the sections' lists, which can be far smaller. Clamped to the gene count. The tutorial's and the measured row's value is 5000; the product card's own default is 3000. |
+| `n_hvg` | int | `5000` | 500 .. 20000 | Genes ranked per section, on that section's raw counts; the model sees only the intersection of the sections' lists, which can be far smaller. Clamped to the gene count. The tutorial's and the measured row's value is 5000. |
 | `hvg_flavor` | str | `seurat_v3` | seurat, seurat_v3 | 'seurat_v3' ranks raw counts with scanpy's LOESS and needs statools[prep], which is the tutorial's selection; 'seurat' ranks normalised variance and needs only numpy. The two select different gene sets; the intersection is what the model trains on. |
 | `k_mnn` | int | `50` | 1 .. 200 | Neighbours per direction in the cross-section MNN search. A section pair's anchors are the mutual pairs among its two kNN sets; every anchor contributes one triplet per pair. Must not exceed the smallest section's spot count -- that is refused with the count to retry. |
 | `rebuild_every` | int | `100` | 1 .. 1000 | Epochs between MNN rebuilds. The triplets are rebuilt from the model's own current latent, not from a fixed projection; a stale set pulls the encoder back toward structure it has already left. |
@@ -115,7 +114,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `k_mnn` -- no computable basis; name the evidence: Tutorial_DLPFC.md:117 passes knn_neigh=50; tools/run_l2_staligner.py's second argv default is 50.
 - `rebuild_every` -- no computable basis; name the evidence: train_STAligner.py:186 rebuilds when epoch % 100 == 0 after the pretrain; tools/run_l2_staligner.py measured that building the triplets once from a fixed PCA made ARI fall with more training.
 - `margin` -- no computable basis; name the evidence: upstream's TripletMarginLoss(margin=margin) is called with the function's default margin=1.0.
-- `seed` -- no computable basis; name the evidence: tools/run_l2_staligner.py uses seed 42; the product card records two same-seed runs differing until PYTHONHASHSEED was pinned.
+- `seed` -- no computable basis; name the evidence: tools/run_l2_staligner.py uses seed 42; PORTING.md records cross-process differences until PYTHONHASHSEED was pinned.
 
 ## What you get
 **Array/dict form** returns `StalignerResult`: `embedding` (ndarray), `labels` (ndarray), `slices` (ndarray), `summary` (dict), `provenance` (dict).

@@ -273,7 +273,7 @@ def _read_reference(reference, reference_key):
     """``(x, labels, gene_names)`` for an optional reference, or three Nones.
 
     Rows whose label is a blank sentinel (``''``, ``'nan'``, ...) are dropped
-    before training, as the product card says; a reference left with fewer than
+    before training; a reference left with fewer than
     two labelled cells is refused.
     """
     if reference is None:

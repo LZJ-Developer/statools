@@ -71,7 +71,7 @@ should make checkable afterwards.
 | A readout that silently is not the authors' | some readouts need a package the algorithm does not (SEAREG's Louvain module is not in any local env) | run the readout once on the author's shipped embedding and confirm it reproduces their labels before using it to judge a port |
 | A tutorial weight used in the wrong phase | weights belong to a stage (e.g. a localisation weight fed into `lambdaAE` reads as a collapsed discriminator) | take each weight from the config of the step it belongs to |
 | An environment difference reported as a method difference | the T6 wall-clock ratio is a 3090 vs a 5090 | record adapter and versions; compare like with like |
-| `pybedtools` / bedtools missing or mismatched | STAMO's host path fails in ways that point at the model | `python -m statools doctor` first |
+| `pybedtools` / bedtools missing or mismatched | the upstream STAMO reference fails at genomic graph construction | run `bedtools --version` and `python -c 'import pybedtools'` in the upstream environment |
 
 ## 9. Reference and prior
 

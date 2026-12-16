@@ -116,7 +116,7 @@ def _params_record(mods, attrs, n_domains, cluster_engine, cluster_rule,
         "n_features": _record.param(
             attrs["n_features"],
             "all features (no selection; the tutorial's 5,000 genes and "
-            "100,000 peaks are the workbench adapter's prep)"
+            "100,000 peaks are P22 preprocessing settings)"
             if attrs["n_features"] is None
             else "caller's per-modality feature count",
             {"selected": features}),

@@ -4,7 +4,7 @@
 
 | 问题 | 关联决策 |
 | --- | --- |
-| 怎样组织公开接口和空间分析流程？ | [0001 API](0001-human-and-agent-friendly-api.md) · [0012 教程设计](0012-tutorials-as-four-verbs.md) · [0013 Spatia 空间关系](https://github.com/LZJ-Developer/spatia/blob/main/docs/adr/0013-statools-spatial-verbs-and-links.md) |
+| 怎样组织公开接口和空间分析流程？ | [0001 API](0001-human-and-agent-friendly-api.md) · [0012 教程设计](0012-tutorials-as-four-verbs.md) · [空间关系契约](../guide/verbs.md) |
 | 工具与共享内核如何分层？ | [0011 依赖方向](0011-layer-direction.md) |
 | 如何定位慢点，何时允许改变方法？ | [0014 算法演进](0014-algorithm-evolution.md) · [0009 优化方法](0009-ai-optimization-methodology.md) · [0010 STAMO 实例](0010-stamo-step-cost.md) |
 | 如何验证安装和发布？ | [发布检查与历史审计 0002–0008](../release.md) |

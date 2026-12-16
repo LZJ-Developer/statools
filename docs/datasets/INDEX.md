@@ -58,7 +58,7 @@ python -c "import h5py,sys; f=h5py.File(sys.argv[1]); X=f['X']; print(X.shape if
 
 ## 2. 教程输入（L2 复现用）
 
-`tutorial/<工具>/`。任务与判据见 `spatia/docs/l2-tutorials.md`；这里只记"文件在哪、够不够"。
+`tutorial/<工具>/`。任务与判据见[验收记录](../acceptance.md)；这里只记"文件在哪、够不够"。
 
 | 工具 · 教程 | 本地文件 | 形状 | 标记 | 状态 |
 | --- | --- | --: | --- | --- |
@@ -126,7 +126,7 @@ python -c "import h5py,sys; f=h5py.File(sys.argv[1]); X=f['X']; print(X.shape if
   `motifs.h5.gz`；2026-11-16 按当时的 `data/manifest.json` 逐文件核对，2026-12-02 再按 1.0.0 的
   manifest 复核 11 个文件的字节数与 SHA-256，两次全对。展开脚本不在本目录，记录在
   `tutorial/seareg/README.md`。
-- 其余为各项目历史上已下载的副本，原始出处见对应项目 README / `spatia/docs/l2-tutorials.md` 的教程链接。
+- 其余为各项目历史上已下载的副本，原始出处见对应项目 README。
 
 ## 3. 论文案例数据（`c2`–`c8`）
 
@@ -176,7 +176,7 @@ python -c "import h5py,sys; f=h5py.File(sys.argv[1]); X=f['X']; print(X.shape if
 
 ## 缺
 
-`spatia/docs/l2-tutorials.md` 里那 15 行教程的输入**都齐了**（2026-11-13 补齐）。原先列的三个缺口
+当时登记的 15 行教程的输入**都齐了**（2026-11-13 补齐）。原先列的三个缺口
 （stamapper 的 `MERFISH_hypothalamic_15.h5ad`、stacame T4 的 MERFISH 皮层、stamo 的 GTF）都已落地；
 `c4/h5ad/merfish.h5ad` 是同一批 MERFISH 的第 8 张，不是替代品。
 

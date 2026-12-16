@@ -12,8 +12,8 @@ def _build_guidance(guidance, mods):
 
     Vertex order is the concatenated feature order of the modalities, in the
     caller's mapping order. A label that occurs in two modalities is refused,
-    because the graph would collapse the two features into one vertex; the
-    workbench prefixes the second modality's names for the same reason.
+    because the graph would collapse the two features into one vertex. Prefix
+    shared names with their modality before constructing the graph.
     Integer endpoints index the same concatenated order. Every feature without
     a self-loop gets one of weight 1 and sign +1, as upstream's assembly adds
     ``G + I``; loops the caller supplies are kept as given.

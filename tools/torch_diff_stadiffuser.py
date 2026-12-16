@@ -70,9 +70,9 @@ Not covered, and why
 
 The autoencoder half
 --------------------
-`vae.SpaAE` in the product configuration -- `input_dim=n_vars`,
+`vae.SpaAE` in the baseline configuration -- `input_dim=n_vars`,
 `gat_dim=[512, 32]`, `block_out_dims=[32, 32]`, `block_list=["AttnBlock"]`
-(`service/tools/runners/stadiffuser.py:225-230`) -- is three comparisons:
+-- is three comparisons:
 
 * the forward under `eval()`: `hidden_state` and the reconstruction, which is
   the model call `get_recon` makes (`pipeline.py:161-165`) but with a fixed

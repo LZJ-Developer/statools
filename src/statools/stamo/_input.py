@@ -36,7 +36,7 @@ def _read_input(data, spatial_key, rep_key, coords):
 
     Duck typing rather than an anndata import, as in the other entries: the
     contract is ``obs``/``obsm``/``layers``. Counts are ``layers['counts']``
-    when present (the workbench's convention) and ``.X`` otherwise; a dict
+    when present and ``.X`` otherwise; a dict
     modality reads ``'x'`` (or ``'counts'``). Every modality must have the same
     spot count, and a spot is row ``i`` in all of them; upstream's partial
     pairing is not exposed here.

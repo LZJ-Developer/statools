@@ -106,8 +106,8 @@ def _read_input(data, spatial_key, truth_key):
             "invalid_data_type",
             f"coordinates have {coords.shape[1]} columns; this entry is the "
             "2-D card",
-            fix="pass obsm['spatial'] with exactly two columns; a 3-D stack "
-                "needs the workbench's 3-D card",
+            fix="pass obsm['spatial'] with exactly two columns; for 3-D data, "
+                "select a single 2-D section before analysis",
         )
     if not np.isfinite(coords).all():
         raise ToolError(

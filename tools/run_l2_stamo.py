@@ -1,41 +1,20 @@
-"""L2 for stamo on tutorial T1 (P22: RNA + H3K27ac on the same 9,370 spots).
+"""P22 upstream baseline. Run in a separate STAMO + bedtools environment.
 
-The tutorial prints no accuracy -- it plots a joint UMAP, the domains on both
-sections and one cross-predicted marker -- so the bar is "runs on the
-tutorial's own input with the tutorial's own parameters, and the output has
-the structure the tutorial shows": two modalities through one genomic
-guidance graph, a joint latent, and domains written on both halves.
+    python tools/run_l2_stamo.py 300 --clustering=tied_gmm --out=/tmp/l2_stamo
 
-This driver does not re-implement the assembly: the workbench already has one
-(`service/tools/runners/stamo.py`, which builds the modality blocks, the
-guidance graph, the spatial graphs, the OT alignment and the joint fit). What
-this adds is the tutorial's parameters and the two input files, so the L2 run
-is the product path rather than a side script.
-
-    # in the env that carries STAMO and bedtools
-    SPATIA_STAMO_GTF=<gencode.vM25 ... .gtf.gz> \
-        python tools/run_l2_stamo.py [n_epochs] [--out=<dir>]
-
-Tutorial parameters this sets (`Tutorial1_RNA_H3K27ac.ipynb`): n_hvg 5000 on
-the RNA counts, n_peak 100000 for the peak LSI block, `rad_cutoff=1.3` -- the
-P22 coordinates are array units, not micrometres, which is why the card's
-Visium default of 250 would cover the whole section here. n_domains has no
-tutorial value (the notebook clusters the joint latent with leiden at 1.3), so
-it stays at the card's 7 and is reported as a choice, not a result.
+Use --gtf for a nonstandard annotation path. The torch-free port has its
+own driver, run_l2_stamo_port.py. See docs/acceptance.md for protocol limits.
 """
+import argparse
+import json
 import os
+import random
+import shutil
 import sys
-import time
+from pathlib import Path
 
-from _data import data, spatia
-
-ROOT = data("tutorial/stamo")
-
-TUTORIAL = {
-    "n_hvg": 5000,        # sc.pp.highly_variable_genes(strna, n_top_genes=5000)
-    "n_peak": 100000,     # Epigenome_preprocess(n_peak=100000)
-    "rad_cutoff": 1.3,    # Cal_Spatial_Net(adata, rad_cutoff=1.3), array units
-}
+import numpy as np
+from _data import data
 
 
 def _pybedtools_shim():
@@ -74,90 +53,115 @@ def _pybedtools_shim():
 
     pybedtools.BedTool.__init__ = _init
 
-    # ``STAMO.config.BEDTOOLS_PATH`` feeds ``set_bedtools_path``, which stores
-    # the value as a *directory* and appends ``bedtools`` when it shells out.
-    # The workbench passes the executable itself (``.../bin/bedtools`` + os.sep),
-    # so the command becomes ``.../bin/bedtools/bedtools`` and raises
-    # NotADirectoryError -- which pybedtools then fails to explain (KeyError on
-    # its errno table). Normalise to the directory here; STAMO.utils binds this
-    # name at import time, so patching before the runner imports STAMO is what
-    # makes the patch take.
-    from pybedtools import helpers
 
-    original_set = helpers.set_bedtools_path
-
-    def _set_path(path=""):
-        text = "" if not path else str(path).rstrip("/")
-        if text and os.path.basename(text) == "bedtools":
-            text = os.path.dirname(text)
-        return original_set(text)
-
-    helpers.set_bedtools_path = _set_path
-
-
-def _wire_environment():
-    """Make ``python tools/run_l2_stamo.py`` enough to run inside the STAMO env.
-
-    Two things are not on that interpreter's path: the workbench's alias
-    package (``spatia_stamo`` binds the vendored/installed ``STAMO``), which
-    lives in the source tree, and ``bedtools``, which sits next to the
-    interpreter and which STAMO checks by shelling out (exit 127 otherwise --
-    a bare ``PATH`` miss, not a missing install).
-    """
-    for path in (spatia("algorithms/common/src"),
-                 spatia("algorithms/aliases/src")):
-        if path not in sys.path:
-            sys.path.append(path)
-    bin_dir = os.path.dirname(sys.executable)
-    os.environ.setdefault("SPATIA_STAMO_BEDTOOLS", bin_dir)
-    # pybedtools decides at *import* whether `sortBed` and friends exist, from
-    # the path it resolves then and caches for the session. The workbench sets
-    # STAMO.config.BEDTOOLS_PATH later, inside the runner -- too late, and the
-    # symptom is `NotImplementedError: "sortBed" does not appear to be
-    # installed` even though `bedtools --version` works. PATH and
-    # BEDTOOLS_PATH therefore have to be in place before anything imports it.
-    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
-    os.environ.setdefault("BEDTOOLS_PATH", os.path.join(bin_dir, "bedtools"))
-
-
-def main(argv):
-    _wire_environment()
-    epochs = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 300
-    out = next((a.split("=", 1)[1] for a in argv[1:] if a.startswith("--out=")),
-               "/tmp/l2_stamo")
-    seed = next((int(a.split("=", 1)[1]) for a in argv[1:]
-                 if a.startswith("--seed=")), 666)
-    # the tutorial clusters the joint latent with leiden at 1.3 (no fixed G);
-    # mclust is the card's default engine and needs `mclust_py`, which the
-    # STAMO environment does not carry, so tied_gmm is the fallback there
-    clustering = next((a.split("=", 1)[1] for a in argv[1:]
-                       if a.startswith("--clustering=")), "mclust")
-    _pybedtools_shim()
-    sys.path.insert(0, spatia())
+def prepare(root, gtf, stamo):
+    """P22 shares barcodes. Keep raw counts alongside RNA log counts and peak LSI."""
     import anndata as ad
-    import service.tools.runners.stamo as runner
+    import scanpy as sc
+    from scipy.sparse import csr_matrix
 
-    rna = f"{ROOT}/P22_H3K27ac_RNA.h5ad"
-    cut = f"{ROOT}/P22_H3K27ac_cuttag.h5ad"
-    adata = ad.read_h5ad(rna)
-    params = dict(TUTORIAL, latent_dim=50, max_epochs=epochs, align_burnin=50,
-                  data_batch_size=128, n_domains=7, clustering=clustering,
-                  skip_unimodal_clustering=False, seed=seed)
-    print(f"{adata.n_obs} spots x {adata.n_vars} RNA features; "
-          f"reference {cut}")
-    print(f"params {params}")
-    print(f"gtf {os.environ.get('SPATIA_STAMO_GTF', '<unset: rank-paired graph>')}")
-    t0 = time.perf_counter()
-    result = runner.run(adata=adata, params=params, out=out,
-                       input_path=rna, reference=cut)
-    print(f"\n{time.perf_counter() - t0:.1f} s")
-    print(f"{'tutorial':>22s}  no number (joint UMAP + domains + cross-predict)")
-    for k in sorted(result["result"]):
-        v = result["result"][k]
-        s = str(v)
-        print(f"{k:>22s}  {s[:160]}")
-    return 0
+    rna = ad.read_h5ad(root / "P22_H3K27ac_RNA.h5ad")
+    ct = ad.read_h5ad(root / "P22_H3K27ac_cuttag.h5ad")
+    if not rna.obs_names.is_unique or not ct.obs_names.is_unique:
+        raise ValueError("P22 requires unique barcodes")
+    ct = ct[rna.obs_names].copy()
+    for a in (ct, rna):
+        a.layers["counts"] = csr_matrix(a.layers.get("counts", a.X), dtype=np.float32)
+    lsi = stamo.utils.Epigenome_preprocess([ct], n_peak=100000, key="X_lsi")
+    sc.pp.highly_variable_genes(ct, n_top_genes=100000, flavor="seurat_v3", layer="counts")
+    ct = ct[:, ct.var.highly_variable].copy()
+    ct.X = ct.layers["counts"].copy()
+    ct.obsm["X_feat"] = np.asarray(lsi, dtype=np.float32)
+    peak = ct.var_names.str.split(r"[:-]")
+    for i, key in enumerate(("chrom", "chromStart", "chromEnd")):
+        ct.var[key] = peak.str[i] if i == 0 else peak.str[i].astype(int)
+    sc.pp.highly_variable_genes(rna, n_top_genes=5000, flavor="seurat_v3", layer="counts")
+    ranks = rna.var.query("highly_variable").highly_variable_rank
+    rna = rna[:, ranks.sort_values(kind="stable").index].copy()
+    rna.X = rna.layers["counts"].copy()
+    sc.pp.normalize_total(rna)
+    sc.pp.log1p(rna)
+    stamo.data.get_gene_annotation(rna, gtf=str(gtf), gtf_by="gene_name")
+    rna = rna[:, rna.var.chrom.notna()].copy()
+    graph = stamo.genomics.rna_anchored_guidance_graph(rna, ct, propagate_highly_variable=True)
+    graph = graph.subgraph([name for a in (rna, ct) for name in a.var_names[a.var.highly_variable]]).copy()
+    rna, ct = (a[:, a.var_names.isin(graph.nodes)].copy() for a in (rna, ct))
+    rna.obsm["X_feat"] = rna.X.toarray().astype(np.float32)
+    stamo.graph.check_graph(graph, [rna, ct], cov="error", attr="error", loop="error", sym="warn")
+    blocks = {"RNA": rna, "CT": ct}
+    for name, a in blocks.items():
+        a.var["highly_variable"] = True
+        stamo.models.configure_dataset(a, "NB", use_highly_variable=True, use_rep="X_feat",
+                                       use_layer="counts", use_obs_names=True)
+        stamo.utils.Cal_Spatial_Net(a, rad_cutoff=1.3, verbose=False)
+        if not len(a.uns["Spatial_Net"]):
+            raise ValueError(f"{name}: empty spatial graph")
+        a.obs_names = a.obs_names + "_" + name
+    return blocks, graph
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("epochs", type=int, nargs="?", default=300)
+    parser.add_argument("--out", type=Path, default=Path("/tmp/l2_stamo"))
+    parser.add_argument("--seed", type=int, default=666)
+    parser.add_argument("--gtf", type=Path)
+    parser.add_argument("--clustering", choices=("tied_gmm", "mclust"), default="tied_gmm")
+    args = parser.parse_args()
+    root = Path(data("tutorial/stamo"))
+    gtf = args.gtf or root / "gencode.vM25.chr_patch_hapl_scaff.annotation.gtf.gz"
+    if not gtf.is_file():
+        parser.error(f"missing GTF: {gtf}")
+    os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]
+    binary = shutil.which("bedtools")
+    if not binary:
+        parser.error("bedtools is required for genomic guidance")
+    _pybedtools_shim()
+    import STAMO
+    import torch
+    from sklearn.metrics import adjusted_rand_score
+
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    STAMO.config.BEDTOOLS_PATH = str(Path(binary).parent)
+    if os.environ.get("CUDA_VISIBLE_DEVICES") and torch.cuda.is_available():
+        # Upstream NVML indexes physical devices, torch indexes the visible subset.
+        STAMO.models.autodevice = STAMO.models.stamo.autodevice = lambda: torch.device("cuda:0")
+    blocks, graph = prepare(root, gtf, STAMO)
+    report = {"seed": args.seed, "max_epochs": args.epochs, "clustering": args.clustering,
+              "shapes": {k: a.shape for k, a in blocks.items()},
+              "spatial_edges": {k: len(a.uns["Spatial_Net"]) for k, a in blocks.items()},
+              "nodes": len(graph), "edges": graph.number_of_edges()}
+    print(report, flush=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    model = STAMO.models.train(
+        blocks, graph, init_kws={"latent_dim": 50, "random_seed": args.seed},
+        fit_kws={"directory": str(args.out / "stamo"), "max_epochs": args.epochs,
+                 "align_burnin": 50, "data_batch_size": 128}, OT_pair=[("RNA", "CT")])
+    z = [np.asarray(model.encode_data_minibatch(k, a), dtype=np.float64)
+         for k, a in blocks.items()]
+    if not all(np.isfinite(x).all() for x in z):
+        raise ValueError("nonfinite embedding")
+
+    def cluster(x):
+        if args.clustering == "mclust":
+            from statools._clustering import mclust_labels
+            return mclust_labels(x, 7)[0]
+        from sklearn.mixture import GaussianMixture
+        return GaussianMixture(7, covariance_type="tied", max_iter=200,
+                               random_state=args.seed).fit_predict(x)
+
+    joint = cluster(np.vstack(z))
+    labels = [cluster(x) for x in z]
+    report["ari_rna_ct"] = adjusted_rand_score(*labels)
+    report["sizes"] = np.unique(joint, return_counts=True)[1].tolist()
+    np.savez(args.out / "embeddings.npz", rna=z[0], ct=z[1], joint=joint,
+             labels_rna=labels[0], labels_ct=labels[1],
+             barcodes=blocks["RNA"].obs_names.str[:-4].to_numpy(dtype=str))
+    (args.out / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(report)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv))
+    main()

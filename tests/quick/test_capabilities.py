@@ -113,6 +113,12 @@ def test_content_decides_not_declarations():
                       key="junk")
     assert table_capabilities(junk, "junk") == frozenset()
     assert answerable(junk)["tools"][0]["state"] == "missing"
+
+
+def test_sparse_counts_are_detected():
+    from tests.quick._runner import require
+
+    require("scipy")
     # Sparse counts are counts: np.asarray(csr) is a 0-d object array, so the
     # reader must go through prep.dense rather than materialising it itself.
     from scipy import sparse

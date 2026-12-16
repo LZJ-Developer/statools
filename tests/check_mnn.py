@@ -25,8 +25,8 @@ in ``statools.kernels.mnn`` with the source of the definition, in-process:
 * :func:`statools.kernels.mnn.mutual` -- through the dictionary it feeds.
 
 Which upstream tree this compares against.  :func:`_upstream` loads
-``mnn_utils.py`` from ``$STALIGNER_SRC``, or else the vendored checkout under
-``spatia``'s ``algorithms/packages/staligner/STAligner``.  It is loaded by
+``mnn_utils.py`` from ``$STALIGNER_SRC``, or else the vendored checkout in
+``upstream/staligner/STAligner``.  It is loaded by
 path, not as ``STAligner.mnn_utils``: that package's ``__init__`` imports
 ``train_STAligner``, which imports torch.
 
@@ -45,20 +45,10 @@ supplied here:
   the keyword; the fit and query are sklearn's own.  No arithmetic is
   replaced.
 
-The exact/approximate branch is an environment difference, not just a missing
-dependency.  With hnswlib importable, upstream's ``mnn()`` takes its HNSW
-branch by default (``approx=True``); with hnswlib absent it takes the exact
-sklearn branch.  This interpreter has no hnswlib, so the L0 comparison above
-is exact-vs-exact.  The torch reference environment
-(``.statools/venvs/torch``) *does* have hnswlib and annoy, so the product's
-default run is the **approximate** one.  That is the same formula with HNSW
-recall loss, not a different definition -- and the vendored copy already pins
-``num_threads=1`` because the parallel index build is order-unstable
-(``mnn_utils.py:96-107``).  Instead of passing the exact comparison off as
-"matches production", :func:`hnsw_gap` runs upstream's ``nn_approx`` in that
-other interpreter on the same embeddings and prints how many exact mutual
-pairs survive.  It is skipped, with a line saying so, when that interpreter
-is absent; ``$STATOOLS_HNSWLIB_PY`` points at another one.
+The exact comparison uses sklearn. For an additional HNSW recall measurement
+install hnswlib and annoy in the current interpreter or point
+``STATOOLS_HNSWLIB_PY`` to one containing them. Upstream pins num_threads=1
+because parallel index construction can change the order.
 
 The tie rule.  ``kneighbors`` is now sklearn's own `NearestNeighbors` -- the
 same estimator upstream calls -- so an exact tie is ordered the same way on
@@ -99,17 +89,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from tests import SKIP
 
-# $STALIGNER_SRC points at the outer STAligner directory (the one containing
-# the STAligner package); by default the vendored copy beside this checkout.
-STALIGNER_CANDIDATES = tuple(s for s in (
-    os.environ.get("STALIGNER_SRC"),
-    os.path.abspath(os.path.join(
-        ROOT, os.pardir, "spatia", "algorithms", "packages", "staligner",
-        "STAligner")),
-) if s)
 # The interpreter that has hnswlib, for the exact-vs-approximate measurement.
-HNSWLIB_PYTHON = os.environ.get("STATOOLS_HNSWLIB_PY") or os.path.join(
-    ROOT, os.pardir, ".statools", "venvs", "torch", "bin", "python")
+HNSWLIB_PYTHON = os.environ.get("STATOOLS_HNSWLIB_PY") or sys.executable
 
 
 # ------------------------------------------------------------------- rows
@@ -137,10 +118,9 @@ class Rows:
 # ------------------------------------------------------- upstream, by path
 def _upstream():
     """Load upstream's ``mnn_utils`` plus the two shims described above."""
-    path = os.environ.get("STALIGNER_SRC") or next(
-        (s for s in STALIGNER_CANDIDATES
-         if os.path.isfile(os.path.join(s, "STAligner", "mnn_utils.py"))), None)
-    if path is None:
+    path = os.environ.get("STALIGNER_SRC") or os.path.join(
+        ROOT, "upstream", "staligner", "STAligner")
+    if not os.path.isfile(os.path.join(path, "STAligner/mnn_utils.py")):
         # No upstream checkout: the comparison cannot run. SKIP (77), not a
         # failure -- the check_all gate treats a skip as unverified, which is
         # what it is, and a machine without the reference still runs the rest.
@@ -390,7 +370,7 @@ def hnsw_gap():
     """
     if not os.path.isfile(HNSWLIB_PYTHON):
         print("\nexact-vs-HNSW: skipped -- no interpreter at "
-              "$STATOOLS_HNSWLIB_PY / .statools/venvs/torch; the product's "
+              "$STATOOLS_HNSWLIB_PY or current interpreter; the upstream "
               "approximate branch is not measured here")
         return
     specs = [{"n": 30, "d": 10, "k": 5}, {"n": 200, "d": 10, "k": 20}]

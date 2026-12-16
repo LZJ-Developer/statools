@@ -60,7 +60,7 @@ DLPFC 教程用的两个切片编号；"已测·无对照"指教程本身不印�
 | STASCAN | `stascan` | logits、损失与全部梯度（`check_stascan`）；卷积核（`check_conv`、`check_conv_bwd`） | 教程 50/57（0.8772）→ **49/57（0.8596）** 验证集准确个数 | 已复现 |
 | STAVelo | `stavelo` | 一步的全部参数梯度（`check_stavelo`） | 教程不印数字：结构 3,430 spot / 19,954 边 / 1,000 基因与教程一致；`filter_and_normalize` 按 scvelo 0.2.5 重做（1,000 基因取自 6,441 个过筛基因，拟合 cos(ds) **0.660** / cos(du) **0.942**） | 已测·无对照 |
 | STAVAG | `stavag` | 与上游自己的 `DVG_detection`/`TVG_detection`/`gene_modules` 逐项（`check_stavag`） | 教程不印数字：Case I 跑通，两路各 78 / 67 个 DVG，去重后 134 个基因切成模块 [5,11,17,23,32,46] | 已测·无对照 |
-| SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`），多切片公开路径 vs L2 驱动（`check_seareg_multislice`：2 epoch 的 bpr 序列 0.680126 / 0.555086，打印精度一致），peak–gene 表 vs 图脚本 JSON（`check_peak_gene_p22`：9,205 基因 / 39,898 对 / 13,147 对 BH<0.05 / 最佳 0.185 对空模型中位 0.015） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 是 Bayesian Personalized Ranking 损失，越低越好；T1–T6 是教程里的任务编号）；motif 传播与逐域对比已导出 | 已复现 |
+| SEAREG | `seareg` | LightGCN 步 vs float64 转写（`check_seareg`，含 `kout`），adaptive depth gate（`check_seareg_gate*`），多切片公开路径 vs L2 驱动（`check_seareg_multislice`：2 epoch 的 bpr 序列 0.680126 / 0.555086，打印精度一致），peak–gene 表 vs 图脚本 JSON（历史外部对照：9,205 基因 / 39,898 对 / 13,147 对 BH<0.05 / 最佳 0.185 对空模型中位 0.015） | T6 bpr 0.15345 → **0.15536**；T1 0.44455 → 0.46474（bpr 是 Bayesian Personalized Ranking 损失，越低越好；T1–T6 是教程里的任务编号）；motif 传播与逐域对比已导出 | 已复现 |
 
 **对的是作者给出的数的七行：STAGATE、STAMarker、STAligner、STACAME、STAMapper、STASCAN、
 SEAREG。STAX、STAGE、STADiffuser 对的是上游重跑。STALocator、STAVelo、STAVAG 只有形状与
@@ -73,12 +73,6 @@ log1p 计数 vs 教程的 LSI、域用 mclust EEE vs tied GMM、早停落在 225
 形状（9,370 spot、两模态各 4,527 / 17,391 列、7 个域）与跨模态 ARI 的量级，不是高下。
 
 运行命令、数据来源和每个数的复算口径在 [验收记录](docs/acceptance.md)。
-
-STAGATE 是第一个被产品调用的入口：`spatia` 的 stagate 卡在 `SPATIA_STAGATE_ENGINE=statools`
-下调用 `statools.stagate`，同一输入（DLPFC 151673，1 000 epochs）与作者实现的划分
-**ARI 0.9278**，端口 run record 随 `result.h5ad` 的 `uns['statools']` 落盘。这条接缝上查出
-的硬约束（`requires-python>=3.11`、anndata 0.13→0.11 的写入方、按工具解释器）记在
-`spatia/docs/decisions.md` 的 2026-12-12 条目。
 
 ## 速度（已测到哪一步）
 
@@ -185,9 +179,9 @@ SEAREG 复算用 `tools.seareg_case.load("ME13_joint_2187")["x"]`，构造
 
 **SEAREG 上游核查与刷新边界（2026-12-16）**
 
-GitHub 主分支和 Spatia 本地参考目录均指向
+核查时上游主分支指向
 [`ebb3a68`](https://github.com/xmyjy/SEAREG/commit/ebb3a689f601fb31987421994bea6de6c53358a3)，
-Git 树均为 `9180d637cac96ac28118e1736a1dcd418ff3d829`。保留原有来源标识。
+Git 树为 `9180d637cac96ac28118e1736a1dcd418ff3d829`。保留原有来源标识。
 [上游单切片设置](https://github.com/xmyjy/SEAREG/blob/ebb3a689f601fb31987421994bea6de6c53358a3/seareg/defaults.py)
 按 spot 数及过滤后的正边数推导。statools 保留固定默认值，
 [README](README.md) 示范如何显式设置。运行记录保存实际刷新间隔。
@@ -238,13 +232,13 @@ GPU 批次和正则项系数的键却每 10 轮才变化。双切片、四分片
 | 项 | 现状 | 缺什么 | 谁在等 |
 | --- | --- | --- | --- |
 | STAMapper 训练协议（评审 issue #1 的 F1/F2） | 2026-11-29 已修：有参考时切片行不再进入 loss（去掉哨兵类，改为设备端行掩码，C = 参考类数）；minibatch 改为上游的 epoch 遍历——每个 epoch 对训练行做一次排列、按 `batch_size` 逐批消费、尾批较短（`DataLoader(shuffle=True, drop_last=False)`），不再每步独立抽样。2,000 步 × 8192 在 30,370 行上是 4 步/epoch，即 500 epochs；`patience=100` 与 epoch-500 下限在该预算内不触发（最优 epoch 162–364）。选最优 epoch：`cluster_key=` 给出切片自身聚类的 obs 列时按 AMI 选、从第 100 轮起算（`train_minibatch` 的规则，无 `train_acc>0.9` 那道门；AMI 由本包实现，含超几何零假设的期望，与 sklearn 逐例差 <1e-14），没有该列时退回切片准确率，两者都没有时取最后一步，`training.selector` 写明跑的是哪一条 | 剩余差异是结构性的、不是流程：h_dim 256 默认 vs 512（`hidden=512` 可配）；dropout 已按上游实现并默认开启——0.2 加在每层激活之后（embed 层同样，`CGGCNet` 把自己的 `dropout` 传进 `_build_embed_layer`），0.6 加在注意力系数上，每次前向按计数器哈希重新抽掩码；`dropout_hidden=0, dropout_attn=0` 回到 eval 路径，也是 `check_stamapper` 的 float64 参考所对的口径。上表数字是 dropout 关闭时测的；2026-12-09 默认 dropout（0.2/0.6）复测：2,000 步 h_dim 512 四 seed 0.8730/0.5976、0.8676/0.5899、0.8697/0.5944、0.8740/0.6002（均值 0.8711/0.5955，作者实测 0.86495/0.59467）；整图 500 步四 seed 0.838–0.848 / 0.519–0.556，低于关 dropout 时的 0.8642/0.6153；`num>1` 不算缺口——上游对多个成员没有聚合代码，各自落盘、返回最后一个，默认就是 1；特征归一化已是上游的 `normalize_total(target_sum=None)`（各 block 中位数后 log1p，再逐基因 z-score）；1e4 消融 2026-12-09 已在新协议下复测：**0.8264 / 0.5248** 对默认的 **0.8730 / 0.5976**（同 2,000 步、h_dim 512、seed 1234），即 1e4 损失 0.047 accuracy / 0.073 macro F1（`docs/acceptance.md`）。上游的邻居采样 fanout=50 大于本图平均度，整图传播与采样子图数值一致 | 论文里 STAMapper 那一栏 |
-| STAMO 教程级 L2 | 2026-11-30 端口自己跑通（`tools/run_l2_stamo_port.py 300`）：7 个域、跨模态 ARI 0.7057、早停 225/300。上游对照是 2026-11-29 的 `omics-stamo-1.0.0` 同输入运行（7 个域、ARI 0.5029、91/300）。guidance 图本端口 21,918 节点 / 36,016 边，上游 21,918 / 57,018 | 同口径对照：一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM 三处差异都还在，ARI 差值不能读成优劣。guidance 边数差两万已查明：**不是构图算法，是峰集**——上游先从 125,158 个峰里取 `n_peak=100,000` 个高变峰建图，再用 RNA HVG 可达性把峰筛到 17,391 个（可达即落在基因窗口内，约 17,550 对基因–峰），本端口直接取方差前 17,391 个峰，其中 6,928 个与基因窗口相交、构成 7,049 对（构图函数与默认参数相同；上游见 `service/tools/runners/stamo.py` 的 `propagate_highly_variable` + `subgraph`，端口见 `tools/run_l2_stamo_port.py` 的 `select_hvg`）。要让两次运行真正可比，须按可达性选峰后再跑一次 | 论文里 STAMO 那一栏（可写形状与量级，不写"优于"） |
+| STAMO 教程级 L2 | 2026-11-30 端口自己跑通（`tools/run_l2_stamo_port.py 300`）：7 个域、跨模态 ARI 0.7057、早停 225/300。上游对照是 2026-11-29 的 `omics-stamo-1.0.0` 同输入运行（7 个域、ARI 0.5029、91/300）。guidance 图本端口 21,918 节点 / 36,016 边，上游 21,918 / 57,018 | 同口径对照：一次拟合 vs 预训练→FGW→微调、log1p peak vs LSI、mclust EEE vs tied GMM 三处差异都还在，ARI 差值不能读成优劣。guidance 边数差两万已查明：**不是构图算法，是峰集**——上游先从 125,158 个峰里取 `n_peak=100,000` 个高变峰建图，再用 RNA HVG 可达性把峰筛到 17,391 个（可达即落在基因窗口内，约 17,550 对基因–峰），本端口直接取方差前 17,391 个峰，其中 6,928 个与基因窗口相交、构成 7,049 对（构图函数与默认参数相同；上游见 `tools/run_l2_stamo.py` 的 `propagate_highly_variable` + `subgraph`，端口见 `tools/run_l2_stamo_port.py` 的 `select_hvg`）。要让两次运行真正可比，须按可达性选峰后再跑一次 | 论文里 STAMO 那一栏（可写形状与量级，不写"优于"） |
 | SEAREG 调控读数 | 2026-11-29 补齐：每次运行都导出传播后的 peak 表与逐域余弦对比（`peak_activity` / `uns['seareg_peaks']`），`uns['seareg_motif']` 仍是 motif 那一栏；`seareg_regulatory` 提供 distal 选择（`take_distal`，按对比取可用峰的前 10%，可用性来自注释文件）与区间门（`interval_support`，≥50 bp 且 ≥10% 长度）。DNA 图的 `rd` 按上游语义只缩放 peak 分支 | P2G → motif→TF → PWM → RNA 证据链没有移植：它吃外部的 TF 结合与 PWM 表，本包不带这些表，也不该假装有 | 论文里 SEAREG 调控那一栏（distal 部分已可做） |
 | 轻量 CI 契约 | 2026-12-09 核对：`./scripts/ci_local.sh` 的默认层已按 glob 跑全部 14 个 `check_*_api.py`（缺文件即失败，不再静默跳过），`--full` 追加 `tests.check_all --strict` 的 L0 差分 | 本机没有 CI，这份脚本就是信号；skip 的契约只计数并明确写「不是发布通过」，不阻断 | 无阻塞 |
 | 三物种 STACAME 入口 | 2026-12-07 端到端跑通（鼠 4,540 / 狨猴 28,566 / 猕猴 28,499 spots，同源 2,000 基因、MNN 5,298 对）：24:26 墙钟、`runtime_s` 1,459.6，其中 98% 是 CPU 时间，峰值内存 41.3 GB；三个物种 `n_domains_resolved` 都是 **false**。入口 2026-12-09 入库 `tools/run_l2_stacame_three.py`（此前只存在于 /tmp），三种物种与 `n_domains=None` 的 BIC 路径都冒烟跑通 | 三个物种的 BIC 最优 G 都落在范围上缘 12，按规则记为未分辨并沿用 —— 12 是范围上限、不是选出来的答案。2026-12-09 用保存的联合 latent 把网格扫到 4..24 验证：鼠 23（比 24 只高 55.3，且曲线一路上升，不算稳健内点）、狨猴 24、猕猴 24（仍在上缘，边际 6,147 / 2,642）；BIC 随 G 单调变好，扩大范围只是把截断点后移，所以「扩大 SWEEP」不构成域数的解。SWEEP 是 stagate/seareg/stamarker/stacame 共用的模块常量，改它等于改四处的记录规则，属可比性决定（未改）。host 两处热点已量化：`stacame.py` 的同源块每行重建 `set(genes)`（2026-12-09 提到循环外，profile 省 27.8 s，占该冒烟约 30%）；`_hcvvv.linkage_vvv` 的 (2n−1)² float64 合并代价表在 n=28,566 时 26.1 GB，是 41.3 GB 峰值的主因（写进模块 docstring；换写法会改所有工具的 mclust 初值，未动）。Fig 5 若沿用此结果必须写明「域数=12 为声明上限、BIC 未分辨」 | 论文 Fig 5 的三物种那一栏 |
 
-| 数据对象：Scene / Frame / Table / Points / Affine | 2026-12-12 落地 S1–S4（`_scene.py` + `_xform.py` + `_capabilities.py`，只用 numpy 的 dataclass）。S1：`Scene.wrap` 把现有对象包成单表单帧，属性读转发给表，`prep._unpack` 认它、`_state.publish` 照旧写进表的 `uns`，14 条入口行为不变。S2：`Points`（实例集）+ `Table.region/instance`（按 id 绑定）+ `Scene.aggregate`（跨表按实例 id 联接）；划分是表上的可寻址类别（按实例 id 作用于其他表），不加第二份数据。S3：`Frame.xform`（`Affine` 3×3）沿父链合成，`Scene.points` 可查任意帧，`aggregate` 的坐标一律在 common 帧；成环、缺变换、无根在构造期拒绝。S4：`Card.capabilities`（独立字段，先声明 stagate 的 counts/coords 与 `min_instances=100`）+ `scene_capabilities`（按内容判）+ `answerable` 三态（ok / missing / too_small，按表判）。**14 个工具全部声明**；派生已覆盖 counts / coords / velocity_layers / paired_modalities，labels / peaks / image / homologs / same_frame 无派生，对应行标 `unverifiable`；地址由 schema 透出、不进 `Result`，`Scene.wrap` 必须显式给表名。`tests.quick` 全绿（479 项） | `shared_vars` 等词汇表缺口见 `_capabilities.GAPS`；卡片 `requires` 有约 18 处与代码不符（调查结论，未改），见 `spatia/docs/decisions.md` 同日条目；`answerable` 暂不进渲染页面；S3 的工具侧接线要等第一个真正产出帧变换的工具（十四件工具都不估计变换）。决策与理由在 `spatia/docs/adr/0006-spatialdata-model-and-agent-interface.md`；本仓库只实现判据，不依赖 `spatialdata`、不做 `from_sdata` | 论文 Fig 3（Agentic ready）那一栏 |
-| 用户层四动词与 Spatial Link | 2026-12-15 落地 `st.link` / `st.domain` / `st.align` / `st.dynamics`（ADR 0013）：14/14 方法声明 `MethodSpec` 并接入 spatial Link，结果按 `<role>_<method>` 写回、按角色清理，记录含 `resolution` / `output_keys`；`stacame` / `stamo` / `stalocator` 支持多对象 mapping 与逐对象暂存提交；半径图构造委托共享 `_links.spatial_graph`。2026-12-15 补齐剩余项：七种 Link 类型（`spatial` / `slice` / `species` / `modality` / `reference` / `image` / `learned`）均可登记、校验并随 h5ad 往返；`species` / `modality` Link 分别作为 `stacame` 的 `homolog_map` / `stamo` 的 `guidance` 可选输入（显式参数优先），STAMO 的 guidance 同时接受列字典；`st.link(..., precompute=True)` 可选保存 CSR + 坐标摘要，verb 通过上下文内钩子让 `spatial_graph` 直接消费，`tests.check_verbs` 用禁用 `radius_edges` 验证不重建；`python -m statools run` 支持四个动词（`--method` / `--links` / `--key-added` / `--params`）；包内加入 `py.typed` 标记；`tests.quick` 582 项、`check_verbs` / `check_verbs_methods` / `check_verbs_multi` / `check_publish` / 全部 `check_*_api` 通过 | `slice` / `reference` / `image` / `learned` 已有登记/校验/`edges_for` 读取，尚无内建方法直接消费；几何 Link 默认仍只存描述符，预计算 CSR 为显式 opt-in；verb 的 CLI 只支持单对象 AnnData，多对象 mapping 留在 Python API；`py.typed` 尚无 mypy/类型检查 CI 门禁 | spatia 用户层与论文系统抽象那一栏 |
+| 数据对象：Scene / Frame / Table / Points / Affine | 2026-12-12 落地 S1–S4（`_scene.py` + `_xform.py` + `_capabilities.py`，只用 numpy 的 dataclass）。S1：`Scene.wrap` 把现有对象包成单表单帧，属性读转发给表，`prep._unpack` 认它、`_state.publish` 照旧写进表的 `uns`，14 条入口行为不变。S2：`Points`（实例集）+ `Table.region/instance`（按 id 绑定）+ `Scene.aggregate`（跨表按实例 id 联接）；划分是表上的可寻址类别（按实例 id 作用于其他表），不加第二份数据。S3：`Frame.xform`（`Affine` 3×3）沿父链合成，`Scene.points` 可查任意帧，`aggregate` 的坐标一律在 common 帧；成环、缺变换、无根在构造期拒绝。S4：`Card.capabilities`（独立字段，先声明 stagate 的 counts/coords 与 `min_instances=100`）+ `scene_capabilities`（按内容判）+ `answerable` 三态（ok / missing / too_small，按表判）。**14 个工具全部声明**；派生已覆盖 counts / coords / velocity_layers / paired_modalities，labels / peaks / image / homologs / same_frame 无派生，对应行标 `unverifiable`；地址由 schema 透出、不进 `Result`，`Scene.wrap` 必须显式给表名。`tests.quick` 全绿（479 项） | `shared_vars` 等词汇表缺口见 `_capabilities.GAPS`；卡片 `requires` 有约 18 处与代码不符（调查结论，未改），`answerable` 暂不进渲染页面；S3 的工具侧接线要等第一个真正产出帧变换的工具（十四件工具都不估计变换）。本仓库只实现判据，不依赖 `spatialdata`、不做 `from_sdata` | 论文 Fig 3（Agentic ready）那一栏 |
+| 用户层四动词与 Spatial Link | 2026-12-15 落地 `st.link` / `st.domain` / `st.align` / `st.dynamics`：14/14 方法声明 `MethodSpec` 并接入 spatial Link，结果按 `<role>_<method>` 写回、按角色清理，记录含 `resolution` / `output_keys`；`stacame` / `stamo` / `stalocator` 支持多对象 mapping 与逐对象暂存提交；半径图构造委托共享 `_links.spatial_graph`。2026-12-15 补齐剩余项：七种 Link 类型（`spatial` / `slice` / `species` / `modality` / `reference` / `image` / `learned`）均可登记、校验并随 h5ad 往返；`species` / `modality` Link 分别作为 `stacame` 的 `homolog_map` / `stamo` 的 `guidance` 可选输入（显式参数优先），STAMO 的 guidance 同时接受列字典；`st.link(..., precompute=True)` 可选保存 CSR + 坐标摘要，verb 通过上下文内钩子让 `spatial_graph` 直接消费，`tests.check_verbs` 用禁用 `radius_edges` 验证不重建；`python -m statools run` 支持四个动词（`--method` / `--links` / `--key-added` / `--params`）；包内加入 `py.typed` 标记；`tests.quick` 582 项、`check_verbs` / `check_verbs_methods` / `check_verbs_multi` / `check_publish` / 全部 `check_*_api` 通过 | `slice` / `reference` / `image` / `learned` 已有登记/校验/`edges_for` 读取，尚无内建方法直接消费；几何 Link 默认仍只存描述符，预计算 CSR 为显式 opt-in；verb 的 CLI 只支持单对象 AnnData，多对象 mapping 留在 Python API；`py.typed` 尚无 mypy/类型检查 CI 门禁 | [用户接口](docs/guide/verbs.md) |
 
 14 条入口现在都构造 `uns['statools']['record']`（`seareg` / `stacame` / `stalocator`
 于 2026-11-29 补齐），就地跑与 CLI 都能写出 `run.manifest.json`。
@@ -425,7 +419,7 @@ uv build --no-sources       # 或 python -m build
 
 ## 来源与版本
 
-代码从 `spatia/algorithms/wgpu/` 抽出，上游是 [zhanglabtools](https://github.com/zhanglabtools)
+上游包括 [zhanglabtools](https://github.com/zhanglabtools)
 各算法仓库；打过补丁的源码副本与 `MANIFEST.json` 在 `upstream/`，L2 的数字按这个 pin 复算。
 项目处于 0.x：未被使用的公开函数可以在 minor 版本调整；一旦被论文或下游使用，删除或签名变更
 按 NEP 23 提前两个 minor 发 `DeprecationWarning`。

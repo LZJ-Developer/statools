@@ -148,7 +148,7 @@ class _AEForward:
         """``SpaAE.decode`` (vae.py:53-62): a latent back to counts.
 
         ``pipeline.simulate`` ends with this call (``pipeline.py:603``), so it
-        is the last arrow of the product path. Upstream's ``no_grad=True``
+        is the last arrow of the baseline. Upstream's ``no_grad=True``
         default also calls ``self.eval()``, so dropout is off here whatever the
         last training step left behind -- which is why the masks go back to
         ones.

@@ -57,15 +57,12 @@ What the tutorial does not print, and this entry does not claim
   bit for bit; it has not been re-measured here.
 * One run at seed 42; no run-to-run envelope has been measured. The MNN anchor
   order is read from a Python ``set`` and therefore follows ``PYTHONHASHSEED``
-  (the product card records two same-seed runs differing until it was pinned),
+  (see the cross-process comparison in PORTING.md),
   so the MNN draws -- not the weights -- can change across processes.
 * This is not a geometric registration: ``obsm['spatial']`` is left as it was,
   and "aligned" means one partition whose labels mean the same region in every
   section, not one coordinate system.
-* The product card's per-section ``n_hvg`` default is 3,000; the measured row
-  and the tutorial cell are 5,000, which is the default here. The card's
-  reference-file plumbing (``--reference``) lives in the product runner, not in
-  this entry.
+* The tutorial and the measured run both use 5,000 HVGs per section, the default here.
 * No denoised expression matrix is written: ``train_STAligner`` returns the
   embedding, and the ``STAGATE_ReX`` layer belongs to ``train_STAGATE``.
 

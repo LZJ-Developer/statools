@@ -34,19 +34,16 @@ from pathlib import Path
 
 import numpy as np
 
+if __package__:
+    from ._data import root as dataset_root
+else:
+    from _data import root as dataset_root
+
 from statools import prep
 from statools.kernels.stamo import rna_anchored_guidance_graph
 from statools.stamo import stamo
 
 N_RNA, N_CT = 4527, 17391
-
-
-def _data_dir() -> Path:
-    root = Path(__file__).with_name(".data_root")
-    base = Path(root.read_text().strip()) if root.is_file() else None
-    if base is None:
-        raise SystemExit("tools/.data_root is missing; set STATOOLS_DATA instead")
-    return base / "tutorial" / "stamo"
 
 
 def _gtf(path: Path) -> dict[str, tuple[str, int, int, str]]:
@@ -110,7 +107,7 @@ def main(argv=None, *, profile_only=False) -> int:
     p.add_argument("--data", type=Path, default=None)
     args = p.parse_args(argv)
 
-    root = args.data or _data_dir()
+    root = args.data or dataset_root() / "tutorial" / "stamo"
     t0 = time.perf_counter()
 
     gtf = _gtf(root / "gencode.vM25.chr_patch_hapl_scaff.annotation.gtf.gz")
@@ -182,13 +179,7 @@ def main(argv=None, *, profile_only=False) -> int:
     else:
         print(f"between-modality ARI: {summary['ari']}")
     print("deviations: one fit stage; log1p peak representation; mclust EEE")
-    # The upstream run this is compared with (docs/acceptance.md): the authors'
-    # torch package on the same two files, 300-epoch ceiling with early stop at
-    # 91, 1,371 s.
-    print(f"graph: {len(rna_names) + len(ct_names)} nodes / {len(edges)} edges "
-          f"here, against 21,918 / 57,018 upstream")
-    print(f"upstream: 7 domains, ARI 0.5029, 91/300 epochs, 1,371 s; "
-          f"this run asked for {args.epochs}")
+    print("Historical full P22 baseline and comparison limits: docs/acceptance.md")
     return 0
 
 

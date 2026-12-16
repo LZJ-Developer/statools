@@ -112,7 +112,7 @@ The defaults below are choices, not facts of the method. Leaving one means sayin
 - `validation_fraction` -- no computable basis; name the evidence: preparation.Shuffler.Dataset_divider: int(len(images) * shuffle_scale) per class, shuffle_scale=0.2 by default; the tutorial's 25/76/7/180 prior classes give 5+15+1+36 = 57 validation rows.
 - `seed` -- no computable basis; name the evidence: tools/run_l2_stascan.py constructs RandomState(1234) for the head; StascanNet(seed=1234) draws the dropout masks from the same seed.
 - `split_seed` -- no computable basis; name the evidence: tools/run_l2_stascan.py: rng = RandomState(0) for the per-class split and perm_rng = RandomState(0) for the epoch order; upstream's np.random.shuffle is unseeded (preparation.py:403).
-- `image_scale` -- no computable basis; name the evidence: the product card documents image_scale as the factor that puts full-resolution Space Ranger coordinates on a hires image; tools/run_l2_stascan.py reads the full-resolution positions file, so its own scale is 1.0.
+- `image_scale` -- no computable basis; name the evidence: image_scale maps full-resolution Space Ranger coordinates on a hires image; tools/run_l2_stascan.py reads the full-resolution positions file, so its own scale is 1.0.
 
 ## What you get
 **Array/dict form** returns `StascanResult`: `labels` (ndarray), `class_index` (ndarray), `probabilities` (ndarray), `classes` (ndarray), `history` (dict), `summary` (dict), `provenance` (dict).
