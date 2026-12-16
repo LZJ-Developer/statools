@@ -15,6 +15,7 @@ from statools.kernels.stavag._stats import (
     _check_threshold,
     _gain_importances,
     _lightgbm,
+    _single_perm_sps,
     empirical_pvalues,
 )
 
@@ -78,8 +79,7 @@ def dvg(expression: np.ndarray, coords: np.ndarray, *, var_names=None,
         for k, axis in enumerate(axes):
             obs_k = observed[:, k]
             if sps:
-                sps_k = (1.0 + (rand[:, k][None, :] >= obs_k[:, None]).sum(axis=1)
-                         ) / (n_genes + 1.0)
+                sps_k = _single_perm_sps(obs_k, rand[:, k])
                 order = np.argsort(-obs_k, kind="stable")
                 tables[axis] = GeneTable(axis, names[order], obs_k[order],
                                          sps=sps_k[order])

@@ -14,6 +14,7 @@ from statools.kernels.stavag._stats import (
     _check_threshold,
     _gain_importances,
     _lightgbm,
+    _single_perm_sps,
     empirical_pvalues,
 )
 
@@ -62,8 +63,7 @@ def tvg(expression: np.ndarray, temporal, *, var_names=None,
         perm = rng.permutation(n_spots)
         rand = _gain_importances(lgb, x[perm], y, seed)[:, 0]
         if sps:
-            sps_col = (1.0 + (rand[None, :] >= observed[:, None]).sum(axis=1)
-                       ) / (n_genes + 1.0)
+            sps_col = _single_perm_sps(observed, rand)
             order = np.argsort(-observed, kind="stable")
             return GeneTable("T", names[order], observed[order], sps=sps_col[order])
         cut = np.percentile(rand, 100.0 * (1.0 - threshold))

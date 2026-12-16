@@ -48,6 +48,12 @@ def _gain_importances(lgb, x: np.ndarray, y: np.ndarray,
     return gains
 
 
+def _single_perm_sps(observed, rand):
+    """Count null scores >= each observation without a genes² matrix."""
+    lower = np.searchsorted(np.sort(rand), observed, side="left")
+    return (1.0 + (rand.size - lower)) / (rand.size + 1.0)
+
+
 def empirical_pvalues(observed: np.ndarray, null: np.ndarray
                       ) -> tuple[np.ndarray, np.ndarray]:
     """Upstream's ``(1 + #{null >= observed}) / (num_perm + 1)`` per gene.

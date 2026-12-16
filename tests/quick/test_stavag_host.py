@@ -407,3 +407,12 @@ def test_the_driver_numbers_are_not_rounded_into_the_defaults():
               .schema("stavag")["params"]}
     assert 78 not in params.values() and 67 not in params.values()
     assert math.isfinite(params["threshold"])
+
+
+def test_single_permutation_sps_includes_tied_and_zero_gains():
+    from statools.kernels.stavag._stats import _single_perm_sps
+
+    null = np.array([2., 0., 0., 7., 2., 3.])
+    obs = np.array([0., 1., 2., 3., 7., 8.])
+    expected = (1 + (null[None, :] >= obs[:, None]).sum(1)) / (null.size + 1)
+    np.testing.assert_array_equal(_single_perm_sps(obs, null), expected)
