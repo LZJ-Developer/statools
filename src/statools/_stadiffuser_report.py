@@ -249,6 +249,10 @@ def report(stadiffuser, sampler, denoiser, conditioning, dev, t0, x, coords, xs,
     if conditioning == "continuous":
         for key in ("division", "z_division"):
             params[key] = _record.param(params[key]["value"], "unused for continuous conditioning")
+    params["generation"] = _record.param(
+        {"version": "spaae-direct-v2", "training_seed": int(seed), "sampling_seed": int(seed),
+         "latent_scale": "direct", "schedule": schedule_name(sampler)},
+        "full in-place draw followed by a separate query draw when requested")
     params["coordinate_frame"] = _record.param(spatial_stats, "fit on training coordinates")
     provenance = {
         "tool": "stadiffuser",
@@ -292,13 +296,10 @@ def report(stadiffuser, sampler, denoiser, conditioning, dev, t0, x, coords, xs,
         model_inferred=tuple(inferred),
         determinism={
             "class": "seed_sensitive",
-            "note": "the autoencoder weights, the denoiser weights and the "
-                    "training noise are drawn from one RandomState(seed); the "
-                    "sampling noise from a fresh RandomState(seed). The L2 "
-                    "driver measured recon Pearson 0.111 at 2000 epochs "
-                    "(authors 0.100, PCA(32) 0.132) and denoiser loss "
-                    "1.3336 -> 0.2793 in 100 steps, and no run-to-run envelope "
-                    "beyond that has been measured for this tool",
+            "note": "One RandomState(seed) initializes both models and draws training noise. "
+                    "Each in-place or query draw restarts from the same seed. Equal-sized "
+                    "queries therefore share initial and step noise. Architectures consume "
+                    "different numbers of initialization draws.",
         },
         upstream_commit=UPSTREAM_COMMIT,
     )

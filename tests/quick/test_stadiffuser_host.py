@@ -134,8 +134,8 @@ def test_quantise_subtracts_each_axis_minimum_and_fits_the_table():
     coords = _grid(11, 9, 125.0)              # 0..1250 and 0..1000
     codes, stats = _quantise(coords, 125.0)
     assert codes.min() == 0 and codes.max() == 10
-    assert {k: stats[k] for k in ("division", "max_code", "pos_enc_rows", "span")} == {"division": 125.0, "max_code": 10,
-                     "pos_enc_rows": 1000, "span": 1250.0}
+    expected = {"division": 125.0, "max_code": 10, "pos_enc_rows": 1000, "span": 1250.0}
+    assert {k: stats[k] for k in expected} == expected
     # Shifting the slice does not change its codes: the shift is per axis.
     shifted, _ = _quantise(coords + np.array([5000.0, -7000.0]), 125.0)
     assert np.array_equal(shifted, codes)
@@ -432,3 +432,38 @@ def test_stadiffuser_graph_uses_physical_gap():
         p = np.column_stack((np.tile(xy, (2, 1)), np.repeat([0., gap], 9)))
         src, dst, _, _ = _build_graph(p, 150)
         assert bool(np.any(p[src, 2] != p[dst, 2])) == (gap < 150)
+
+
+def test_continuous_stadiffuser_training_only_range():
+    from statools._stadiffuser_input import encode
+
+    for dim in (2, 3):
+        p = np.array([[1., 4., 0.], [2., 4., 1.], [3., 4., 7.]])[:, :dim]
+        c, frame = encode(p, 1., None, "continuous")
+        assert c.shape == (3, 64) and not c[:, 1::dim].any()
+        q, _ = encode(p[1:2], 999., None, "continuous", frame)
+        np.testing.assert_array_equal(c[1:2], q)
+        if dim == 3:
+            np.testing.assert_allclose(q[0, 2], -5/7)
+
+
+def test_stadiffuser_stream_matches_eager_noise():
+    from statools.kernels.stadiffuser._pipeline import _sample
+
+    class Capture:
+        def set_x(self, x):
+            np.testing.assert_array_equal(x, rng.randn(3, 32).astype("f"))
+
+        def run(self, ts, prevs, zs, **kwargs):
+            assert iter(zs) is zs
+            for t, z in zip(ts, zs, strict=True):
+                if t == 0:
+                    assert z is None
+                else:
+                    np.testing.assert_array_equal(z, rng.randn(96).astype("f"))
+
+        def read(self, name, shape):
+            return np.zeros(shape)
+
+    rng = np.random.RandomState(123)
+    _sample(Capture(), 3, 123, 1000)

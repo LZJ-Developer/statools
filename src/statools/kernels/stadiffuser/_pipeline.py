@@ -143,8 +143,8 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
 
     The batched path keeps the weights and both Adam moments on the device and
     hands the buffers to the next batch's model (``Autoencoder(shared=...)``):
-    only the subgraph-sized buffers are rebuilt, and nothing is read back until
-    the end. That is ADR 0010's resident-parameter fix; the measured effect is
+    only the subgraph-sized buffers are rebuilt. Each step reads loss, norm
+    and clipping statistics. That is ADR 0010's resident-parameter fix; the measured effect is
     in ``docs/acceptance.md``.
     """
     from statools.kernels.stadiffuser import Autoencoder, init_ae_weights
@@ -182,7 +182,7 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
             epoch_losses.append(float(ae.train_step(xb)[0]))
             # the weights and both Adam moments stay on the device and are
             # handed to the next batch's model; only the subgraph-sized
-            # buffers are rebuilt, and nothing is read back until the end
+            # buffers are rebuilt. Only step statistics are read back.
             shared = ae.shared_buffers()
             ae.release(keep_buffers=shared)
         losses.append(float(np.mean(epoch_losses)))
