@@ -515,12 +515,42 @@ def stadiffuser(
     x, coords, target, n_vars, _gene_names = _read_input(data, spatial_key)
     n = int(x.shape[0])
 
+    radius_used = int(radius)
+    q, spatial_stats = _quantise(coords, float(division), z_division)
+    if sample_coords is not None:
+        try:
+            qc = np.asarray(sample_coords, np.float64)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ToolError("missing_spatial", "invalid query coordinates",
+                            fix="pass a rectangular numeric array") from exc
+        if qc.ndim != 2 or qc.shape[0] < 1 or qc.shape[1] != coords.shape[1]:
+            raise ToolError(
+                "missing_spatial",
+                f"sample_coords has shape {qc.shape}; expected (m, "
+                f"{coords.shape[1]}) -- one row per point to draw at, in the "
+                "input's coordinate frame",
+                fix="pass an (m, 2) grid (or (m, 3) for a stack) whose third "
+                    "axis, when present, matches the input's",
+            )
+        if not np.isfinite(qc).all():
+            raise ToolError(
+                "missing_spatial", "sample_coords contains NaN or inf",
+                fix="drop or impute the missing coordinates before calling",
+            )
+        codes_q, spatial_q = _quantise(qc, float(division), z_division, frame=spatial_stats)
+        if len(qc) < 3:
+            raise ToolError("empty_graph", "query needs at least three points",
+                            fix="provide a connected ROI with median degree 2 to 30")
+        src_q, dst_q, _deg_q, med_q = _build_graph(qc, radius_used)
+        if np.any(_deg_q == 0):
+            raise ToolError("empty_graph", "isolated query points",
+                            fix="check units and supply a supported query neighbourhood")
+        m = int(qc.shape[0])
+
     xs, gene_idx = _prepare(x, int(n_hvg), hvg_flavor)
     k = int(gene_idx.size)
 
-    radius_used = int(radius)
     src, dst, degree, median_degree = _build_graph(coords, radius_used)
-    q, spatial_stats = _quantise(coords, float(division))
 
     from statools.kernels.core import Device
     from statools.kernels.stadiffuser import Autoencoder, Train
@@ -552,24 +582,6 @@ def stadiffuser(
     # only the positional codes, the query graph and the buffers are new.
     query = None
     if sample_coords is not None:
-        qc = np.asarray(sample_coords, np.float64)
-        if qc.ndim != 2 or qc.shape[0] < 1 or qc.shape[1] != coords.shape[1]:
-            raise ToolError(
-                "missing_spatial",
-                f"sample_coords has shape {qc.shape}; expected (m, "
-                f"{coords.shape[1]}) -- one row per point to draw at, in the "
-                "input's coordinate frame",
-                fix="pass an (m, 2) grid (or (m, 3) for a stack) whose third "
-                    "axis, when present, matches the input's",
-            )
-        if not np.isfinite(qc).all():
-            raise ToolError(
-                "missing_spatial", "sample_coords contains NaN or inf",
-                fix="drop or impute the missing coordinates before calling",
-            )
-        codes_q, spatial_q = _quantise(qc, float(division), z_division)
-        src_q, dst_q, _deg_q, med_q = _build_graph(qc, radius_used)
-        m = int(qc.shape[0])
         tq = Train(dev, m, _merge_trained(w_dn, train), codes_q, lr=LR,
                    wd=WEIGHT_DECAY, max_norm=GRAD_CLIP)
         query_latent = _sample(tq, m, int(seed), int(n_sampling_steps))
@@ -588,7 +600,7 @@ def stadiffuser(
                 "seed",
             retry_with={"seed": int(seed) + 1})
         query = {
-            "coords": qc.astype(np.float32),
+            "coords": qc.copy(),
             "codes": codes_q.astype(np.int32),
             "latent": query_latent,
             "sampled": query_sampled,
@@ -679,6 +691,7 @@ def stadiffuser(
     params["z_division"] = _record.param(
         None if z_division is None else float(z_division),
         _record.rule_for(stadiffuser, "z_division", z_division))
+    params["coordinate_frame"] = _record.param(spatial_stats, "fit on training coordinates")
     provenance = {
         "tool": "stadiffuser",
         "version": __version__,
@@ -719,6 +732,7 @@ def stadiffuser(
     inputs = {"x": _record.digest(x), "coords": _record.digest(coords)}
     if query is not None:
         inputs["sample_coords"] = _record.digest(query["coords"])
+        outputs["query_codes"] = _record.digest(query["codes"])
         outputs["query_latent"] = _record.digest(query["latent"])
         outputs["query_sampled"] = _record.digest(query["sampled"])
         inferred += ["query_latent", "query_sampled"]
@@ -914,7 +928,7 @@ def _build_graph(coords, radius):
 
 
 # ---------------------------------------------------------------- spatial
-def _quantise(coords, division, z_division=None):
+def _quantise(coords, division, z_division=None, *, frame=None):
     """``(codes, stats)``: upstream's ``quantize_coordination``, validated.
 
     Each axis is shifted by its own minimum and divided by its divisor -- x/y
@@ -925,9 +939,10 @@ def _quantise(coords, division, z_division=None):
     smallest one that keeps the whole input inside the table.
     """
     coords = np.asarray(coords, np.float64)
-    extent = coords.max(axis=0) - coords.min(axis=0)
+    origin = coords.min(0) if frame is None else np.asarray(frame["origin"])
+    extent = coords.max(axis=0) - origin
     span = float(np.max(extent))
-    if not np.isfinite(span) or span <= 0:
+    if not np.isfinite(span) or (frame is None and span <= 0):
         raise ToolError(
             "coordinate_frame_mismatch",
             "all spots sit on one coordinate, so every positional code is 0",
@@ -936,8 +951,18 @@ def _quantise(coords, division, z_division=None):
     divs = np.full(coords.shape[1], float(division))
     if coords.shape[1] == 3:
         divs[2] = float(division if z_division is None else z_division)
-    codes = np.rint((coords - coords.min(axis=0)) / divs).astype(np.int64)
-    top = int(codes.max())
+    if frame is not None:
+        divs = np.asarray(frame["scales"])
+    if not np.isfinite(divs).all() or np.any(divs <= 0):
+        raise ToolError("coordinate_frame_mismatch", "invalid scale",
+                        fix="use finite positive divisors for every axis")
+    with np.errstate(over="ignore"):
+        rounded = np.rint((coords - origin) / divs)
+    if not np.isfinite(rounded).all() or rounded.min() < 0:
+        raise ToolError("coordinate_frame_mismatch", "invalid or negative positional code",
+                        fix="check the training origin, coordinate units and query bounds")
+    top = int(rounded.max())
+
     if top > POS_ENC_ROWS - 1:
         retry = max(float(division), float(np.ceil(
             float(np.max(extent[:2])) / (POS_ENC_ROWS - 1))))
@@ -964,7 +989,9 @@ def _quantise(coords, division, z_division=None):
              "pos_enc_rows": POS_ENC_ROWS, "span": round(span, 6)}
     if coords.shape[1] == 3:
         stats["z_division"] = divs[2]
-    return codes, stats
+    stats.update(origin=origin.tolist(), scales=divs.tolist(), units="input coordinate units",
+                 encoding="training-origin-v2", rounding="nearest-even")
+    return rounded.astype(np.int64), stats
 
 
 def _sampling_plan(steps):
@@ -1259,9 +1286,13 @@ def _write(adata, latent, sampled_latent, recon, sampled, gene_idx, n_vars,
             layer[:, gene_idx] = matrix
         adata.layers[key] = layer
     adata.uns["STADIFFUSER_summary"] = summary
-    if query is not None:
+    if query is None:
+        adata.uns.pop("STADIFFUSER_query", None)
+    else:
         adata.uns["STADIFFUSER_query"] = {
-            "coords": np.asarray(query["coords"], np.float32),
+            "coords": query["coords"],
+            "codes": query["codes"],
+            "spatial": query["spatial"],
             "latent": np.asarray(query["latent"], np.float32),
             "sampled": np.asarray(query["sampled"], np.float32),
             "n_hvg": int(gene_idx.size),
