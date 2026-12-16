@@ -51,9 +51,9 @@ def _seed_rule(seed) -> str:
 
 
 def _smooth_rule(smooth_radius) -> str:
-    """The default is mclust_R's smoothing radius, the tutorial's readout."""
+    """The default is the Python smoothing radius, the tutorial's readout."""
     dflt = inspect.signature(_stax()).parameters["smooth_radius"].default
-    return ("mclust_R's default radius-50 majority vote (the tutorial's "
+    return ("Python 50-neighbour majority vote (the tutorial's "
             "readout)" if smooth_radius == dflt else "caller")
 
 

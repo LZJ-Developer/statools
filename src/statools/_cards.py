@@ -251,7 +251,7 @@ CARDS: dict[str, Card] = {
         question=("Which spatial domains does this section have -- and can I get "
                   "the model's latent and imputed expression from the same VAE?"),
         why=("the dual-head VAE keeps a posterior over the latent, reports both "
-             "the raw and mclust_R-smoothed partitions, and writes the "
+             "the raw and neighbour-smoothed partitions, and writes the "
              "decoder's imputation"),
         fails_as=(("raw ARI quoted as the tutorial's: smoothing adds about 0.027 "
                    "(0.5143 -> 0.5407)"),),

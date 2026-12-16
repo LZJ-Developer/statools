@@ -32,19 +32,16 @@ def _train(xs, src, dst, n_epochs, seed):
     model = Stax(xs, src, dst, h=HIDDEN, multiple=MULTIPLE, heads=HEADS,
                  seed=int(seed), lr=LR, wd=WEIGHT_DECAY, max_norm=GRAD_CLIP,
                  alpha=ALPHA, beta=BETA, n_epoch=int(n_epochs))
-    tracers = {}
-    for epoch in range(int(n_epochs)):
+    n_epochs = int(n_epochs)
+    for epoch in range(n_epochs):
         model.step()
-        if epoch in (0, int(n_epochs) - 1):
-            mse, kl = model.loss()
-            prefix = "first" if epoch == 0 else "last"
-            tracers[f"recon_{prefix}"] = float(mse)
-            tracers[f"kl_{prefix}"] = float(kl)
-    if "recon_first" not in tracers:  # a one-epoch run: that step is both ends
-        tracers["recon_first"] = tracers["recon_last"]
-        tracers["kl_first"] = tracers["kl_last"]
-    latent = model.dev.read("mu", (xs.shape[0], model.HL)).astype(np.float32)
-    rec = model.dev.read("rec", xs.shape).astype(np.float32)
+        if epoch == 0 and n_epochs > 1:
+            first = model.readout(xs)[2:]
+    latent, rec, mse, kl = model.readout(xs)
+    if n_epochs == 1:
+        first = mse, kl
+    tracers = {"recon_first": float(first[0]), "kl_first": float(first[1]),
+               "recon_last": float(mse), "kl_last": float(kl)}
     info = getattr(model.dev.adapter, "info", {})
     device = str(info.get("device")) if hasattr(info, "get") else str(info)
     return latent, rec, tracers, device

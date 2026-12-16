@@ -58,6 +58,21 @@ def main():
     print(f"\nlosses {', '.join(f'{v:.6f}' for v in losses)}")
     print(f"\nWORST OVERALL {worst:.2e} ({worst_name})  "
           f"{'PASS' if worst < BAR else 'FAIL'}")
+    # A forward-only check misses a wrong clip factor. Poison unused
+    # partials so a reduction that reads beyond its live prefix fails.
+    poison = np.full(st.W, np.nan, np.float32)
+    for _, part, _, _ in st.norm_plan:
+        st.dev.queue.write_buffer(st.named[part], 0, poison)
+    st.update()
+    stat = st.dev.read("stat", (3,))
+    expected = np.sqrt(sum((v ** 2).sum() for v in runs[-1].values()))
+    np.testing.assert_allclose(stat[1], expected, rtol=2e-6)
+    np.testing.assert_allclose(stat[2], min(1., st.max_norm / (expected + 1e-6)),
+                               rtol=2e-6)
+    from statools.stax._train import _train
+    _, _, trace, _ = _train(x, src, dst, 1, SEED)
+    assert trace["recon_first"] == trace["recon_last"]
+    assert trace["kl_first"] == trace["kl_last"]
     return worst
 
 

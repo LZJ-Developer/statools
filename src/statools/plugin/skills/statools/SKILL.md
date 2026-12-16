@@ -116,7 +116,7 @@ every entry point.
 | What cell type is each spot of this H&E-stained section, given a prior labelling? | `stascan` | classifies every spot from morphology with a VGG16 trained on the prior spots and reports its held-out accuracy on that prior |
 | Which genes vary along a spatial axis of this section -- and which of them move together as gene modules? | `stavag` | the only entry point that clusters genes rather than spots: it fits one boosted regressor per spatial or temporal axis, reports each axis's gain-ranked genes against a null, and cuts a correlation linkage into modules |
 | In which direction do cells move across this section -- and which genes carry the flow? | `stavelo` | fits STAVelo's rate head on the spliced/unspliced layers and returns the gene-space velocity, its alpha/beta/gamma rates and the encoder bottleneck; the scvelo downstream (velocity graph, pseudotime, terminal states) is not ported |
-| Which spatial domains does this section have -- and can I get the model's latent and imputed expression from the same VAE? | `stax` | the dual-head VAE keeps a posterior over the latent, reports both the raw and mclust_R-smoothed partitions, and writes the decoder's imputation |
+| Which spatial domains does this section have -- and can I get the model's latent and imputed expression from the same VAE? | `stax` | the dual-head VAE keeps a posterior over the latent, reports both the raw and neighbour-smoothed partitions, and writes the decoder's imputation |
 
 ## User-level verbs
 
@@ -179,4 +179,4 @@ and a method that is missing from it cannot be run however well it is described.
 - [stascan](references/stascan.md) -- classifies every spot from morphology with a VGG16 trained on the prior spots and reports its held-out accuracy on that prior
 - [stavag](references/stavag.md) -- the only entry point that clusters genes rather than spots: it fits one boosted regressor per spatial or temporal axis, reports each axis's gain-ranked genes against a null, and cuts a correlation linkage into modules
 - [stavelo](references/stavelo.md) -- fits STAVelo's rate head on the spliced/unspliced layers and returns the gene-space velocity, its alpha/beta/gamma rates and the encoder bottleneck; the scvelo downstream (velocity graph, pseudotime, terminal states) is not ported
-- [stax](references/stax.md) -- the dual-head VAE keeps a posterior over the latent, reports both the raw and mclust_R-smoothed partitions, and writes the decoder's imputation
+- [stax](references/stax.md) -- the dual-head VAE keeps a posterior over the latent, reports both the raw and neighbour-smoothed partitions, and writes the decoder's imputation

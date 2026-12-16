@@ -411,7 +411,7 @@ def test_params_record_keeps_the_defaults_and_their_evidence():
     assert p["n_hvg"]["evidence"] == {"selected": 4871}
     assert p["seed"]["rule"].startswith("the tutorial's random_seed=0")
     assert p["smooth_radius"]["value"] == 50
-    assert p["smooth_radius"]["rule"].startswith("mclust_R's")
+    assert p["smooth_radius"]["rule"].startswith("Python 50-neighbour")
     assert p["smooth_radius"]["evidence"] == {"labels_changed": 12}
     assert p["cluster"]["value"] == "mclust_eee"
     assert p["model"]["value"]["multiple"] == 8

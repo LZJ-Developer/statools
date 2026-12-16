@@ -104,9 +104,15 @@ class Stax:
         for tag, xin, k, w in self.plan:
             self._mk_layer(tag, xin, k, w, rng)
         self.dev.register(self.b, self.graph.b, self.named)
-        self.parts = ([f"{t}_part_{p}" for t, *_ in self.plan
-                       for p in ("W", "al", "ar", "b")]
-                      + ["part_gamma", "part_beta"])
+        # Preserve the order of additions into the six norm accumulators.
+        self.norm_plan = []
+        for tag in [t for t, *_ in self.plan] + [""]:
+            prefix = f"{tag}_" if tag else ""
+            for name in (("W", "al", "ar", "b") if tag else ("gamma", "beta")):
+                size = int(np.prod(self.shape[prefix + name]))
+                live = min(self.W, (size + 63) // 64)
+                self.norm_plan.append((prefix + "g_" + name, prefix + "part_" + name,
+                                       size, live))
 
     # ---- construction -------------------------------------------------
     def _mk_layer(self, tag, xin, k, w, rng):
@@ -355,40 +361,21 @@ class Stax:
             else max(0.0, (T - self.t) / max(1, T - warm))
         lr = self.lr * lam
         enc = dev.create_command_encoder()
-        cp = dev.pass_(enc)
-        for tag in self.grads:
-            for name in ("g_W", "g_al", "g_ar", "g_b"):
-                ln = int(np.prod(self.shape[f"{tag}_{name[2:]}"]))
-                dev.dispatch(cp, "sq", [f"{tag}_{name}", f"{tag}_part_{name[2:]}"],
-                             U(ln, 0, self.W * 64), self.W)
-        for name in ("gamma", "beta"):
-            dev.dispatch(cp, "sq", [f"g_{name}", f"part_{name}"],
-                         U(self.D, 0, self.W * 64), self.W)
-        cp.end()
-        dev.submit(enc)
-
-        enc = dev.create_command_encoder()
         for i in range(6):
             enc.clear_buffer(self.named[f"comb{i}"], 0, self.W * 4)
         cp = dev.pass_(enc)
-        for i, p in enumerate(self.parts):
-            dev.dispatch(cp, "vadd", [f"comb{i % 6}", p],
-                         U(self.W, 0, self.W * 64), self.W)
-        cp.end()
-        dev.submit(enc)
-
-        enc = dev.create_command_encoder()
-        cp = dev.pass_(enc)
+        # Keep the original grid stride for large weights. For short vectors
+        # the omitted workgroups only wrote zeros. Never read that tail.
+        for grad, part, size, live in self.norm_plan:
+            dev.dispatch(cp, "sq", [grad, part], U(size, 0, self.W * 64), live)
+        for i, (_, part, _, live) in enumerate(self.norm_plan):
+            dev.dispatch(cp, "vadd", [f"comb{i % 6}", part],
+                         U(live, 0, self.W * 64), (live + 63) // 64)
         dev.dispatch(cp, "final", ["ploss", "comb0", "comb1", "comb2", "comb3",
                                    "comb4", "comb5", "stat"],
                      U(self.n, fbits(self.max_norm), self.W), 1)
-        cp.end()
-        dev.submit(enc)
-
         self.t += 1
         c1, c2 = 1 - 0.9 ** self.t, 1 - 0.999 ** self.t
-        enc = dev.create_command_encoder()
-        cp = dev.pass_(enc)
         for tag in self.grads:
             for name in ("W", "al", "ar", "b"):
                 ln = int(np.prod(self.shape[f"{tag}_{name}"]))
@@ -418,13 +405,22 @@ class Stax:
         return out
 
     def loss(self):
-        """``alpha*mse*features`` and ``beta*KL``, read back for a trace."""
-        n, F, HL = self.n, self.F, self.HL
-        rec = self.dev.read("rec", (n, F)).astype(np.float64)
-        x = self.dev.read("x", (n, F)).astype(np.float64)
-        mu = self.dev.read("mu", (n, HL)).astype(np.float64)
-        mv = self.dev.read("mv", (n, HL)).astype(np.float64)
-        mse = ((rec - x) ** 2).mean() * F
+        """Standalone diagnostic for callers without the original input."""
+        x = self.dev.read("x", (self.n, self.F))
+        return self.readout(x)[2:]
+
+    def readout(self, x):
+        """Return the current forward outputs and loss using the host input."""
+        rec = self.dev.read("rec", (self.n, self.F))
+        mu = self.dev.read("mu", (self.n, self.HL))
+        mv = self.dev.read("mv", (self.n, self.HL)).astype(np.float64)
+        # Match the uploaded float32 input and the original float64 reduction.
+        residual = np.subtract(rec, np.asarray(x, np.float32), dtype=np.float64)
+        np.square(residual, out=residual)
+        mse = residual.mean() * self.F
+        return mu, rec, self.alpha * mse, self._kl(mu.astype(np.float64), mv)
+
+    def _kl(self, mu, mv):
         var = np.exp(mv)
         kl = (0.5 * (var + mu ** 2 - 1.0 - mv)).sum(1).mean()
-        return self.alpha * mse, self.beta * kl
+        return self.beta * kl

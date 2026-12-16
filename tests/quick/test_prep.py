@@ -40,6 +40,18 @@ def test_normalise_is_library_size_then_log1p():
     assert np.isfinite(empty).all() and empty[0].sum() == 0.0
 
 
+def test_seurat_reuses_full_library_normalisation():
+    from unittest.mock import patch
+
+    from statools import prep
+
+    expected = normalise(COUNTS, 37.0)
+    with patch.object(prep, "normalise", wraps=normalise) as call:
+        matrix, idx = prep.hvg_matrix(COUNTS, 2, "seurat", 37.0)
+    assert call.call_count == 1
+    np.testing.assert_array_equal(matrix, expected[:, idx])
+
+
 def test_select_hvg_returns_ascending_indices():
     idx = select_hvg(COUNTS, 2, "seurat")
     assert idx.size == 2

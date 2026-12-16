@@ -223,7 +223,7 @@ def check_end_to_end(V):
     V.claim("the record distinguishes the default radius from caller budgets",
             "rad_cutoff=150" in rec["params"]["radius"]["rule"]
             and rec["params"]["smooth_radius"]["rule"].startswith(
-                "mclust_R's")
+                "Python 50-neighbour")
             and rec["params"]["n_epochs"]["rule"] == "caller"
             and rec["params"]["n_domains"]["rule"] == "caller"
             and rec["params"]["seed"]["rule"] == "caller")

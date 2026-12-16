@@ -99,7 +99,13 @@ def select_hvg(counts, k: int, flavor: str = "seurat",
     ``target_sum`` is the normalisation the variance ranking is taken on; it is
     not scale-invariant because the ranking happens after ``log1p``.
     """
+    return _rank_hvg(counts, k, flavor, target_sum)[0]
+
+
+def _rank_hvg(counts, k, flavor, target_sum):
+    """Return indices and the full normalised matrix if ranking computed it."""
     x = np.asarray(counts, np.float32)
+    normalised = None
     n_genes = int(x.shape[1])
     if n_genes < 2:
         raise ToolError(
@@ -125,7 +131,7 @@ def select_hvg(counts, k: int, flavor: str = "seurat",
             fix="use 'seurat' (numpy only) or 'seurat_v3' (statools[prep])",
             retry_with={"hvg_flavor": "seurat"},
         )
-    return np.sort(idx).astype(np.intp)
+    return np.sort(idx).astype(np.intp), normalised
 
 
 def hvg_matrix(counts, k, flavor: str = "seurat",
@@ -147,8 +153,10 @@ def hvg_matrix(counts, k, flavor: str = "seurat",
     a fifth order.
     """
     x = np.asarray(counts, np.float32)
-    idx = select_hvg(x, int(k), flavor, target_sum)
-    if flavor == "seurat_v3" and not whole:
+    idx, ranked = _rank_hvg(x, int(k), flavor, target_sum)
+    if ranked is not None:
+        matrix = ranked[:, idx]
+    elif not whole:
         matrix = normalise(x[:, idx], target_sum)
     else:
         matrix = normalise(x, target_sum)[:, idx]

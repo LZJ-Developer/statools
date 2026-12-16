@@ -60,7 +60,7 @@ The default `n_domains=7` is the tutorial's count for eight of the twelve
 sections; 151669-151672 use 5. Radius is the tutorial's Visium-pixel 150
 rather than a derived value, so another platform is refused with a radius
 measured on that slice. Clustering is `mclust_eee` through
-`mclust_py` (both sides of the L2 row used it), not R's `mclust_R`.
+`mclust_py` on both sides of the L2 comparison.
 The smoothing is the same majority rule reimplemented on the shared chunked
 distance pass where upstream calls sklearn's k-NN; on exact distance ties
 the neighbour order, and so a spot's label, can differ. LSI features are
@@ -112,7 +112,7 @@ not in this entry.
 | `seed` | int | `0` |  | Seed for the initial weights and the per-step sampling noise; same-seed runs repeat on this device path. |
 | `cluster` | str | `mclust_eee` | mclust_eee | Clustering engine that turns the latent into domains. 'mclust_eee' is the engine the tutorials use and the L2 driver measured. A callable is a test hook only and must be named with cluster_name. |
 | `cluster_name` | str | None | None |  | Name recorded for a custom cluster callable. Required when cluster is callable and refused when cluster names a built-in engine. |
-| `smooth_radius` | int | `50` | 1 .. 500 | Neighbours in the majority vote over the partition: each spot takes the most common label among this many nearest spots, ties to the nearer neighbour. The default is mclust_R's radius=50, the readout the tutorial prints; the raw partition is returned alongside it, never replacing it. |
+| `smooth_radius` | int | `50` | 1 .. 500 | Neighbours in the majority vote over the partition: each spot takes the most common label among this many nearest spots, ties to the nearer neighbour. The default is 50 neighbours, as in the tutorial; the raw partition is returned alongside it, never replacing it. |
 | `truth_key` | str | None | None |  | obs column (or dict key) with one label per spot. When present, the summary reports the raw and smoothed ARI against it; it is never shown to the model. |
 
 ## Choosing the defaults

@@ -181,7 +181,7 @@ def stax(
         description="Neighbours in the majority vote over the partition: each "
                     "spot takes the most common label among this many nearest "
                     "spots, ties to the nearer neighbour. The default is "
-                    "mclust_R's radius=50, the readout the tutorial prints; "
+                    "50 neighbours, as in the tutorial; "
                     "the raw partition is returned alongside it, never "
                     "replacing it.",
         ge=1, le=500,
@@ -255,7 +255,7 @@ def stax(
     sections; 151669-151672 use 5. Radius is the tutorial's Visium-pixel 150
     rather than a derived value, so another platform is refused with a radius
     measured on that slice. Clustering is ``mclust_eee`` through
-    ``mclust_py`` (both sides of the L2 row used it), not R's ``mclust_R``.
+    ``mclust_py`` on both sides of the L2 comparison.
     The smoothing is the same majority rule reimplemented on the shared chunked
     distance pass where upstream calls sklearn's k-NN; on exact distance ties
     the neighbour order, and so a spot's label, can differ. LSI features are
@@ -294,7 +294,7 @@ def stax(
             "implausible_radius",
             f"smooth_radius={smooth_radius!r} is not a positive neighbour "
             "count",
-            fix="pass smooth_radius=50, mclust_R's default readout",
+            fix="pass smooth_radius=50, the tutorial's default",
             retry_with={"smooth_radius": SMOOTH_RADIUS},
         )
     # A budget that cannot run is refused before the device is built; the
@@ -407,7 +407,7 @@ def stax(
         "device": device,
         "upstream_commit": UPSTREAM_COMMIT,
         "graph": graph_stats,
-        "smoothing": "radius-majority vote (mclust_R's default readout)",
+        "smoothing": "nearest-neighbour majority vote (Python)",
         "runtime_s": round(time.perf_counter() - t0, 3),
     }
     provenance["record"] = _record.build(
