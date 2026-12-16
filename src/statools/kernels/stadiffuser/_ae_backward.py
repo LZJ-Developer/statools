@@ -113,7 +113,7 @@ class _AEBackward:
         self._flat(cp, "dxaD", "dr1D", tot)             # residual
         return "dxaD"
 
-    def backward(self):
+    def backward(self, extra=None):
         dev = self.dev
         enc = dev.create_command_encoder()
         for i in range(4):
@@ -122,6 +122,8 @@ class _AEBackward:
         d = self._gat_bwd(cp, "drec", 3)
         d = self._gat_bwd(cp, d, 2)
         d = self._dec_bwd(cp, d)
+        if extra is not None:
+            self._flat(cp, d, extra, self.n * self.L)
         d = self._enc_bwd(cp, d)
         d = self._gat_bwd(cp, d, 1)
         self._gat_bwd(cp, d, 0, need_dx=False)
