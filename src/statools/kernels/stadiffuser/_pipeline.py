@@ -195,7 +195,7 @@ def _train_autoencoder(dev, matrix, src, dst, rng, n_epochs, batch_size=None):
 
 
 def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
-                    src=None, dst=None):
+                    src=None, dst=None, denoiser="unet"):
     """``(trainer, losses, predict_zero, weights)``: ``train_denoiser``'s loop.
 
     One timestep per spot and the noise are drawn here, not in the kernel:
@@ -210,6 +210,9 @@ def _train_denoiser(dev, latent, codes, rng, n_steps, batch_size=None,
     The cosine schedule then runs over steps, the only axis this entry has.
     """
     from statools.kernels.stadiffuser import Train, init_weights
+    if denoiser == "mlp256":
+        from statools.kernels.stadiffuser._mlp import MLPTrain as Train
+        from statools.kernels.stadiffuser._mlp import init_mlp as init_weights
 
     n = int(latent.shape[0])
     w = init_weights(rng)

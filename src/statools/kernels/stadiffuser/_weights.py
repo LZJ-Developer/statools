@@ -48,13 +48,7 @@ def init_weights(rng, dtype=np.float32):
             W[prefix + f".{nm}.weight"] = u((c, c), 1 / math.sqrt(c))
             W[prefix + f".{nm}.bias"] = u((c,), 0.1 / math.sqrt(c))
 
-    W["time_proj.weight"] = rng.uniform(-1, 1, 8).astype(dtype)
-    pe = np.zeros((1000, LAT))
-    X = np.arange(1000, dtype=np.float64).reshape(-1, 1) / np.power(
-        10000.0, np.arange(0, LAT, 2, dtype=np.float64) / LAT)
-    pe[:, 0::2] = np.sin(X)
-    pe[:, 1::2] = np.cos(X)
-    W["pos_enc"] = pe.astype(dtype)
+    W.update(condition_weights(rng, dtype))
     for i, (cin, cmid, cout) in enumerate([(17, 32, 32), (32, 32, 32), (32, 32, 32)]):
         res(f"down_blocks.0.resnets.{i}", cin, cmid, cout)
     for i in range(3):
@@ -112,4 +106,16 @@ def init_ae_weights(rng, G, H=512, L=32, F=128, dtype=np.float32):
         lin(blk + ".feed_forward.2", F, L)
     gat("out_gat.0", L, H)
     gat("out_gat.1", H, G)
+    return W
+
+
+def condition_weights(rng, dtype=np.float32):
+    W = {}
+    W["time_proj.weight"] = rng.uniform(-1, 1, 8).astype(dtype)
+    pe = np.zeros((1000, LAT))
+    X = np.arange(1000, dtype=np.float64).reshape(-1, 1) / np.power(
+        10000.0, np.arange(0, LAT, 2, dtype=np.float64) / LAT)
+    pe[:, 0::2] = np.sin(X)
+    pe[:, 1::2] = np.cos(X)
+    W["pos_enc"] = pe.astype(dtype)
     return W

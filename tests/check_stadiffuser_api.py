@@ -359,7 +359,35 @@ def check_in_place(V):
     data = fixture()
     adata = Fake(data["x"], data["coords"])
     x_before = adata.X.copy()
+    xy = data["coords"]
+    adata.obsm["spatial"] = np.column_stack((xy, (np.arange(len(xy)) % 2)*20.))
+    adata.uns["statools"] = {"runs": {"stagate": {"tool": "stagate"}}}
+    q = adata.obsm["spatial"][:45].copy()
+    q[:, 2] = 10.
+    for bad, code in ((q[:1], "empty_graph"), (q-10000, "coordinate_frame_mismatch"),
+                      (q*np.nan, "missing_spatial"), (q[:, :2], "missing_spatial"),
+                      (np.vstack((q, [8000., 8000., 10.])), "empty_graph")):
+        try:
+            _run(adata, sample_coords=bad)
+        except ToolError as exc:
+            V.claim("invalid query refused before publishing", exc.code == code
+                    and "STADIFFUSER_summary" not in adata.uns)
+        else:
+            V.claim("invalid query refused", False)
+    _run(adata, sample_coords=q, z_division=1., denoiser="mlp256", sampler="ddim")
+    draw = adata.uns["STADIFFUSER_query"]
+    V.claim("training Z scale and query rows survive writeback",
+            np.all(draw["codes"][:,2] == 10) and np.array_equal(q, draw["coords"])
+            and draw["sampled"].shape == (45, 500))
     out = _run(adata)
+    V.claim("no stale query, other provenance survives",
+            "STADIFFUSER_query" not in adata.uns and "stagate" in adata.uns["statools"]["runs"])
+    r = _run({"x": data["x"], "coords": adata.obsm["spatial"]}, sample_coords=q,
+             sampler="ddim", denoiser="mlp256", conditioning="continuous", batch_size=128)
+    V.claim("continuous positions and experimental method recorded",
+            r.query["codes"].shape == (45,64) and np.all(r.query["codes"][:,2] == 0)
+            and r.provenance["params"]["sampler"] == "ddim"
+            and r.provenance["model"]["denoiser"]["blocks"] == 4)
     V.claim("the object form writes into the object and returns it", out is adata)
     V.claim("obsm carries the sampled and the training latent",
             adata.obsm["STADIFFUSER"].shape == (225, 32)

@@ -172,7 +172,7 @@ def _build_graph(coords, radius):
 def _quantise(coords, division, z_division=None, *, frame=None):
     """``(codes, stats)``: upstream's ``quantize_coordination``, validated.
 
-    Each axis is shifted by its own minimum and divided by its divisor -- x/y
+    Each axis is shifted by its training minimum and divided by its divisor -- x/y
     by ``division``, z by ``z_division`` when given (upstream's
     ``--new-spatial-z-division``) and by ``division`` otherwise. The code
     indexes the denoiser's 1000-row positional table, so a code past row 999
@@ -235,3 +235,52 @@ def _quantise(coords, division, z_division=None, *, frame=None):
     return rounded.astype(np.int64), stats
 
 
+
+
+def encode(coords, division, z_division, conditioning, frame=None):
+    if conditioning == "quantized":
+        return _quantise(coords, division, z_division, frame=frame)
+    if frame is None:
+        frame = {"origin": coords.min(0).tolist(), "scales": np.ptp(coords, 0).tolist(),
+                 "encoding": "training-range-repeat64-v1", "units": "input coordinate units",
+                 "constant_axis": "zero", "extrapolation": "linear"}
+    span = np.asarray(frame["scales"])
+    with np.errstate(over="ignore", invalid="ignore"):
+        delta = coords - np.asarray(frame["origin"])
+        values = np.where(span == 0, 0., 2 * delta / np.where(span == 0, 1, span) - 1)
+        codes = np.tile(values, (1, (64 + len(span)-1)//len(span)))[:, :64].astype('f')
+    if not np.isfinite(codes).all() or not np.isfinite(span).all():
+        raise ToolError("coordinate_frame_mismatch", "invalid training range",
+                        fix="check units and coordinate magnitudes")
+    return codes, dict(frame)
+
+
+def prepare_query(sample_coords, coords, division, z_division, conditioning, spatial_stats, radius_used):
+    try:
+        qc = np.asarray(sample_coords, np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ToolError("missing_spatial", "invalid query coordinates",
+                        fix="pass a rectangular numeric array") from exc
+    if qc.ndim != 2 or qc.shape[0] < 1 or qc.shape[1] != coords.shape[1]:
+        raise ToolError(
+            "missing_spatial",
+            f"sample_coords has shape {qc.shape}; expected (m, "
+            f"{coords.shape[1]}) -- one row per point to draw at, in the "
+            "input's coordinate frame",
+            fix="pass an (m, 2) grid (or (m, 3) for a stack) whose third "
+                "axis, when present, matches the input's",
+        )
+    if not np.isfinite(qc).all():
+        raise ToolError(
+            "missing_spatial", "sample_coords contains NaN or inf",
+            fix="drop or impute the missing coordinates before calling",
+        )
+    codes_q, spatial_q = encode(qc, division, z_division, conditioning, spatial_stats)
+    if len(qc) < 3:
+        raise ToolError("empty_graph", "query needs at least three points",
+                        fix="provide a connected ROI with median degree 2 to 30")
+    src_q, dst_q, _deg_q, med_q = _build_graph(qc, radius_used)
+    if np.any(_deg_q == 0):
+        raise ToolError("empty_graph", "isolated query points",
+                        fix="check units and supply a supported query neighbourhood")
+    return qc, codes_q, spatial_q, src_q, dst_q, med_q

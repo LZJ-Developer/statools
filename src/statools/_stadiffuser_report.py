@@ -117,7 +117,7 @@ def _params_record(stadiffuser, spatial_key, radius, graph_stats, division, max_
              "median_degree": float(graph_stats["median_degree"])}),
         "division": _record.param(
             float(division), _division_rule(stadiffuser, division),
-            {"max_code": int(max_code), "pos_enc_rows": POS_ENC_ROWS}),
+            {"max_code": max_code, "pos_enc_rows": POS_ENC_ROWS}),
         "n_epochs": _record.param(int(n_epochs), _epochs_rule(stadiffuser, n_epochs), ae),
         "batch_size": _record.param(
             None if batch_size is None else int(batch_size),
@@ -155,7 +155,7 @@ def schedule_name(sampler):
             "DDIM trailing, eta=1, clipped epsilon recomputed, alpha_final=1")
 
 
-def report(stadiffuser, sampler, dev, t0, x, coords, xs, src, degree, median_degree,
+def report(stadiffuser, sampler, denoiser, conditioning, dev, t0, x, coords, xs, src, degree, median_degree,
         n, k, batch_size, radius_used, n_epochs, ae_losses, denoise_losses,
         n_denoise_steps, predict_zero, n_sampling_steps, seed, spatial_key,
         division, spatial_stats, z_division, n_hvg, hvg_flavor, query,
@@ -230,31 +230,32 @@ def report(stadiffuser, sampler, dev, t0, x, coords, xs, src, degree, median_deg
     # back to its values.
     params = _params_record(
         stadiffuser, spatial_key, radius_used, graph_stats, division,
-        spatial_stats["max_code"], n_epochs, ae_losses, pearson,
+        spatial_stats.get("max_code"), n_epochs, ae_losses, pearson,
         n_denoise_steps, denoise_losses, predict_zero, n_sampling_steps,
         n_hvg, hvg_flavor, k, seed, batch_size, sampler)
+    if denoiser == "mlp256":
+        params["model"]["value"]["denoiser"] = {
+            "width": 256, "blocks": 4, "spatial": 64, "time": 16, "sample_size": 32,
+            "lr": LR, "weight_decay": WEIGHT_DECAY, "grad_clip": GRAD_CLIP, "timesteps": 1000}
+        params["model"]["rule"] = "experimental conditional MLP, direct SpaAE latent"
+    for name, value in (("denoiser", denoiser), ("conditioning", conditioning)):
+        params[name] = _record.param(value, _record.rule_for(stadiffuser, name, value))
+    summary["denoiser"].update(model=denoiser, conditioning=conditioning)
+    summary["sampling"].update(sampler=sampler, latent_scale="direct")
     params["sampler"] = _record.param(sampler, _record.rule_for(stadiffuser, "sampler", sampler))
     params["z_division"] = _record.param(
         None if z_division is None else float(z_division),
         _record.rule_for(stadiffuser, "z_division", z_division))
+    if conditioning == "continuous":
+        for key in ("division", "z_division"):
+            params[key] = _record.param(params[key]["value"], "unused for continuous conditioning")
     params["coordinate_frame"] = _record.param(spatial_stats, "fit on training coordinates")
     provenance = {
         "tool": "stadiffuser",
         "version": __version__,
         "seed": int(seed),
         "params": _record.flat(params),
-        "model": {
-            "autoencoder": {"hidden": [AE_HIDDEN, LATENT],
-                            "feed_forward": AE_FEED_FORWARD,
-                            "dropout": AE_DROPOUT,
-                            "lr": LR, "weight_decay": WEIGHT_DECAY,
-                            "grad_clip": GRAD_CLIP},
-            "denoiser": {"in_channels": 17, "sample_size": LATENT,
-                         "block_out_channels": [32, 32, 64],
-                         "lr": LR, "weight_decay": WEIGHT_DECAY,
-                         "grad_clip": GRAD_CLIP,
-                         "timesteps": N_TRAIN_TIMESTEPS},
-        },
+        "model": params["model"]["value"],
         "device": device,
         "upstream_commit": UPSTREAM_COMMIT,
         "graph": graph_stats,

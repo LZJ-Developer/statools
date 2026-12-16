@@ -73,6 +73,6 @@ def ddim_coeffs(ac, t, prev):
     var = (1 - ap) * (1 - a / ap) / (1 - a)
     direction = math.sqrt(max(0., 1 - ap - var))
     c1 = direction / math.sqrt(1 - a)
-    return dict(s1=math.sqrt(1 - a), inv=1 / math.sqrt(a),
-                c0=math.sqrt(ap) - c1 * math.sqrt(a), c1=c1,
-                s2=math.sqrt(var), noise=prev >= 0)
+    return {"s1": math.sqrt(1 - a), "inv": 1 / math.sqrt(a),
+                "c0": math.sqrt(ap) - c1 * math.sqrt(a), "c1": c1,
+                "s2": math.sqrt(var), "noise": prev >= 0}

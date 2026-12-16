@@ -11,7 +11,7 @@ from statools import _state
 from statools._numeric import require_finite
 from statools._registry import tool
 from statools._schema import Param
-from statools._stadiffuser_input import _build_graph, _prepare, _quantise, _read_input
+from statools._stadiffuser_input import _build_graph, _prepare, _read_input, encode, prepare_query
 from statools._stadiffuser_report import report
 from statools.errors import ToolError
 from statools.kernels.stadiffuser._pipeline import (
@@ -135,13 +135,20 @@ def stadiffuser(
         ge=1, le=100000)] = None,
     n_denoise_steps: Annotated[int, Param(
         description="Training batches for the denoiser, one batch per step "
-                    "(all spots). 100 is the L2 driver's measured budget; the "
+                    "(full or neighbor batch). 100 is the L2 driver's measured budget; the "
                     "authors' cli runs 1,000 epochs of NeighborLoader batches.",
         ge=1, le=5000,
         basis={"kind": "claim", "evidence": [
             ("tools/run_l2_stadiffuser.py measured loss 1.3336 -> 0.2793 in "
              "100 steps, against a predict-zero score of ~1.003"),
             "stadiffuser/cli.py --denoiser-max-epochs defaults to 1000"]})] = 100,
+    denoiser: Annotated[str, Param(
+        description="Original U-Net or experimental four-block conditional MLP.",
+        choices=("unet", "mlp256"))] = "unet",
+    conditioning: Annotated[str, Param(
+        description="Quantized training frame or MLP-only continuous XY(Z) scaled "
+                    "by training ranges. Continuous ignores divisors.",
+        choices=("quantized", "continuous"))] = "quantized",
     sampler: Annotated[str, Param(
         description="DDPM uses leading steps. Experimental DDIM uses a trailing grid, "
                     "eta=1 and epsilon recomputed after clipping.",
@@ -210,7 +217,7 @@ def stadiffuser(
             ("tools/run_l2_stadiffuser.py constructs RandomState(1234) and uses "
              "it for both halves")]})] = 1234,
 ) -> Any:
-    """Simulate a fresh spatial slice with a graph autoencoder and a coordinate-conditioned diffusion.
+    """Simulate a fresh spatial slice with a graph autoencoder and coordinate-conditioned diffusion.
 
     Use when
         - The user asks to simulate another slice of the same tissue at the
@@ -223,8 +230,10 @@ def stadiffuser(
           real latent is returned next to the sampled one for that comparison.
         - The user wants a draw at coordinates the models did not see -- a new
           slice, a denser grid, an oblique section through a stack: pass
-          ``sample_coords``. A three-column ``coords`` uses upstream's
-          ``sinusoidal3d`` conditioning, so the stack's z enters the model.
+          ``sample_coords``. Training and query share one origin and axis
+          scales. Use commensurate XYZ units for the radius graph. The default
+          uses sinusoidal codes. Experimental mlp256 supports continuous
+          coordinates and either sampler. Both models use direct SpaAE latents.
     Not for
         - Denoising the measured spots: the sample is a fresh draw at the input
           coordinates, not a cleaned copy of the input; use stage's recovery
@@ -235,9 +244,9 @@ def stadiffuser(
           coordinates and reports a p-value.
         - A section far larger than 3,431 spots: the autoencoder's attention
           is still dense over spots (n x n buffers), so memory grows
-          quadratically and upstream's mini-batch path is not part of this
-          entry. A 3-D stack is supported as long as its whole spot count
-          stays inside that budget.
+          quadratically even with neighbor batches during training.
+        - Isolated query points. Provide a graph with median degree 2 to 30
+          and no isolated points. Predictions depend on the query neighborhood.
     Writes
         - ``data.obsm['STADIFFUSER']``: the ``(n_spots, 32)`` sampled latent.
         - ``data.obsm['STADIFFUSER_latent']``: the ``(n_spots, 32)``
@@ -294,19 +303,26 @@ def stadiffuser(
     ('stadiffuser', 1234)
     """
     t0 = time.perf_counter()
-    if sampler not in ("ddpm", "ddim") or not 10 <= n_sampling_steps <= 1000:
+    if denoiser not in ("unet", "mlp256") or conditioning not in ("quantized", "continuous") or (
+            conditioning == "continuous" and denoiser != "mlp256"):
+        raise ToolError("invalid_experiment", "unsupported denoiser and conditioning",
+                        fix="choose quantized for unet, or use mlp256 for continuous")
+    if (sampler not in ("ddpm", "ddim") or not isinstance(n_sampling_steps, (int, np.integer))
+            or not 10 <= n_sampling_steps <= 1000):
         raise ToolError("invalid_experiment", "invalid reverse schedule",
                         fix="choose ddpm or ddim with 10 to 1000 reverse steps")
 
     # Validate the two scale parameters before any device work: a bad divisor
     # is cheaper to refuse than to discover after the autoencoder has trained.
-    if division is None or not np.isfinite(division) or float(division) <= 0:
+    if any(not isinstance(v, (float, int, np.floating, np.integer))
+           or not np.isfinite(v) or v <= 0
+           for v in ([division] if z_division is None else [division, z_division])):
         raise ToolError(
             "coordinate_frame_mismatch",
-            f"division={division!r}; the positional code needs a positive, "
+            f"division={division!r}, z_division={z_division!r}; need a positive, "
             "finite divisor",
             fix="pass division=125, the tutorial's Visium-pixel value",
-            retry_with={"division": DIVISION},
+            retry_with={"division": DIVISION, "z_division": None},
         )
     if radius is None or int(radius) < 1:
         raise ToolError(
@@ -319,36 +335,11 @@ def stadiffuser(
     n = int(x.shape[0])
 
     radius_used = int(radius)
-    q, spatial_stats = _quantise(coords, float(division), z_division)
+    q, spatial_stats = encode(coords, float(division), z_division, conditioning)
     if sample_coords is not None:
-        try:
-            qc = np.asarray(sample_coords, np.float64)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ToolError("missing_spatial", "invalid query coordinates",
-                            fix="pass a rectangular numeric array") from exc
-        if qc.ndim != 2 or qc.shape[0] < 1 or qc.shape[1] != coords.shape[1]:
-            raise ToolError(
-                "missing_spatial",
-                f"sample_coords has shape {qc.shape}; expected (m, "
-                f"{coords.shape[1]}) -- one row per point to draw at, in the "
-                "input's coordinate frame",
-                fix="pass an (m, 2) grid (or (m, 3) for a stack) whose third "
-                    "axis, when present, matches the input's",
-            )
-        if not np.isfinite(qc).all():
-            raise ToolError(
-                "missing_spatial", "sample_coords contains NaN or inf",
-                fix="drop or impute the missing coordinates before calling",
-            )
-        codes_q, spatial_q = _quantise(qc, float(division), z_division, frame=spatial_stats)
-        if len(qc) < 3:
-            raise ToolError("empty_graph", "query needs at least three points",
-                            fix="provide a connected ROI with median degree 2 to 30")
-        src_q, dst_q, _deg_q, med_q = _build_graph(qc, radius_used)
-        if np.any(_deg_q == 0):
-            raise ToolError("empty_graph", "isolated query points",
-                            fix="check units and supply a supported query neighbourhood")
-        m = int(qc.shape[0])
+        qc, codes_q, spatial_q, src_q, dst_q, med_q = prepare_query(
+            sample_coords, coords, division, z_division, conditioning, spatial_stats, radius_used)
+        m = len(qc)
 
     xs, gene_idx = _prepare(x, int(n_hvg), hvg_flavor)
     k = int(gene_idx.size)
@@ -367,7 +358,7 @@ def stadiffuser(
     require_finite(recon, "the autoencoder reconstruction", retry_with=ae_retry)
 
     train, denoise_losses, predict_zero, w_dn = _train_denoiser(
-        dev, latent, q, rng, int(n_denoise_steps), batch_size, src, dst)
+        dev, latent, q, rng, int(n_denoise_steps), batch_size, src, dst, denoiser)
     sampled_latent = _sample(train, n, int(seed), int(n_sampling_steps), sampler)
     require_finite(
         sampled_latent, "the sampled latent",
@@ -385,6 +376,8 @@ def stadiffuser(
     # only the positional codes, the query graph and the buffers are new.
     query = None
     if sample_coords is not None:
+        if denoiser == "mlp256":
+            from statools.kernels.stadiffuser._mlp import MLPSample as Simulate
         tq = Simulate(dev, m, w_dn, codes_q, shared=train.shared_buffers())
         query_latent = _sample(tq, m, int(seed), int(n_sampling_steps), sampler)
         require_finite(
@@ -403,19 +396,17 @@ def stadiffuser(
             retry_with={"seed": int(seed) + 1})
         query = {
             "coords": qc.copy(),
-            "codes": codes_q.astype(np.int32),
+            "codes": codes_q.astype(np.int32 if conditioning == "quantized" else np.float32),
             "latent": query_latent,
             "sampled": query_sampled,
             "graph": {"edges": int(src_q.size),
                       "median_degree": float(med_q)},
             "spatial": spatial_q,
             "evidence": f"model-inferred: a fresh {sampler.upper()} draw at these "
-                        "coordinates, decoded by the trained autoencoder. The "
-                        "points are not measured spots, so there is no "
-                        "expression to compare against at them.",
+                        "coordinates, decoded by the trained autoencoder.",
         }
 
-    summary, provenance = report(stadiffuser, sampler, dev, t0, x, coords, xs, src, degree, median_degree,
+    summary, provenance = report(stadiffuser, sampler, denoiser, conditioning, dev, t0, x, coords, xs, src, degree, median_degree,
         n, k, batch_size, radius_used, n_epochs, ae_losses, denoise_losses,
         n_denoise_steps, predict_zero, n_sampling_steps, seed, spatial_key,
         division, spatial_stats, z_division, n_hvg, hvg_flavor, query,

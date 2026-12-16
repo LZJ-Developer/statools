@@ -57,6 +57,19 @@ class Simulate:
                     np.ascontiguousarray(v[:, :, 0].T, np.float32))
         self.b["kern"] = dev.up(np.array(CUBIC, np.float32))
         self.b["kern2"] = dev.up(np.array(2 * np.array(CUBIC), np.float32))
+        self.b["emb"] = dev.buf(self.n * LAT * 16)
+        self.b["fb"] = dev.buf(16)
+        self.b["arg"] = dev.buf(8)
+        self.b["x"] = dev.buf(self.n * LAT)
+        self.b["z"] = dev.buf(self.n * LAT)
+        self.b["eps"] = dev.buf(self.n * LAT)
+        self.b["px0"] = dev.buf(self.n * LAT)
+        self.b["px0c"] = dev.buf(self.n * LAT)
+        self.b["prev"] = dev.buf(self.n * LAT)
+        self._position(coords)
+
+    def _position(self, coords):
+        dev = self.dev
         coords = np.asarray(coords, np.int64)
         if coords.ndim != 2 or coords.shape[1] not in (2, 3):
             raise ValueError(f"coords must be (n, 2) or (n, 3), got {coords.shape}")
@@ -71,15 +84,6 @@ class Simulate:
                 "3-D coordinates need LAT=32 (the upstream 10/10/12 split)")
         self.b["idx"] = dev.up(np.ascontiguousarray(coords).astype(np.uint32))
         self.b["spat"] = dev.buf(self.n * LAT)
-        self.b["emb"] = dev.buf(self.n * LAT * 16)
-        self.b["fb"] = dev.buf(16)
-        self.b["arg"] = dev.buf(8)
-        self.b["x"] = dev.buf(self.n * LAT)
-        self.b["z"] = dev.buf(self.n * LAT)
-        self.b["eps"] = dev.buf(self.n * LAT)
-        self.b["px0"] = dev.buf(self.n * LAT)
-        self.b["px0c"] = dev.buf(self.n * LAT)
-        self.b["prev"] = dev.buf(self.n * LAT)
         enc = dev.create_command_encoder()
         cp = enc.begin_compute_pass()
         tot = self.n * LAT
@@ -215,9 +219,13 @@ class Simulate:
         self.dev.queue.write_buffer(self.b["arg"], 0,
                                     arg.astype(np.float32).tobytes())
         self.dev.dispatch(cp, "sd_four", ["arg", "fb"], U(16), 1, scope=self.b)
+        self._condition(cp, False)
+
+    def _condition(self, cp, rows):
         tot = self.n * LAT * 16
         g, s = self.dev.grid(tot)
-        self.dev.dispatch(cp, "sd_emb", ["spat", "fb", "emb"], U(tot, 0, s), g,
+        self.dev.dispatch(cp, "sd_embrows" if rows else "sd_emb",
+                          ["spat", "fbrows" if rows else "fb", "emb"], U(tot, LAT, s), g,
                           scope=self.b)
 
     def denoise_layers(self, cp, eps_out="eps"):

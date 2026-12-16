@@ -174,10 +174,7 @@ class Train(Simulate):
                      U(nl, LAT), g, scope=self.b)
         dev.dispatch(cp, "sd_fourrows", ["ang", "fbrows"], U(self.n * 8),
                      (self.n * 8 + 63) // 64, scope=self.b)
-        tot = self.n * LAT * 16
-        g2, s2 = dev.grid(tot)
-        dev.dispatch(cp, "sd_embrows", ["spat", "fbrows", "emb"], U(tot, LAT, s2),
-                     g2, scope=self.b)
+        self._condition(cp, True)
         self.denoise_layers(cp)
         dev.dispatch(cp, "mse", ["eps", "nt", "dn", "ploss"],
                      U(nl, fbits(2.0 / nl), self.PLOSS * 64), self.PLOSS,
