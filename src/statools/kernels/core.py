@@ -1275,13 +1275,14 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
 """
 
 # OUT[node, :] += sum over that node's triplet rows of E[t, :]
-# p = nodes, b = latent; ranges R0/R1 index the (triplets, latent) array
+# p = nodes, b = latent; ranges R0/R1 index a stable role ordering of anchor-sorted rows
 RSUM = HDR + r"""
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> E: array<f32>;
 @group(0) @binding(2) var<storage, read> R0: array<u32>;
 @group(0) @binding(3) var<storage, read> R1: array<u32>;
 @group(0) @binding(4) var<storage, read_write> O: array<f32>;
+@group(0) @binding(5) var<storage, read> ORDER: array<u32>;
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) wg: vec3<u32>,
         @builtin(local_invocation_id) li: vec3<u32>) {
@@ -1292,7 +1293,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     var i: u32 = R0[wg.x];
     loop {
       if (i >= R1[wg.x]) { break; }
-      acc = acc + E[i * p.b + h];
+      acc = acc + E[ORDER[i] * p.b + h];
       i = i + 1u;
     }
     O[wg.x * p.b + h] = O[wg.x * p.b + h] + acc;

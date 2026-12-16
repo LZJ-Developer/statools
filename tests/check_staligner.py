@@ -43,6 +43,16 @@ def main(n=160, G=90, H=20, L=6, T=40, margin=1.0):
     print(f"  dz          {d:9.2e}   {'ok' if d < BAR else 'FAIL'}")
     worst = d if abs(loss_got - loss_ref) < 1e-5 else 1.0
 
+    # The encoder and triplets share z during training. Dropping a previous
+    # set must leave both the embedding and the new set's aliases intact.
+    resident = Triplets(ep.dev, z, anchor, positive, negative, margin=margin,
+                        z_buffer=ep.b["z"])
+    trip.release()
+    assert resident.grad_resident(report=False) is None
+    np.testing.assert_array_equal(resident.dz(), dz_got)
+    assert resident.grad_resident() == loss_got
+    assert ep.dev.get("tri_dz") is resident.b["dz"]
+
     # the term joins at z: run the encoder backward with and without it
     ep.backward()
     ep.dev.sync()

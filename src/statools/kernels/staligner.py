@@ -17,10 +17,9 @@ Two details that change the number, kept on purpose:
   ``margin`` sends no gradient at all.
 
 The triplets are data, not model: the caller supplies the three index arrays.
-Scattering their gradients back to spots needs each spot's triplets contiguous,
-so the same triplet list is evaluated three times, once per role, each time in
-that role's sorted order -- three cheap passes instead of atomics, which WebGPU
-does not offer for floats.
+Evaluate every triplet once in stable anchor order. Three permutations let
+each spot gather its gradients in the original role-specific summation order,
+without float atomics or three copies of the gradient matrices.
 """
 import numpy as np
 
@@ -29,30 +28,32 @@ from statools.kernels.core import U, fbits
 
 class Triplets:
     def __init__(self, dev, z, anchor, positive, negative, margin=1.0, eps=1e-6,
-                 tag="tri"):
+                 tag="tri", *, z_buffer=None):
         self.dev = dev
         self.n, self.L = z.shape
         self.T = len(anchor)
+        self._owns_z = z_buffer is None
         self.margin, self.eps = margin, eps
-        self.b = {"z": dev.up(np.ascontiguousarray(z, np.float32)),
+        self.b = {"z": (dev.up(np.ascontiguousarray(z, np.float32))
+                        if z_buffer is None else z_buffer),
                   "dz": dev.buf((self.n, self.L)),
                   "loss": dev.buf(1)}
         idx = {"a": np.asarray(anchor), "p": np.asarray(positive),
                "n": np.asarray(negative)}
-        # one ordering per role: the list sorted by that role's index, so the
-        # rows of its gradient block are grouped by spot
-        for role in ("a", "p", "n"):
-            order = np.argsort(idx[role], kind="stable")
-            self.b[f"{role}_o"] = dev.up(order.astype(np.uint32))
-            for r in ("a", "p", "n"):
-                self.b[f"{role}_i{r}"] = dev.up(idx[r][order].astype(np.uint32))
-            counts = np.bincount(idx[role], minlength=self.n)
+        # Keep the loss reduction in its historical stable anchor order.
+        anchor_order = np.argsort(idx["a"], kind="stable")
+        inverse = np.empty(self.T, np.uint32)
+        inverse[anchor_order] = np.arange(self.T, dtype=np.uint32)
+        for role, ids in idx.items():
+            order = anchor_order if role == "a" else np.argsort(ids, kind="stable")
+            self.b[f"{role}_o"] = dev.up(inverse[order])
+            self.b[f"i{role}"] = dev.up(ids[anchor_order].astype(np.uint32))
+            counts = np.bincount(ids, minlength=self.n)
             hi = np.concatenate([[0], np.cumsum(counts)]).astype(np.uint32)
             self.b[f"{role}_r0"] = dev.up(hi[:-1])
             self.b[f"{role}_r1"] = dev.up(hi[1:])
-            for g in ("ga", "gp", "gn"):
-                self.b[f"{role}_{g}"] = dev.buf((self.T, self.L))
-            self.b[f"{role}_part"] = dev.buf(self.T)
+            self.b[f"g{role}"] = dev.buf((self.T, self.L))
+        self.b["part"] = dev.buf(self.T)
         self._scope = dict(self.b)
         # a prefixed alias in the global space, so the epoch can be handed
         # the buffer by name: Epoch.backward(dz_extra="tri_dz"). ``tag`` keeps
@@ -60,19 +61,34 @@ class Triplets:
         self.tag = tag
         dev.register({f"{tag}_{k}": v for k, v in self.b.items()})
 
+    def release(self):
+        """Drop an old MNN set without unbinding its encoder's embedding."""
+        self.dev.forget([v for k, v in self.b.items() if k != "z" or self._owns_z])
+        for key, buf in self.b.items():
+            name = f"{self.tag}_{key}"
+            if self.dev.names.get(name) is buf:
+                del self.dev.names[name]
+        self.b.clear()
+        self._scope.clear()
+
     def grad(self, z):
         """Accumulates d(triplet term)/dz into ``dz`` and returns its value.
 
         Owns its encoder and submits before reading the loss: handing the caller
         a pass to fill in invites reading a buffer the GPU has not written yet.
         """
+        if not self._owns_z:
+            raise ValueError("use grad_resident() with a bound embedding")
         dev = self.dev
         dev.queue.write_buffer(self.b["z"], 0,
                                np.ascontiguousarray(z, np.float32).tobytes())
+        return self.grad_resident()
+
+    def grad_resident(self, *, report=True):
+        """Differentiate the bound embedding in place on the device."""
+        dev = self.dev
         enc = dev.create_command_encoder()
         enc.clear_buffer(self.b["dz"], 0, self.n * self.L * 4)
-        dev.submit(enc)
-        enc = dev.create_command_encoder()
         cp = dev.pass_(enc)
         # one workgroup per triplet, and the grid caps at 65,535 workgroups:
         # the shader's own loop steps by the group count (p.e), so a triplet
@@ -80,23 +96,19 @@ class Triplets:
         # passes instead of failing the dispatch
         grp = min(65535, self.T)
         uni = U(self.T, self.L, fbits(self.margin), fbits(self.eps), grp)
+        dev.dispatch(cp, "tri", ["z", "ia", "ip", "in", "ga", "gp", "gn", "part"],
+                     uni, grp, scope=self._scope)
         for role in ("a", "p", "n"):
-            dev.dispatch(
-                cp, "tri",
-                ["z", f"{role}_ia", f"{role}_ip",
-                 f"{role}_in", f"{role}_ga", f"{role}_gp",
-                 f"{role}_gn", f"{role}_part"],
-                uni, grp, scope=self._scope)
-            # only this role's block is grouped in this ordering
-            g = {"a": "ga", "p": "gp", "n": "gn"}[role]
             dev.dispatch(cp, "rsum",
-                         [f"{role}_{g}", f"{role}_r0",
-                          f"{role}_r1", "dz"],
+                         [f"g{role}", f"{role}_r0", f"{role}_r1", "dz", f"{role}_o"],
                          U(self.n, self.L), self.n, scope=self._scope)
-        dev.dispatch(cp, "sumv", ["a_part", "loss"],
-                     U(self.T), 1, scope=self._scope)
+        if report:
+            dev.dispatch(cp, "sumv", ["part", "loss"],
+                         U(self.T), 1, scope=self._scope)
         cp.end()
         dev.submit(enc)
+        if not report:
+            return None
         return float(self.dev.read("loss", (1,), self._scope)[0])
 
     def dz(self):

@@ -473,8 +473,9 @@ def main(argv):
                      gan_epoch=T4["gan_epoch"], mmd_batch=T4["mmd_batch"],
                      seed=T4["seed"], tgt_x=tgt)
     for e in range(epochs):
-        step.step(update=True)
-        if e in (0, 9, epochs - 1):
+        report = e in (0, 9, epochs - 1)
+        step.step(update=True, report=report)
+        if report:
             terms = {k: round(float(v), 3) for k, v in step.terms.items()}
             print(f"  epoch {e + 1:4d}  {terms}")
     z = np.asarray(step.latent("A"), np.float64)

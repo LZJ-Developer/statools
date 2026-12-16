@@ -175,21 +175,26 @@ def main(argv):
     ep = Epoch(matrix, src_all, dst_all, H=512, L=30, seed=42)
     rng = np.random.RandomState(0)
     # a warm start for the very first triplet set, before there is a latent
-    pcs = PCA(n_components=50, random_state=0).fit_transform(matrix)
+    pcs = (PCA(n_components=50, random_state=0).fit_transform(matrix)
+           if pretrain == 0 else None)
     trip = None
     for epoch in range(epochs):
         ep.forward()
-        z = np.asarray(ep.dev.read("z", (len(names), 30)), np.float32)
+        rebuild = epoch >= pretrain and (trip is None or (epoch - pretrain) % 100 == 0)
+        if rebuild or epoch == epochs - 1:
+            z = ep.dev.read("z", (len(names), 30), ep.b)
         if epoch < pretrain:
             # upstream's first 500 epochs: reconstruction only
             ep.backward()
         else:
-            if trip is None or (epoch - pretrain) % 100 == 0:
+            if rebuild:
                 # MNN on the model's own embedding, not on a stale projection
                 a, p, n = aligner_triplets(z if epoch else pcs, names, slices,
                                            k_mnn, rng=rng)
-                trip = Triplets(ep.dev, z, a, p, n, margin=1.0)
-            trip.grad(z)
+                if trip is not None:
+                    trip.release()
+                trip = Triplets(ep.dev, z, a, p, n, margin=1.0, z_buffer=ep.b["z"])
+            trip.grad_resident(report=False)
             ep.backward(dz_extra="tri_dz")
         ep.update()
     # the tutorial's engine. k-means is printed beside it because the gap

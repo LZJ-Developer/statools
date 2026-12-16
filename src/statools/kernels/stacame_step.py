@@ -92,19 +92,23 @@ class JointStep:
         stacame.attach(self.dev)
         blank = np.zeros((n, L), np.float32)
         self.tri = {
-            "z_mnn": Triplets(self.dev, blank, *mnn, margin=margin, tag="tzm"),
-            "a_mnn": Triplets(self.dev, blank, *mnn, margin=margin, tag="tam"),
+            "z_mnn": Triplets(self.dev, blank, *mnn, margin=margin, tag="tzm",
+                              z_buffer=self.A.b["z"]),
+            "a_mnn": Triplets(self.dev, blank, *mnn, margin=margin, tag="tam",
+                              z_buffer=self.B.b["z"]),
         }
         if cross is not None:
             self.tri["z_cross"] = Triplets(self.dev, blank, *cross,
-                                           margin=margin_species, tag="tzc")
+                                           margin=margin_species, tag="tzc",
+                                           z_buffer=self.A.b["z"])
         if within is not None:
             self.tri["z_within"] = Triplets(self.dev, blank, *within,
-                                            margin=margin, tag="tzw")
+                                            margin=margin, tag="tzw",
+                                           z_buffer=self.A.b["z"])
         self.Dz = stacame.Discriminator(self.dev, n, L, labels, seed=seed,
-                                        lr=1e-3, wd=1e-3)
+                                        lr=1e-3, wd=1e-3, xin="tzm_z")
         self.Da = stacame.Discriminator(self.dev, n, L, labels, seed=seed + 1,
-                                        lr=1e-3, wd=1e-3)
+                                        lr=1e-3, wd=1e-3, xin="tam_z")
         # Upstream redraws these blocks *inside* the epoch loop
         # (`random.sample` per species per epoch, `STACAME_trainer.py:626-634`);
         # drawing once makes the same 986x986 contrast run for all 1,500
@@ -157,7 +161,7 @@ class JointStep:
         return out
 
     # ---- the step ------------------------------------------------------
-    def step(self, update=True):
+    def step(self, update=True, *, report=True):
         dev, A, B = self.dev, self.A, self.B
         n, L = A.n, A.L
         A.bind()
@@ -173,8 +177,9 @@ class JointStep:
         self.terms = {}
         # -- the classifiers move first, then the generator is handed their
         # input gradient as it now stands
+        # Discriminators and triplets read A/B through the fixed aliases
+        # registered by Triplets. Only the MMD row draws need host arrays.
         for _ in range(self.gan_epoch):
-            self.Dz.set_input(z)
             self.Dz.step()
             # Upstream backwards the discriminator's cross-entropy through the
             # live `z` with retain_graph (STACAME_trainer.py:721-733), so that
@@ -182,25 +187,25 @@ class JointStep:
             # `optimizer.step()` applies it. Weight 1.0 -- loss_D is a plain
             # cross-entropy, not scaled by gan_beta.
             self._wadd("dz", "dzCA", 1.0, self.Dz.b)
-            self.Da.set_input(az)
             self.Da.step()
             self._wadd("dz", "dzCB", 1.0, self.Da.b)
-        self.Dz.set_input(z)
         self.Dz.step(update=False)
-        self.Da.set_input(az)
         self.Da.step(update=False)
-        self.terms["gan"] = -(self.Dz.loss() + self.Da.loss())
+        if report:
+            self.terms["gan"] = -(self.Dz.loss() + self.Da.loss())
         self._wadd("dz", "dzA", -self.gan_beta, self.Dz.b)
         self._wadd("dz", "dzB", -self.gan_beta, self.Da.b)
         # -- the triplet objectives
-        for key, v, dst, w in (("z_mnn", z, "dzA", self.tri_beta),
-                               ("a_mnn", az, "dzB", self.tri_beta),
-                               ("z_cross", z, "dzA", self.species_beta),
-                               ("z_within", z, "dzA", self.within_beta)):
+        for key, dst, w in (("z_mnn", "dzA", self.tri_beta),
+                            ("a_mnn", "dzB", self.tri_beta),
+                            ("z_cross", "dzA", self.species_beta),
+                            ("z_within", "dzA", self.within_beta)):
             if key not in self.tri:
                 continue
             t = self.tri[key]
-            self.terms[key] = t.grad(v)
+            value = t.grad_resident(report=report)
+            if report:
+                self.terms[key] = value
             self._wadd(f"{t.tag}_dz", dst, w, t._scope)
         # -- MMD blocks: one object per block shape, used for both latents
         if self.resample_mmd:
@@ -220,7 +225,8 @@ class JointStep:
             for v, dst in ((z, "dzA"), (az, "dzB")):
                 m.set_inputs(v[i1], v[i2])
                 m.run()
-                self.terms["mmd"] += m.value()
+                if report:
+                    self.terms["mmd"] += m.value()
                 self._srow(m.b, f"i1_{k}", "dx", dst, self.mmd_beta, len(i1))
                 self._srow(m.b, f"i2_{k}", "dy", dst, self.mmd_beta, len(i2))
         # -- one backward per model, with the summed objective on its embedding.
@@ -294,6 +300,8 @@ class JointStep:
     # ---- readouts ------------------------------------------------------
     def total(self):
         """The weighted objective, as upstream's ``loss`` reads it."""
+        if "gan" not in self.terms:
+            raise RuntimeError("step(report=True) required for objective readout")
         t = self.terms
         return (t.get("gan", 0.0) * self.gan_beta
                 + t.get("mmd", 0.0) * self.mmd_beta

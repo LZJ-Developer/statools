@@ -304,7 +304,7 @@ def stacame(
                      mmd_batch=max(8, batch), seed=seed, tgt_x=tgt,
                      resample_mmd=True)
     for _ in range(int(n_epochs)):
-        step.step(update=True)
+        step.step(update=True, report=False)
     z = np.asarray(step.latent("A"), np.float64)
 
     out_z, out_l, out_k = {}, {}, {}

@@ -135,11 +135,11 @@ def staligner_triplet(triplets=42554):
     a = rng.randint(0, n, triplets).astype(np.uint32)
     p = rng.randint(0, n, triplets).astype(np.uint32)
     m = rng.randint(0, n, triplets).astype(np.uint32)
-    trip = Triplets(ep.dev, z, a, p, m, margin=1.0)
+    trip = Triplets(ep.dev, z, a, p, m, margin=1.0, z_buffer=ep.b["z"])
 
     def epoch():
         ep.forward()
-        trip.grad(z)
+        trip.grad_resident(report=False)
         ep.backward(dz_extra="tri_dz")
         ep.update()
     return timed(epoch, ep.dev), ep.dev

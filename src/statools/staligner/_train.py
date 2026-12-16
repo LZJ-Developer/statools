@@ -39,11 +39,14 @@ def _train(matrix, src, dst, slices, names, n_epochs, pretrain_epochs, k_mnn,
     z = None
     for epoch in range(int(n_epochs)):
         ep.forward()
-        z = ep.dev.read("z", (n, LATENT), ep.b).astype(np.float32)
+        rebuild = epoch >= pretrain_epochs and (
+            trip is None or (epoch - pretrain_epochs) % rebuild_every == 0)
+        if rebuild or epoch == n_epochs - 1:
+            z = ep.dev.read("z", (n, LATENT), ep.b)
         if epoch < int(pretrain_epochs):
             ep.backward()
         else:
-            if trip is None or (epoch - int(pretrain_epochs)) % int(rebuild_every) == 0:
+            if rebuild:
                 anchor, positive, negative = aligner_triplets(
                     z, names, slices, int(k_mnn), rng=rng)
                 if anchor.size == 0:
@@ -56,13 +59,16 @@ def _train(matrix, src, dst, slices, names, n_epochs, pretrain_epochs, k_mnn,
                             "tissue on one expression scale",
                         retry_with={"k_mnn": max(int(k_mnn) * 2, 10)},
                     )
+                if trip is not None:
+                    trip.release()
                 trip = Triplets(ep.dev, z, anchor, positive, negative,
-                                margin=float(margin))
+                                margin=float(margin), z_buffer=ep.b["z"])
                 triplet_counts.append(int(anchor.size))
-            value = trip.grad(z)
-            if triplet_loss["first"] is None:
-                triplet_loss["first"] = round(float(value), 6)
-            triplet_loss["last"] = round(float(value), 6)
+            value = trip.grad_resident(report=epoch in (pretrain_epochs, n_epochs - 1))
+            if epoch == pretrain_epochs:
+                triplet_loss["first"] = round(value, 6)
+            if epoch == n_epochs - 1:
+                triplet_loss["last"] = round(value, 6)
             ep.backward(dz_extra="tri_dz")
         ep.update()
         if epoch == 0:
