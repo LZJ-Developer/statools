@@ -105,6 +105,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # in `spatia`'s `algorithms/packages`, beside this checkout.
 STAMO_CANDIDATES = tuple(s for s in (
     os.environ.get("STAMO_SRC"),
+    # The vendored checkout that sits beside this repo. It carries the
+    # ``STAMO/`` package the guard below looks for; the ``spatia`` copy does
+    # not, so without this candidate the check SKIPped on a machine that has
+    # the reference -- and a check that can never run is not a cautious one,
+    # it is an absent one. Order matters: the first candidate holding a
+    # ``STAMO/`` wins, and ``$STAMO_SRC`` still overrides both.
+    os.path.abspath(os.path.join(ROOT, os.pardir, ".statools", "src", "STAMO")),
     os.path.abspath(os.path.join(
         ROOT, os.pardir, "spatia", "algorithms", "packages", "stamo", "STAMO")),
 ) if s)

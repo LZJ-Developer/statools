@@ -84,7 +84,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _graph, _state
+from statools import _links, _methods, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._device import device_name
@@ -183,6 +183,22 @@ OPTIONAL_WRITES = {
 }
 
 RESULT = StadiffuserResult
+
+METHOD = _methods.MethodSpec(
+    verb="dynamics",
+    method="stadiffuser",
+    link_inputs={"spatial": {"spatial_key": "source.key",
+                              "radius": "params.radius"}},
+    result_roles={
+        "sampled": ("layers", "STADIFFUSER_sampled", False),
+        "sampled_latent": ("obsm", "STADIFFUSER", False),
+        "latent": ("obsm", "STADIFFUSER_latent", False),
+        "recon": ("layers", "STADIFFUSER_recon", False),
+        "summary": ("uns", "STADIFFUSER_summary", False),
+        "query": ("uns", "STADIFFUSER_query", True),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 
 def _radius_rule(radius) -> str:
@@ -896,21 +912,7 @@ def _build_graph(coords, radius):
     ``prepare_dataset`` adds ``G + I`` to ``spatial_net`` -- the L2 run's
     23,397-edge count is the tutorial net plus one loop per spot.
     """
-    n = coords.shape[0]
-    src, dst, total = _graph.radius_edges(coords, radius)
-    if src is None:
-        return _graph.refuse_graph(coords, radius, float(total) / n, True,
-                                   total)
-
-    degree = np.bincount(src, minlength=n)
-    median_degree = float(np.median(degree))
-    if total == 0 or not (2 <= median_degree <= 30):
-        return _graph.refuse_graph(coords, radius, median_degree, False, total)
-
-    loops = np.arange(n, dtype=np.uint32)
-    src = np.concatenate([src, loops])
-    dst = np.concatenate([dst, loops])
-    return src, dst, degree, median_degree
+    return _links.spatial_graph(coords, {"radius": radius})
 
 
 # ---------------------------------------------------------------- spatial

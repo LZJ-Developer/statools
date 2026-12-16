@@ -38,7 +38,7 @@ def _build_guidance(guidance, mods):
     n_vertices = len(vertices)
 
     def vertex(endpoint):
-        if isinstance(endpoint, str):
+        if isinstance(endpoint, (str, np.str_)):
             if endpoint not in index:
                 sample = ", ".join(vertices[:4])
                 raise ToolError(
@@ -80,14 +80,67 @@ def _build_guidance(guidance, mods):
     else:
         source = "caller"
         if isinstance(guidance, dict):
-            if "edges" not in guidance:
+            if "edges" in guidance:
+                edges_in = guidance["edges"]
+            elif "source" in guidance or "target" in guidance:
+                allowed = {"source", "target", "weights", "signs"}
+                extra = sorted(set(guidance) - allowed)
+                if extra:
+                    raise ToolError(
+                        "invalid_data_type",
+                        f"guidance column dict has unknown key(s) {extra}",
+                        fix="guidance columns are source, target, optional "
+                            "weights and signs",
+                    )
+                if "source" not in guidance or "target" not in guidance:
+                    raise ToolError(
+                        "invalid_data_type",
+                        "a guidance column dict needs both 'source' and 'target'",
+                        fix="pass one source and one target feature label per edge",
+                    )
+                src_col = list(guidance["source"])
+                dst_col = list(guidance["target"])
+                if len(src_col) != len(dst_col):
+                    raise ToolError(
+                        "invalid_data_type",
+                        f"guidance source has {len(src_col)} labels for "
+                        f"{len(dst_col)} targets",
+                        fix="give one target label per source label",
+                    )
+                weights = guidance.get("weights")
+                signs = guidance.get("signs")
+                if weights is not None:
+                    weights = list(weights)
+                    if len(weights) != len(src_col):
+                        raise ToolError(
+                            "invalid_data_type",
+                            f"guidance weights has {len(weights)} entries for "
+                            f"{len(src_col)} edges",
+                            fix="give one weight per edge or omit weights",
+                        )
+                if signs is not None:
+                    signs = list(signs)
+                    if len(signs) != len(src_col):
+                        raise ToolError(
+                            "invalid_data_type",
+                            f"guidance signs has {len(signs)} entries for "
+                            f"{len(src_col)} edges",
+                            fix="give one sign per edge or omit signs",
+                        )
+                edges_in = [
+                    (src_col[i], dst_col[i],
+                     1.0 if weights is None else weights[i],
+                     1 if signs is None else signs[i])
+                    for i in range(len(src_col))
+                ]
+            else:
                 raise ToolError(
                     "invalid_data_type",
-                    "a guidance dict must carry 'edges'",
-                    fix="pass {'edges': [(u, v, weight, sign), ...]}, or a "
+                    "a guidance dict must carry 'edges' or 'source'/'target' columns",
+                    fix="pass {'edges': [(u, v, weight, sign), ...]}, a "
+                        "{'source': ..., 'target': ...} column dict, or a "
                         "plain sequence of edges",
                 )
-            edges_in = guidance["edges"]
         else:
             edges_in = guidance
         try:

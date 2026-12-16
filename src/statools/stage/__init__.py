@@ -13,6 +13,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _methods
 from statools import _runrecord as _record
 from statools._device import device_name
 from statools._numeric import require_finite
@@ -52,6 +53,20 @@ from statools.stage._train import _train
 from statools.stage._write import _write
 
 RESULT = StageResult
+
+METHOD = _methods.MethodSpec(
+    verb="dynamics",
+    method="stage",
+    link_inputs={"spatial": {"spatial_key": "source.key"}},
+    result_roles={
+        "recovered": ("layers", "STAGE_recovered", False),
+        "latent": ("obsm", "STAGE_latent", False),
+        "roundtrip": ("layers", "STAGE_roundtrip", False),
+        "trained": ("obs", "STAGE_trained", False),
+        "summary": ("uns", "STAGE_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 __all__ = [
     "DEC",

@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering
+from statools import _clustering, _methods
 from statools import _runrecord as _record
 from statools._numeric import require_finite
 from statools._registry import tool
@@ -50,6 +50,21 @@ from statools.stax._train import _smooth, _train
 from statools.stax._write import _write
 
 RESULT = StaxResult
+
+METHOD = _methods.MethodSpec(
+    verb="domain",
+    method="stax",
+    link_inputs={"spatial": {"spatial_key": "source.key",
+                              "radius": "params.radius"}},
+    result_roles={
+        "domain": ("obs", "STAX_domain", False),
+        "domain_smoothed": ("obs", "STAX_domain_smoothed", False),
+        "embedding": ("obsm", "STAX", False),
+        "imputed": ("layers", "STAX_impute", False),
+        "summary": ("uns", "STAX_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 __all__ = [
     "ALPHA",

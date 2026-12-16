@@ -38,7 +38,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _graph, _state
+from statools import _graph, _methods, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._device import device_name
@@ -110,6 +110,19 @@ OPTIONAL_WRITES = {
 
 Result = StalocatorResult   # the name the API checks import
 RESULT = StalocatorResult
+
+METHOD = _methods.MethodSpec(
+    verb="align",
+    method="stalocator",
+    link_inputs={},
+    result_roles={
+        "mapping": ("obsm", "STALocator", False),
+        "x_map": ("obs", "x_map", True),
+        "y_map": ("obs", "y_map", True),
+        "mapped": ("obs", "mapped", True),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 
 @tool

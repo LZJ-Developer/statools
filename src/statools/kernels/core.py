@@ -3139,6 +3139,11 @@ class Device:
         for k in [k for k, pool in self._slot.items()
                   if any(id(b) in ids for _, _, _, keep in pool for b in keep)]:
             del self._slot[k]
+            # The cursor indexes into the pool that just went away. Left
+            # behind, it starts the rebuilt pool at slot 3 of an empty list,
+            # so every dispatch of that key in the rest of the pass allocates
+            # a fresh pair instead of reusing the one the pool exists for.
+            self._used.pop(k, None)
 
     def pass_(self, enc):
         # A new pass starts the uniform pools over; see ``_bind``.
@@ -3150,11 +3155,16 @@ class Device:
         self._used = {}
 
     def sync(self, name=None):
-        b = self.get(name) if name else None
-        self.dev.queue.read_buffer(b or self._first(), 0, 4)
+        b = self.get(name) if name else self._first()
+        self.dev.queue.read_buffer(b, 0, 4)
 
     def _first(self):
-        return next(iter(self.names.values()))
+        first = next(iter(self.names.values()), None)
+        if first is None:
+            raise RuntimeError(
+                "sync() with no name has no buffer to wait on: the device "
+                "holds no registered buffer; pass the name to wait on")
+        return first
 
 
 class Graph:

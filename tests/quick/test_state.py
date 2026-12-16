@@ -189,3 +189,27 @@ def test_a_rerun_drops_the_pointers_that_named_the_replaced_record():
                    _prov("stagate", sha="b" * 64, writes=[("labels", "a" * 64)]))
     up = obj.uns["statools"]["runs"]["stamarker"].get("upstream_runs", {})
     assert "stagate" not in up
+
+
+def test_facade_cleanup_removes_only_the_explicit_keys():
+    obj = _Obj()
+    obj.obs["domain_stagate"] = [0, 1]
+    obj.obs["custom_domains"] = [1, 0]
+    obj.obs["domain"] = [0, 1]          # the direct entry's raw key
+    obj.obsm["embedding_stagate"] = [[0.0]]
+    _state.publish(obj, "stagate", _prov("stagate"),
+                   cleanup=[("obs", "domain_stagate")])
+    assert "domain_stagate" not in obj.obs
+    assert "custom_domains" in obj.obs and "domain" in obj.obs
+    assert "embedding_stagate" in obj.obsm
+    assert "stagate" in obj.uns["statools"]["runs"]
+
+
+def test_a_run_preserves_registered_links():
+    obj = _Obj()
+    link = {"key": "spatial", "link_type": "spatial",
+            "params": {"radius": 150}}
+    obj.uns["statools"] = {"links": {"spatial": link}}
+    _state.publish(obj, "stagate", _prov("stagate"))
+    assert obj.uns["statools"]["links"]["spatial"] is link
+    assert obj.uns["statools"]["record"]["tool"] == "stagate"

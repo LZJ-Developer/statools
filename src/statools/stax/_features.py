@@ -1,9 +1,7 @@
 """Host-side helpers for :mod:`statools.stax` (moved verbatim)."""
 from __future__ import annotations
 
-import numpy as np
-
-from statools import _graph
+from statools import _links
 from statools import prep as _prep
 
 
@@ -23,25 +21,13 @@ def _prepare(x, n_hvg, flavor):
 
 # ---------------------------------------------------------------- graph
 def _build_graph(coords, radius):
-    """Build and validate the graph, or raise ``empty_graph`` with a radius.
+    """Build the shared spatial graph, or raise ``empty_graph`` with a radius.
 
     The retry value is measured on this slice by building candidate graphs, not
     copied from a constant. Self-loops are appended, as upstream's
     ``process_graph`` stores ``G + I``: a spot whose only evidence is its own
     expression still has a definition, and the GAT's softmax denominator is
-    never zero.
+    never zero. Delegating to ``_links.spatial_graph`` keeps STAGATE, STAX and a
+    Spatial Link on the same constructor.
     """
-    n = coords.shape[0]
-    src, dst, total = _graph.radius_edges(coords, radius)
-    if src is None:
-        return _graph.refuse_graph(coords, radius, float(total) / n, True, total)
-
-    degree = np.bincount(src, minlength=n)
-    median_degree = float(np.median(degree))
-    if total == 0 or not (2 <= median_degree <= 30):
-        return _graph.refuse_graph(coords, radius, median_degree, False, total)
-
-    loops = np.arange(n, dtype=np.uint32)
-    src = np.concatenate([src, loops])
-    dst = np.concatenate([dst, loops])
-    return src, dst, degree, median_degree
+    return _links.spatial_graph(coords, {"radius": radius})

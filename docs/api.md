@@ -28,6 +28,12 @@ res = statools.stagate({"x": x, "coords": xy})  # 纯数组：返回 StagateResu
 装了它的人得到熟悉的对象，没装的人拿到该工具的结果类（`StagateResult`、`SearegResult` …，
 由模块常量 `RESULT` 声明，所以页面上的类型名就是 `statools` 导出的名字）。
 
+面向研究者的用户层是四个动词：`st.link` / `st.domain` / `st.align` / `st.dynamics`。它们只收
+AnnData-like 对象（多对象方法收 `对象名 -> AnnData-like` mapping），解析对象上的 Link（空间、特征或显式关系），
+在暂存代理上运行同一方法实现，按 `<role>_<method>` 写回并记录解析与输出键；dict of arrays
+继续属于十四条直接入口。Link 格式、解析规则、多对象输入、清理与错误码见
+[docs/verbs.md](verbs.md)；设计决策记录在 spatia 仓库的 ADR 0013。
+
 ## 每条事实只有一个来源
 
 契约有三件事要靠代码之外的东西说清楚，它们各自只定义一次：

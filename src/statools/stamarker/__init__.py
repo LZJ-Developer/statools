@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering
+from statools import _clustering, _methods
 from statools import _runrecord as _record
 from statools._device import device_name
 from statools._registry import tool
@@ -52,6 +52,22 @@ from statools.stamarker._train import _consensus, _marker_stage, _train_members
 from statools.stamarker._write import _write
 
 RESULT = StamarkerResult
+
+METHOD = _methods.MethodSpec(
+    verb="domain",
+    method="stamarker",
+    link_inputs={"spatial": {"spatial_key": "source.key",
+                              "radius": "params.radius"}},
+    result_roles={
+        "domain": ("obs", "domain", False),
+        "member_labels": ("obsm", "STAMarker_member_labels", False),
+        "members": ("obsm", "STAMarker_members", False),
+        "saliency": ("layers", "STAMarker_saliency", False),
+        "markers": ("uns", "STAMarker_markers", False),
+        "summary": ("uns", "STAMarker_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 __all__ = [
     "CLASSIFIER_GAMMA",

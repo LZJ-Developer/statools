@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering
+from statools import _clustering, _methods
 from statools import _runrecord as _record
 from statools._device import device_name
 from statools._registry import tool
@@ -55,6 +55,21 @@ from statools.stamo._train import (
 from statools.stamo._write import _write
 
 RESULT = StamoResult
+
+METHOD = _methods.MethodSpec(
+    verb="align",
+    method="stamo",
+    link_inputs={"spatial": {"spatial_key": "source.key",
+                              "radius": "params.radius"}},
+    optional_links={"modality": {"guidance": "params.guidance"}},
+    result_roles={
+        "domain": ("obs", "STAMO_domain", False),
+        "embedding": ("obsm", "STAMO", False),
+        "own_domain": ("obs", "STAMO_domain_own", True),
+        "summary": ("uns", "STAMO_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 __all__ = ["OPTIONAL_WRITES", "RESULT", "WRITES", "StamoResult", "stamo"]
 

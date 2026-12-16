@@ -47,6 +47,9 @@ RAISED = frozenset({
     "missing_slice_key", "one_slice", "unsupported_input",
     # optional engines, raised when the extra is not installed
     "knn_unavailable", "lsi_unavailable",
+    # spatial verbs, links and method dispatch (ADR 0013)
+    "unknown_method", "invalid_parameter", "missing_link",
+    "ambiguous_link", "link_key_exists", "stale_link",
 })
 
 # The whole contract the constructor enforces. There is no second list: a code

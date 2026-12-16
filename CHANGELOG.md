@@ -7,6 +7,26 @@
 
 ### Added
 
+- **用户层四动词与 Spatial Link**（`verbs.py`、`_links.py`、`_methods.py`、`_resolve.py`、
+  `_staging.py`，ADR 0013）：`statools.link` / `domain` / `align` / `dynamics` 接收
+  AnnData-like 对象，在 `uns['statools']['links']` 登记并解析 spatial Link，经只读暂存代理
+  运行原有 14 个方法实现，按 `<role>_<method>` 提交角色结果并清理旧键；运行记录新增
+  `verb` / `method` / `resolution` / `output_keys`。14/14 方法完成 `MethodSpec` 注册；
+  `stacame` / `stamo` / `stalocator` 在 verb 中接受 `对象名 -> AnnData-like` mapping 并逐对象
+  写回；`stacame` / `stamo` 可分别在不同 Link 半径上运行。公开说明见 `docs/verbs.md`，
+  schema 由 `python -m statools schema` 的 `verbs` 段给出。
+- **其余 Link 类型、预计算 CSR 消费与动词 CLI**：`st.link` 现在支持 `species`（`homolog_map`）
+  与 `modality`（`guidance`）特征关系——可登记到单个对象或一次原子写入多对象 mapping——
+  以及 `slice` / `reference` / `image` / `learned` 显式边关系（同对象 CSR/pairs 或带
+  `target_ids` + `target_object` 的跨对象 pairs）。`stacame` / `stamo` 声明
+  `MethodSpec.optional_links`：对应特征 Link 可自动提供 `homolog_map` / `guidance`，显式参数
+  优先；STAMO 的 guidance 同时接受 `source`/`target`/`weights`/`signs` 列字典。
+  `st.link(..., precompute=True)` 显式保存 CSR 与坐标内容摘要，verb 在方法调用期间通过
+  上下文把预计算边交给共享 `spatial_graph` 直接还原图，不改方法签名；坐标改变时返回
+  `stale_link`，默认几何 Link 仍不存边。`python -m statools run` 扩展支持四个动词
+  （`--method` / `--links` / `--key-added` / `--params`，`link` 用 `--link-type`）并输出
+  JSON 错误；包内加入 `py.typed` 标记。新增 `_link_store` / `_link_validate` /
+  `_link_feature` / `_link_explicit` / `_cli` 拆分模块并更新 `docs/verbs.md`。
 - **三物种 STACAME 的运行入口入库**（`tools/run_l2_stacame_three.py`）：鼠 T315 / 狨猴 T447 /
   猕猴 T36 与同源表，参数与 2026-12-07 的归档运行逐项一致（`n_domains=None`、2,000 个联合
   epoch、300 个预训练 epoch、种子 666）。此前该运行只有一份放在 `/tmp` 的临时脚本。冒烟
@@ -14,6 +34,10 @@
 
 ### Changed
 
+- **STAGATE、STAX、STAMarker、STAligner、STAVELO、STADiffuser 的半径图统一委托
+  `_links.spatial_graph`**：直接入口与 verb 用同一构造器生成同一条 `G + I` 边关系，保留各自
+  的拒绝措辞与半径类型；SEAREG 的对称归一化图不同，保持自有构图但消费 Link 的 radius。
+  agent skill 页面新增四个动词的路由说明并重新渲染（`python -m statools skill --check`）。
 - **STACAME 的同源块不再逐行重建基因集合**（`stacame.py::_blocks`）：每个同源行 × 每个
   物种都重做一次 `set(genes)`，冒烟 4,000 spot 上是 12,595 次、27.8 s；提到循环外后冒烟
   89.9 s → 61.2 s，latent 与 labels 逐位一致。

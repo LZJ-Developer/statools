@@ -21,3 +21,6 @@ htmlcov/
 # machine-local paths (never committed)
 tools/.data_root
 tools/.spatia_root
+
+# Local browser spike captures
+/spike-shots/

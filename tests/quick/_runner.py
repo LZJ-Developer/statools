@@ -66,6 +66,14 @@ MODULES = (
     "test_skill",
     "test_stavelo_host",
     "test_prep",
+    "test_capabilities",
+    "test_scene",
+    "test_scene_share",
+    "test_methods",
+    "test_resolve",
+    "test_staging",
+    "test_links",
+    "test_verbs_host",
     "test_runrecord",
     "test_state",
     "test_events",
@@ -176,7 +184,10 @@ def main(argv=None):
         if isinstance(fn, BaseException):
             failed += 1
             print(f"FAIL  {label}", flush=True)
-            traceback.print_exception(fn)
+            # The three-argument form: the one-argument form is 3.10+, and a
+            # failure reporter that raises on an older interpreter replaces
+            # the failure with a TypeError about itself.
+            traceback.print_exception(type(fn), fn, fn.__traceback__)
             continue
         try:
             fn()

@@ -91,7 +91,11 @@ class _Sampler:
         neg_epoch = max(reshard, (epoch // c.negative_refresh) * c.negative_refresh
                         if c.negative_refresh else 0)
         if (reshard, neg_epoch) == self._key:
-            return self._batches
+            # A copy: a caller that popped or sorted the list it was handed
+            # would otherwise be editing the cache, and every later epoch
+            # would draw from the damaged one. The batch dicts themselves are
+            # shared and read-only by contract.
+            return list(self._batches)
         raws = self._raws(reshard)
         seeds = np.random.SeedSequence([c.seed, 0x9E3779B9, neg_epoch]).spawn(c.shards)
         tasks = [(shard, raw, seeds[shard]) for shard, raw in enumerate(raws)

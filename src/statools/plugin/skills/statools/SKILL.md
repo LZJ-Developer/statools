@@ -118,6 +118,23 @@ every entry point.
 | In which direction do cells move across this section -- and which genes carry the flow? | `stavelo` | fits STAVelo's rate head on the spliced/unspliced layers and returns the gene-space velocity, its alpha/beta/gamma rates and the encoder bottleneck; the scvelo downstream (velocity graph, pseudotime, terminal states) is not ported |
 | Which spatial domains does this section have -- and can I get the model's latent and imputed expression from the same VAE? | `stax` | the dual-head VAE keeps a posterior over the latent, reports both the raw and mclust_R-smoothed partitions, and writes the decoder's imputation |
 
+## User-level verbs
+
+On an AnnData-like object the four verbs wrap the methods below. A verb resolves the Link, runs the method through the same implementation, and writes role-named results under `<role>_<method>`; `uns['statools']['runs'][method]` records the Link resolution and output keys. Multi-object align methods take a mapping of object name to AnnData-like (stacame/stamo by section or modality, stalocator with ref/section); each object that consumes a spatial Link registers its own with `st.link`.
+
+| Verb | What it does | Registered methods / link types |
+| --- | --- | --- |
+| `align` | Align sections, species or modalities, or map a reference, with a resolved method. | `stacame`, `staligner`, `stalocator`, `stamapper`, `stamo`, `stascan` |
+| `domain` | Identify spatial domains with a resolved method and Link, writing role-named results. | `seareg`, `stagate`, `stamarker`, `stax` |
+| `dynamics` | Run a dynamics, reconstruction, generation or spatial-pattern method on a resolved Link. | `stadiffuser`, `stage`, `stavag`, `stavelo` |
+| `link` | Register a Link descriptor on an AnnData-like object, or on a mapping. | `spatial`, `slice`, `species`, `modality`, `reference`, `image`, `learned` |
+
+```python
+import statools as st
+st.link(adata, radius=150)
+st.domain(adata, method="stagate")
+```
+
 ## Before you report a number
 
 Each of these produces a result that looks fine and is not. The full list, with

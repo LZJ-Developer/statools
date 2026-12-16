@@ -215,13 +215,20 @@ def environment(device=None) -> dict:
 def build(*, tool: str, params: dict, inputs: dict | None = None,
           outputs: dict | None = None, device=None,
           determinism: dict | None = None, model_inferred=(),
-          upstream_commit: str | None = None, status: str = "completed",
-          note: str | None = None) -> dict:
-    """Assemble a manifest. ``status`` is the run's state, never a verdict."""
+          upstream_commit: str | None = None, note: str | None = None) -> dict:
+    """Assemble a manifest.
+
+    ``status`` is fixed at ``"completed"``, and the parameter that used to set
+    it is gone. A record is written when a run finishes and never when one
+    stops, so ``"completed"`` was the only value any caller could honestly
+    pass, and the knob offered a way to write a manifest describing a run that
+    never got there -- the one thing a record must not do. The field stays: it
+    is in ``statools.run/1`` and a reader checks it.
+    """
     m = {
         "schema": SCHEMA,
         "tool": tool,
-        "status": status,
+        "status": "completed",
         "params": _plain(_ruled(tool, params)),
         "inputs": _plain(inputs or {}),
         "outputs": _plain(outputs or {}),

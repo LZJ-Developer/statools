@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _methods
 from statools import _runrecord as _record
 from statools._numeric import require_finite
 from statools._registry import tool
@@ -51,6 +52,19 @@ from statools.stascan._weights import _default_weights, _weights_path
 from statools.stascan._write import _write
 
 RESULT = StascanResult
+
+METHOD = _methods.MethodSpec(
+    verb="align",
+    method="stascan",
+    link_inputs={"spatial": {"spatial_key": "source.key"}},
+    result_roles={
+        "label": ("obs", "stascan_label", False),
+        "class": ("obs", "stascan_class", False),
+        "probabilities": ("obsm", "STASCAN_probabilities", False),
+        "summary": ("uns", "STASCAN_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 __all__ = [
     "OPTIONAL_WRITES",

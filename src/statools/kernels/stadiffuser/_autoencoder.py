@@ -293,9 +293,15 @@ class Autoencoder(_AEBuild, _AEForward, _AEBackward):
         for name, b in self.graph.b.items():
             if self.dev.names.get(name) is b:
                 del self.dev.names[name]
-        for b in self.b.values():
-            if id(b) not in keep:
-                b.destroy()
+        # The bind-group pool pins the wrappers this model is about to
+        # destroy -- ``keep`` in ``Device._bind`` exists precisely so a cached
+        # bind group never outlives its buffers. ``stamo/_train.py`` drops
+        # those entries per step; this path did not, so a batched run added a
+        # pool entry per batch and kept it for the rest of the process.
+        doomed = [b for b in self.b.values() if id(b) not in keep]
+        self.dev.forget(doomed)
+        for b in doomed:
+            b.destroy()
         self.b.clear()
 
     def stats(self):

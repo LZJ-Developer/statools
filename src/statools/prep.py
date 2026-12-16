@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from statools._scene import Scene
 from statools.errors import ToolError
 
 TARGET_SUM = 1e4
@@ -342,7 +343,9 @@ def prepare(
 
     ``data`` is either an AnnData-like object (``.X`` or ``.layers['counts']``,
     ``.obs_names``, ``.var_names``, coordinates in ``.obsm[spatial_key]``) or a
-    dict with ``x`` (n x G counts) and optionally ``coords`` (n x 2).
+    dict with ``x`` (n x G counts) and optionally ``coords`` (n x 2). A
+    ``Scene`` holding exactly one of those is read through its table; the
+    container decides *where* the rows are, never *what* they hold.
 
     The returned arrays are all on the input's rows. That is the whole point of
     this function: the caller never sees a reordered or partially-filled
@@ -377,6 +380,10 @@ def prepare(
 
 def _unpack(data, spatial_key):
     """``(counts, coords_or_None, gene_labels)`` from either input form."""
+    if isinstance(data, Scene):
+        # The tool reads the table's arrays, not the container; a Scene with
+        # several tables is refused by ``Scene.table`` rather than guessed at.
+        data = data.table.data
     if isinstance(data, dict):
         if "x" not in data:
             raise ToolError(
@@ -399,7 +406,7 @@ def _unpack(data, spatial_key):
         coords = None
         obsm = getattr(data, "obsm", None)
         if obsm is not None and spatial_key in obsm:
-            coords = np.asarray(obsm[spatial_key], np.float64)[:, :2]
+            coords = np.asarray(obsm[spatial_key], np.float64)
         var = getattr(data, "var_names", None)
         genes = np.arange(x.shape[1]) if var is None else np.asarray(var, str)
     if x.ndim != 2:

@@ -37,6 +37,7 @@ Decision 写规则，Verification 写可执行的验收方式。
 | [0009](0009-ai-optimization-methodology.md) | AI 优化方法论：先定位瓶颈，再改数据流 | 非本次打包审计；整理自 [`优化.md`](优化.md) | proposed |
 | [0010](0010-stamo-step-cost.md) | STAMO 训练步的时间预算与三条改动 | 按 0009 的流程对教程规模做的一次 profile；419 → 206 ms/步 | proposed |
 | [0011](0011-layer-direction.md) | 依赖只有一个方向：工具不 import 工具 | 2026-11-30 的 import 图审计；`tests/quick/test_layering.py` 断言方向 | proposed |
+| [0012](0012-tutorials-as-four-verbs.md) | 教程以四个动词为主线，用真实数据讲完整工作流 | 非打包审计；安装、真实数据发布、教程结构、对外定位与验证 | proposed |
 
 ADR 0001 是本次审计前已有的 API 设计记录，编号保留；打包与发布审计从 0002 开始。
 ADR 0009 把 `优化.md` 的原始笔记抽象成可执行的优化流程，不改变 0002–0008 的发布优先级。

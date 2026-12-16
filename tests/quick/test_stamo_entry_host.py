@@ -510,3 +510,25 @@ if __name__ == "__main__":  # standalone until _runner.py registers it
                 print(f"ok    {name}")
     print(f"\n{'FAIL' if failed else 'PASS'}")
     sys.exit(1 if failed else 0)
+
+
+def test_guidance_column_dict_matches_edge_sequence_and_defaults():
+    mods = _mods(g=3)
+    rows = [("RNA:0", "CT:0", 2.0, -1), ("RNA:1", "CT:2", 0.5, 1)]
+    by_rows = _build_guidance(rows, mods)
+    by_cols = _build_guidance({
+        "source": ["RNA:0", "RNA:1"], "target": ["CT:0", "CT:2"],
+        "weights": [2.0, 0.5], "signs": [-1, 1]}, mods)
+    assert np.array_equal(by_rows["eidx"], by_cols["eidx"])
+    assert np.allclose(by_rows["ewt"], by_cols["ewt"])
+    assert np.allclose(by_rows["esgn"], by_cols["esgn"])
+    default = _build_guidance({"source": ["RNA:0"], "target": ["CT:0"]}, mods)
+    assert default["info"]["cross_edges"] == 1
+    assert default["info"]["self_loops"] == 6
+    try:
+        _build_guidance({"source": ["RNA:0", "RNA:1"],
+                         "target": ["CT:0"]}, mods)
+    except ToolError as exc:
+        assert exc.code == "invalid_data_type"
+    else:
+        raise AssertionError("mismatched guidance columns should be refused")

@@ -124,3 +124,11 @@ def test_the_wheel_needs_only_its_declared_dependencies():
         f"runtime dependencies are {sorted(names)}; the port's claim is a "
         "small wheel. Put anything else behind an extra."
     )
+
+
+def test_py_typed_marker_is_shipped_with_the_package():
+    from pathlib import Path
+
+    import statools
+
+    assert (Path(statools.__file__).parent / "py.typed").is_file()

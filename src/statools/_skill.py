@@ -39,7 +39,7 @@ import re
 from pathlib import Path
 
 from statools._cards import SECTIONS
-from statools._registry import TOOLS
+from statools._registry import TOOLS, VERBS
 
 # The tutorial recipes ship inside the package: a user who installs the wheel
 # has no repository, and the call sequence is method knowledge, not project
@@ -426,6 +426,42 @@ def _card_block(spec: dict) -> str:
             + f"({card['fidelity']['evidence']}).\n")
 
 
+def _verb_block() -> str:
+    """Route to the four user-level verbs, from the verb registry.
+
+    The method list and link types are read from the registries, so a newly
+    wired method appears here on the next render without a second table.
+    """
+    from statools import _links, _methods
+
+    lines = [
+        "\n## User-level verbs\n\n",
+        ("On an AnnData-like object the four verbs wrap the methods below. "
+         "A verb resolves the Link, runs the method through the same "
+         "implementation, and writes role-named results under "
+         "`<role>_<method>`; `uns['statools']['runs'][method]` records the "
+         "Link resolution and output keys. Multi-object align methods take a "
+         "mapping of object name to AnnData-like (stacame/stamo by section or "
+         "modality, stalocator with ref/section); each object that consumes a "
+         "spatial Link registers its own with `st.link`.\n\n"),
+        "| Verb | What it does | Registered methods / link types |\n",
+        "| --- | --- | --- |\n",
+    ]
+    for vid in sorted(VERBS):
+        spec = VERBS[vid]
+        if vid == "link":
+            right = ", ".join(f"`{k}`" for k in _links.SUPPORTED_LINK_TYPES)
+        else:
+            ids = _methods.methods_for(vid)
+            right = ", ".join(f"`{m}`" for m in ids) or "(none registered yet)"
+        lines.append(f"| `{vid}` | {_cell(spec['summary'])} | {right} |\n")
+    lines.append(
+        "\n```python\nimport statools as st\n"
+        "st.link(adata, radius=150)\n"
+        "st.domain(adata, method=\"stagate\")\n```\n")
+    return "".join(lines)
+
+
 def render_skill() -> dict[str, str]:
     """Every file of the plugin, keyed by its path under the plugin root.
 
@@ -440,8 +476,8 @@ def render_skill() -> dict[str, str]:
         f"- [{tid}](references/{tid}.md) -- {TOOLS[tid]['card']['why']}"
         for tid in sorted(TOOLS))
     files = {MANIFEST: _manifest(),
-             f"{SKILL_DIR}/SKILL.md": HEADER + rows + "\n" + PITFALLS
-             + FOOTER.format(
+             f"{SKILL_DIR}/SKILL.md": HEADER + rows + "\n" + _verb_block()
+             + PITFALLS + FOOTER.format(
                  registered=", ".join(f"`{t}`" for t in sorted(TOOLS)),
                  pages=pages)}
     for tid in sorted(TOOLS):

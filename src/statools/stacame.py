@@ -25,7 +25,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph, _state
+from statools import _clustering, _graph, _methods, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -65,6 +65,19 @@ WRITES = {
 OPTIONAL_WRITES = {}
 
 RESULT = StacameResult
+
+METHOD = _methods.MethodSpec(
+    verb="align",
+    method="stacame",
+    link_inputs={"spatial": {"spatial_key": "source.key",
+                              "radius": "params.radius"}},
+    optional_links={"species": {"homolog_map": "params.homolog_map"}},
+    result_roles={
+        "domain": ("obs", "stacame_domain", False),
+        "embedding": ("obsm", "X_stacame", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 
 @tool

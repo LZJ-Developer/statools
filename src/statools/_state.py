@@ -71,7 +71,8 @@ def _digests(value) -> set[str]:
 SLOTS = ("obsm", "obs", "uns", "layers", "obsp")
 
 
-def publish(obj, tool, provenance, *, writes=None, optional=None):
+def publish(obj, tool, provenance, *, writes=None, optional=None,
+            cleanup=None):
     """Publish ``provenance`` on ``obj``, using the tool's own ``WRITES`` table.
 
     ``writes`` is the module's ``WRITES`` constant -- the same table
@@ -84,22 +85,47 @@ def publish(obj, tool, provenance, *, writes=None, optional=None):
 
     The stale sweep removes tool-named keys the declaration does not list, in
     all five slots. Returns ``obj`` so a caller can ``return publish(...)``.
+
+    ``cleanup`` is the facade's explicit ``(slot, key)`` removal list. When it
+    is passed, the method-named sweep is skipped: the facade writes role keys
+    such as ``domain_stagate`` that do not name a raw tool key, and must never
+    sweep the direct entry's raw keys on the same object.
     """
-    declared = {slot: set((writes or {}).get(slot, ())) for slot in SLOTS}
-    allowed = {slot: set((optional or {}).get(slot, ())) for slot in SLOTS}
-    for slot in SLOTS:
-        mapping = getattr(obj, slot, None)
-        if mapping is None:
-            continue
-        for key in [k for k in mapping if _mine(k, tool.lower())]:
-            if key not in declared[slot]:
+    if cleanup is None:
+        declared = {slot: set((writes or {}).get(slot, ())) for slot in SLOTS}
+        allowed = {slot: set((optional or {}).get(slot, ())) for slot in SLOTS}
+        # Verify every slot before sweeping any. Interleaving the two made the
+        # completeness check a post-mortem rather than a guard: a slot that was
+        # swept before the slot that was missing kept the deletion, so a refused
+        # publish left the object with the previous run's keys gone and
+        # ``uns['statools']`` still carrying the previous run's record -- a
+        # provenance naming outputs the object no longer has.
+        for slot in SLOTS:
+            mapping = getattr(obj, slot, None)
+            if mapping is None:
+                continue
+            missing = declared[slot] - allowed[slot] - set(mapping)
+            if missing:
+                raise RuntimeError(
+                    f"{tool}: WRITES declares {slot}{sorted(missing)}, which the "
+                    "run did not write; the declaration and the write site "
+                    "disagree (declare it under `optional` if it is conditional)")
+        for slot in SLOTS:
+            mapping = getattr(obj, slot, None)
+            if mapping is None:
+                continue
+            for key in [k for k in mapping if _mine(k, tool.lower())]:
+                if key not in declared[slot]:
+                    del mapping[key]
+    else:
+        for slot, key in cleanup:
+            mapping = getattr(obj, slot, None)
+            if mapping is None:
+                continue
+            try:
                 del mapping[key]
-        missing = declared[slot] - allowed[slot] - set(mapping)
-        if missing:
-            raise RuntimeError(
-                f"{tool}: WRITES declares {slot}{sorted(missing)}, which the "
-                "run did not write; the declaration and the write site "
-                "disagree (declare it under `optional` if it is conditional)")
+            except KeyError:
+                pass
 
     record = provenance.get("record")
     previous = obj.uns.get("statools")
@@ -130,8 +156,14 @@ def publish(obj, tool, provenance, *, writes=None, optional=None):
         # run's hash referred to the manifest this object no longer carries.
         # Drop exactly those pointers, so a chain never resolves to nothing --
         # the alternative is a hash nobody can look up, which reads as a link.
+        # Only a *different* record orphans the pointers that named the old
+        # one. A re-run that produced the same manifest is the idempotent
+        # case -- an agent retrying after a timeout -- and dropping the
+        # pointers there cut every downstream run's ancestry off on the
+        # second identical run, with nothing to put it back: the object ended
+        # in a different state after two identical runs than after one.
         replaced = fingerprint(runs[tool]) if tool in runs else None
-        if replaced is not None:
+        if replaced is not None and replaced != fingerprint(record):
             for other_id, other in runs.items():
                 up = other.get("upstream_runs") if isinstance(other, dict) else None
                 if up and up.get(tool) == replaced:
@@ -151,5 +183,12 @@ def publish(obj, tool, provenance, *, writes=None, optional=None):
     published = dict(provenance)
     if runs:
         published["runs"] = runs
+    # Links live beside the run history in ``uns['statools']``. A tool run
+    # must not erase the links another call registered on this object, so
+    # preserve them unless the provenance explicitly carries a new table.
+    if "links" not in published and isinstance(previous, dict):
+        links = previous.get("links")
+        if links is not None:
+            published["links"] = links
     obj.uns["statools"] = published
     return obj

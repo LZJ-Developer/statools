@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _methods
 from statools._registry import tool
 from statools._schema import Param
 from statools.stamapper._contract import (
@@ -55,6 +56,19 @@ from statools.stamapper._write import _write
 __all__ = ["OPTIONAL_WRITES", "RESULT", "WRITES", "StamapperResult", "stamapper"]
 
 RESULT = StamapperResult
+
+METHOD = _methods.MethodSpec(
+    verb="align",
+    method="stamapper",
+    link_inputs={"spatial": {"spatial_key": "source.key"}},
+    result_roles={
+        "prediction": ("obs", "celltype_pred", False),
+        "probabilities": ("obsm", "STAMAPPER", False),
+        "classes": ("uns", "STAMAPPER_classes", False),
+        "summary": ("uns", "STAMAPPER_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 
 @tool

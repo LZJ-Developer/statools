@@ -26,7 +26,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering, _graph, _state
+from statools import _clustering, _graph, _links, _methods, _state
 from statools import _runrecord as _record
 from statools import prep as _prep
 from statools._registry import tool
@@ -79,6 +79,19 @@ OPTIONAL_WRITES: dict = {}
 
 Result = StagateResult   # the name the API checks import
 RESULT = StagateResult
+
+METHOD = _methods.MethodSpec(
+    verb="domain",
+    method="stagate",
+    link_inputs={"spatial": {"spatial_key": "source.key",
+                              "radius": "params.radius"}},
+    result_roles={
+        "domain": ("obs", "domain", False),
+        "embedding": ("obsm", "STAGATE", False),
+        "denoised": ("layers", "STAGATE_ReX", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 
 def _params_record(spatial_key, n_domains, radius_used, p50, n_epochs, n_hvg,
@@ -469,29 +482,14 @@ def _prepare(x, n_hvg, flavor):
 
 # ---------------------------------------------------------------- graph
 def _radius_graph(coords, radius):
-    """Build and validate the graph, or raise ``empty_graph`` with a radius.
+    """Build the shared spatial graph, or raise ``empty_graph`` with a radius.
 
     The retry value is the point of the error: it is measured on this slice by
     actually building the graph at candidate radii, not copied from a constant.
+    The implementation lives in ``_links.spatial_graph`` so a Spatial Link and
+    STAX construct the same relation from the same coordinates and parameters.
     """
-    n = coords.shape[0]
-    src, dst, total = _graph.radius_edges(coords, radius)
-    if src is None:
-        overflow = total
-        return _graph.refuse_graph(coords, radius, float(overflow) / n, True,
-                                   overflow)
-
-    degree = np.bincount(src, minlength=n)
-    median_degree = float(np.median(degree))
-    if total == 0 or not (2 <= median_degree <= 30):
-        return _graph.refuse_graph(coords, radius, median_degree, False, total)
-
-    # The upstream Data object is G + I: a spot always attends to itself, so a
-    # spot whose only evidence is its own expression still has a definition.
-    loops = np.arange(n, dtype=np.uint32)
-    src = np.concatenate([src, loops])
-    dst = np.concatenate([dst, loops])
-    return src, dst, degree, median_degree
+    return _links.spatial_graph(coords, {"radius": radius})
 
 
 # ---------------------------------------------------------------- model

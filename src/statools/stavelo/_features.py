@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from statools import _graph
+from statools import _links
 from statools.errors import ToolError
 
 
@@ -175,19 +175,4 @@ def _build_graph(coords, radius):
     ``Transfer_pytorch_Data`` adds ``G + I`` for message passing; the degree
     statistics are computed before them, so they describe real neighbours.
     """
-    n = coords.shape[0]
-    src, dst, total = _graph.radius_edges(coords, radius)
-    if src is None:
-        return _graph.refuse_graph(coords, radius, float(total) / n, True, total,
-                                   retry_cast=float)
-
-    degree = np.bincount(src, minlength=n)
-    median_degree = float(np.median(degree))
-    if total == 0 or not (2 <= median_degree <= 30):
-        return _graph.refuse_graph(coords, radius, median_degree, False, total,
-                                   retry_cast=float)
-
-    loops = np.arange(n, dtype=np.uint32)
-    src = np.concatenate([src, loops])
-    dst = np.concatenate([dst, loops])
-    return src, dst, degree, median_degree
+    return _links.spatial_graph(coords, {"radius": radius}, retry_cast=float)

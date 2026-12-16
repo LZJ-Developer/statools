@@ -59,6 +59,12 @@ log1p 计数 vs 教程的 LSI、域用 mclust EEE vs tied GMM、早停落在 225
 
 运行命令、数据来源和每个数的复算口径在 [验收记录](docs/acceptance.md)。
 
+STAGATE 是第一个被产品调用的入口：`spatia` 的 stagate 卡在 `SPATIA_STAGATE_ENGINE=statools`
+下调用 `statools.stagate`，同一输入（DLPFC 151673，1 000 epochs）与作者实现的划分
+**ARI 0.9278**，端口 run record 随 `result.h5ad` 的 `uns['statools']` 落盘。这条接缝上查出
+的硬约束（`requires-python>=3.11`、anndata 0.13→0.11 的写入方、按工具解释器）记在
+`spatia/docs/decisions.md` 的 2026-12-12 条目。
+
 ## 速度（已测到哪一步）
 
 主表回答"对不对"，这一节回答"贵不贵"。只有同卡、同数据的配对才写成对比；没有配对的只列端口
@@ -136,6 +142,9 @@ STAGATE 行仍是同形状单 epoch 的 kernel 对拍，两处不互相引用。
 | SEAREG 调控读数 | 2026-11-29 补齐：每次运行都导出传播后的 peak 表与逐域余弦对比（`peak_activity` / `uns['seareg_peaks']`），`uns['seareg_motif']` 仍是 motif 那一栏；`seareg_regulatory` 提供 distal 选择（`take_distal`，按对比取可用峰的前 10%，可用性来自注释文件）与区间门（`interval_support`，≥50 bp 且 ≥10% 长度）。DNA 图的 `rd` 按上游语义只缩放 peak 分支 | P2G → motif→TF → PWM → RNA 证据链没有移植：它吃外部的 TF 结合与 PWM 表，本包不带这些表，也不该假装有 | 论文里 SEAREG 调控那一栏（distal 部分已可做） |
 | 轻量 CI 契约 | 2026-12-09 核对：`./scripts/ci_local.sh` 的默认层已按 glob 跑全部 14 个 `check_*_api.py`（缺文件即失败，不再静默跳过），`--full` 追加 `tests.check_all --strict` 的 L0 差分 | 本机没有 CI，这份脚本就是信号；skip 的契约只计数并明确写「不是发布通过」，不阻断 | 无阻塞 |
 | 三物种 STACAME 入口 | 2026-12-07 端到端跑通（鼠 4,540 / 狨猴 28,566 / 猕猴 28,499 spots，同源 2,000 基因、MNN 5,298 对）：24:26 墙钟、`runtime_s` 1,459.6，其中 98% 是 CPU 时间，峰值内存 41.3 GB；三个物种 `n_domains_resolved` 都是 **false**。入口 2026-12-09 入库 `tools/run_l2_stacame_three.py`（此前只存在于 /tmp），三种物种与 `n_domains=None` 的 BIC 路径都冒烟跑通 | 三个物种的 BIC 最优 G 都落在范围上缘 12，按规则记为未分辨并沿用 —— 12 是范围上限、不是选出来的答案。2026-12-09 用保存的联合 latent 把网格扫到 4..24 验证：鼠 23（比 24 只高 55.3，且曲线一路上升，不算稳健内点）、狨猴 24、猕猴 24（仍在上缘，边际 6,147 / 2,642）；BIC 随 G 单调变好，扩大范围只是把截断点后移，所以「扩大 SWEEP」不构成域数的解。SWEEP 是 stagate/seareg/stamarker/stacame 共用的模块常量，改它等于改四处的记录规则，属可比性决定（未改）。host 两处热点已量化：`stacame.py` 的同源块每行重建 `set(genes)`（2026-12-09 提到循环外，profile 省 27.8 s，占该冒烟约 30%）；`_hcvvv.linkage_vvv` 的 (2n−1)² float64 合并代价表在 n=28,566 时 26.1 GB，是 41.3 GB 峰值的主因（写进模块 docstring；换写法会改所有工具的 mclust 初值，未动）。Fig 5 若沿用此结果必须写明「域数=12 为声明上限、BIC 未分辨」 | 论文 Fig 5 的三物种那一栏 |
+
+| 数据对象：Scene / Frame / Table / Points / Affine | 2026-12-12 落地 S1–S4（`_scene.py` + `_xform.py` + `_capabilities.py`，只用 numpy 的 dataclass）。S1：`Scene.wrap` 把现有对象包成单表单帧，属性读转发给表，`prep._unpack` 认它、`_state.publish` 照旧写进表的 `uns`，14 条入口行为不变。S2：`Points`（实例集）+ `Table.region/instance`（按 id 绑定）+ `Scene.aggregate`（跨表按实例 id 联接）；划分是表上的可寻址类别（按实例 id 作用于其他表），不加第二份数据。S3：`Frame.xform`（`Affine` 3×3）沿父链合成，`Scene.points` 可查任意帧，`aggregate` 的坐标一律在 common 帧；成环、缺变换、无根在构造期拒绝。S4：`Card.capabilities`（独立字段，先声明 stagate 的 counts/coords 与 `min_instances=100`）+ `scene_capabilities`（按内容判）+ `answerable` 三态（ok / missing / too_small，按表判）。**14 个工具全部声明**；派生已覆盖 counts / coords / velocity_layers / paired_modalities，labels / peaks / image / homologs / same_frame 无派生，对应行标 `unverifiable`；地址由 schema 透出、不进 `Result`，`Scene.wrap` 必须显式给表名。`tests.quick` 全绿（479 项） | `shared_vars` 等词汇表缺口见 `_capabilities.GAPS`；卡片 `requires` 有约 18 处与代码不符（调查结论，未改），见 `spatia/docs/decisions.md` 同日条目；`answerable` 暂不进渲染页面；S3 的工具侧接线要等第一个真正产出帧变换的工具（十四件工具都不估计变换）。决策与理由在 `spatia/docs/adr/0006-spatialdata-model-and-agent-interface.md`；本仓库只实现判据，不依赖 `spatialdata`、不做 `from_sdata` | 论文 Fig 3（Agentic ready）那一栏 |
+| 用户层四动词与 Spatial Link | 2026-12-15 落地 `st.link` / `st.domain` / `st.align` / `st.dynamics`（ADR 0013）：14/14 方法声明 `MethodSpec` 并接入 spatial Link，结果按 `<role>_<method>` 写回、按角色清理，记录含 `resolution` / `output_keys`；`stacame` / `stamo` / `stalocator` 支持多对象 mapping 与逐对象暂存提交；半径图构造委托共享 `_links.spatial_graph`。2026-12-15 补齐剩余项：七种 Link 类型（`spatial` / `slice` / `species` / `modality` / `reference` / `image` / `learned`）均可登记、校验并随 h5ad 往返；`species` / `modality` Link 分别作为 `stacame` 的 `homolog_map` / `stamo` 的 `guidance` 可选输入（显式参数优先），STAMO 的 guidance 同时接受列字典；`st.link(..., precompute=True)` 可选保存 CSR + 坐标摘要，verb 通过上下文内钩子让 `spatial_graph` 直接消费，`tests.check_verbs` 用禁用 `radius_edges` 验证不重建；`python -m statools run` 支持四个动词（`--method` / `--links` / `--key-added` / `--params`）；包内加入 `py.typed` 标记；`tests.quick` 582 项、`check_verbs` / `check_verbs_methods` / `check_verbs_multi` / `check_publish` / 全部 `check_*_api` 通过 | `slice` / `reference` / `image` / `learned` 已有登记/校验/`edges_for` 读取，尚无内建方法直接消费；几何 Link 默认仍只存描述符，预计算 CSR 为显式 opt-in；verb 的 CLI 只支持单对象 AnnData，多对象 mapping 留在 Python API；`py.typed` 尚无 mypy/类型检查 CI 门禁 | spatia 用户层与论文系统抽象那一栏 |
 
 14 条入口现在都构造 `uns['statools']['record']`（`seareg` / `stacame` / `stalocator`
 于 2026-11-29 补齐），就地跑与 CLI 都能写出 `run.manifest.json`。

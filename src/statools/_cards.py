@@ -29,6 +29,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from statools._capabilities import CAPABILITIES
+
 
 @dataclass(frozen=True)
 class Fidelity:
@@ -65,6 +67,29 @@ class Card:
     # (what the input must carry, the refusal code that says so or None when
     # nothing enforces it). A caller can check these before spending a fit.
     requires: tuple[tuple[str, str | None], ...] = ()
+    # The data capabilities this tool needs, in the vocabulary of
+    # ``_capabilities.CAPABILITIES``. Declared per tool, not per ``requires``
+    # row: a row is prose about one input, and seven tools need three
+    # capabilities across two rows -- a row cannot carry them one-to-one.
+    capabilities: tuple[str, ...] = ()
+    # The smallest input this tool will run on, in instances (spots, cells).
+    # ``answerable`` reports ``too_small`` from this; None means the tool has
+    # no such precondition, not that the number is unknown.
+    min_instances: int | None = None
+
+    def __post_init__(self):
+        if isinstance(self.fails_as, str) or not all(
+                isinstance(line, str) for line in self.fails_as):
+            raise TypeError(
+                "fails_as must be a tuple of sentences; a single sentence needs "
+                'a trailing comma: fails_as=("...",)')
+        unknown = set(self.capabilities) - CAPABILITIES
+        if unknown:
+            raise ValueError(
+                f"unknown capability {sorted(unknown)}; the vocabulary is "
+                f"{sorted(CAPABILITIES)} (add the token to _capabilities first)")
+        if self.min_instances is not None and self.min_instances < 1:
+            raise ValueError(f"min_instances must be positive, got {self.min_instances}")
 
     def as_dict(self, not_for=()) -> dict:
         return {"question": self.question, "why": self.why,
@@ -74,7 +99,9 @@ class Card:
                              "note": self.fidelity.note,
                              "evidence": self.fidelity.evidence},
                 "requires": [{"needs": text, "refused_as": code}
-                             for text, code in self.requires]}
+                             for text, code in self.requires],
+                "capabilities": list(self.capabilities),
+                "min_instances": self.min_instances}
 
 
 SECTIONS = ("Use when", "Not for", "Writes", "Example")
@@ -127,6 +154,8 @@ CARDS: dict[str, Card] = {
             ("raw counts in X, with no negative or missing values", "invalid_data_type"),
             ("spot coordinates in obsm['spatial'], or a dict with 'coords'", "missing_spatial"),
         ),
+        capabilities=("counts", "coords"),
+        min_instances=100,
     ),
     "seareg": Card(
         question=("Which domains does this spatial-ATAC (or CUT&Tag) section "
@@ -148,14 +177,16 @@ CARDS: dict[str, Card] = {
             ("a spot x peak matrix: binned fragments are not peaks", "invalid_data_type"),
             ("coordinates for the spatial graph", "missing_spatial"),
         ),
+        capabilities=("counts", "coords", "peaks"),
+        min_instances=100,
     ),
     "stacame": Card(
         question=("Which region of this slice corresponds to that region of a "
                   "slice from another species?"),
         why=("aligns sections across species and reports the correspondence it "
              "found, with its own confidence"),
-        fails_as=("an ARI that reflects the homolog map rather than the "
-                  "alignment; the record separates requested from used pairs"),
+        fails_as=(("an ARI that reflects the homolog map rather than the "
+                   "alignment; the record separates requested from used pairs"),),
         cost=("GPU; 108 ms/epoch at 21,986 spots x 200/500 PCA; the MERFISH "
                   "tutorial (1,500 epochs) about 60 s per seed (RTX 5090)"),
         fidelity=Fidelity(
@@ -167,6 +198,7 @@ CARDS: dict[str, Card] = {
             ("two sections plus a homolog map", "incompatible_experiment"),
             ("enough homologs to build the joint block", "too_few_shared_genes"),
         ),
+        capabilities=("counts", "coords", "homologs"),
     ),
     "stalocator": Card(
         question=("Where can I trust a label column from this reference slice "
@@ -188,6 +220,8 @@ CARDS: dict[str, Card] = {
             ("at least 100 spots in the section", "too_few_spots"),
             ("a reference and a section on one coordinate frame", "coordinate_frame_mismatch"),
         ),
+        capabilities=("counts", "coords"),
+        min_instances=100,
     ),
     "stamapper": Card(
         question=("Which cell type is each spot of this section, according to "
@@ -210,6 +244,8 @@ CARDS: dict[str, Card] = {
             ("a reference with a class column", "missing_labels_key"),
             ("a reference and a section that share genes", "too_few_shared_genes"),
         ),
+        capabilities=("counts", "coords", "labels"),
+        min_instances=100,
     ),
     "stax": Card(
         question=("Which spatial domains does this section have -- and can I get "
@@ -217,8 +253,8 @@ CARDS: dict[str, Card] = {
         why=("the dual-head VAE keeps a posterior over the latent, reports both "
              "the raw and mclust_R-smoothed partitions, and writes the "
              "decoder's imputation"),
-        fails_as=("raw ARI quoted as the tutorial's: smoothing adds about 0.027 "
-                  "(0.5143 -> 0.5407)"),
+        fails_as=(("raw ARI quoted as the tutorial's: smoothing adds about 0.027 "
+                   "(0.5143 -> 0.5407)"),),
         cost=("GPU; 18.9 ms/epoch at 3,639 spots x 5,000 genes (RTX 5090); the "
                   "tutorial runs 300 epochs per slice"),
         fidelity=Fidelity(
@@ -230,6 +266,8 @@ CARDS: dict[str, Card] = {
             ("raw counts and coordinates for every section in the series", "missing_spatial"),
             ("sections that share a gene vocabulary", "invalid_experiment"),
         ),
+        capabilities=("counts", "coords"),
+        min_instances=100,
     ),
     "stamarker": Card(
         question=("Which spatial domains does this section have -- and which "
@@ -253,6 +291,8 @@ CARDS: dict[str, Card] = {
             ("raw counts and coordinates", "missing_spatial"),
             ("n_domains passed explicitly: the members and the consensus cut at one k", None),
         ),
+        capabilities=("counts", "coords"),
+        min_instances=100,
     ),
     "staligner": Card(
         question=("Do two or more sections of the same tissue share the same "
@@ -260,8 +300,8 @@ CARDS: dict[str, Card] = {
         why=("puts every section into one latent and cuts one joint partition, "
              "so a domain label means the same region in each section, and "
              "reports the per-section counts"),
-        fails_as=("one latent quoted with two clusterers: 0.3241 under k-means, "
-                  "0.6080 under mclust EEE"),
+        fails_as=(("one latent quoted with two clusterers: 0.3241 under k-means, "
+                   "0.6080 under mclust EEE"),),
         cost=("GPU; 14,364 spots x 1,000 epochs take 90.0 s (RTX 5090)"),
         fidelity=Fidelity(
             "close",
@@ -271,14 +311,16 @@ CARDS: dict[str, Card] = {
             ("two or more sections of the same tissue", "invalid_experiment"),
             ("a gene vocabulary the sections share", "too_few_shared_genes"),
         ),
+        capabilities=("counts", "coords", "labels"),
+        min_instances=100,
     ),
     "stage": Card(
         question=("Given spot coordinates, can I recover an expression profile "
                   "at them -- or at coordinates that were never measured?"),
         why=("returns decoder(coords) and the encoder round trip, with the "
              "held-out half and the latent error reported separately"),
-        fails_as=("a per-gene correlation with no ceiling: PCA(32) on the same "
-                  "matrix gives 0.132"),
+        fails_as=(("a per-gene correlation with no ceiling: PCA(32) on the same "
+                   "matrix gives 0.132"),),
         cost=("GPU; 6.05 ms/step at 512 spots x 3,000 genes (RTX 5090); the "
                   "tutorial's 40,000 steps are about 242 s"),
         fidelity=Fidelity(
@@ -290,6 +332,8 @@ CARDS: dict[str, Card] = {
             ("counts at the coordinates it trains on", "invalid_data_type"),
             ("coordinates under obsm, or a dict with 'coords'", "missing_spatial"),
         ),
+        capabilities=("counts", "coords"),
+        min_instances=100,
     ),
     "stadiffuser": Card(
         question=("How do I simulate a fresh slice of this tissue at the same "
@@ -297,9 +341,9 @@ CARDS: dict[str, Card] = {
         why=("returns a sampled latent and its decoded expression, next to the "
              "autoencoder's latent and reconstruction; the sample is a fresh "
              "draw, not a denoised copy"),
-        fails_as=("an autoencoder read out at 30 epochs (per-gene Pearson "
-                  "0.005) is still falling; the loss at the readout epoch says "
-                  "so"),
+        fails_as=(("an autoencoder read out at 30 epochs (per-gene Pearson "
+                   "0.005) is still falling; the loss at the readout epoch says "
+                   "so"),),
         cost=("GPU; 30 autoencoder epochs + 100 denoiser steps + sampling take "
                   "218.7 s at 3,431 spots (RTX 5090)"),
         fidelity=Fidelity(
@@ -311,6 +355,8 @@ CARDS: dict[str, Card] = {
             ("raw counts", "invalid_data_type"),
             ("coordinates", "missing_spatial"),
         ),
+        capabilities=("counts", "coords"),
+        min_instances=100,
     ),
     "stascan": Card(
         question=("What cell type is each spot of this H&E-stained section, "
@@ -329,6 +375,8 @@ CARDS: dict[str, Card] = {
             ("an image directory and a prior labelling", "missing_prior"),
             ("coordinates for the spots the image covers", "missing_spatial"),
         ),
+        capabilities=("coords", "labels", "image"),
+        min_instances=100,
     ),
     "stavag": Card(
         question=("Which genes vary along a spatial axis of this section -- and "
@@ -337,8 +385,8 @@ CARDS: dict[str, Card] = {
              "fits one boosted regressor per spatial or temporal axis, reports "
              "each axis's gain-ranked genes against a null, and cuts a "
              "correlation linkage into modules"),
-        fails_as=("modules that shift when the DVG union shifts; quote the rule "
-                  "that selected the genes"),
+        fails_as=(("modules that shift when the DVG union shifts; quote the rule "
+                   "that selected the genes"),),
         cost=("CPU (LightGBM); tutorial Case I, 666 spots x 17,138 genes, "
                   "17.6 s"),
         fidelity=Fidelity(
@@ -350,6 +398,8 @@ CARDS: dict[str, Card] = {
             ("raw counts", "invalid_data_type"),
             ("coordinates for a spatial axis", "missing_spatial"),
         ),
+        capabilities=("counts", "coords"),
+        min_instances=100,
     ),
     "stavelo": Card(
         question=("In which direction do cells move across this section -- and "
@@ -372,6 +422,8 @@ CARDS: dict[str, Card] = {
             ("spliced and unspliced layers", "missing_velocity_layers"),
             ("raw counts", "invalid_data_type"),
         ),
+        capabilities=("coords", "velocity_layers"),
+        min_instances=100,
     ),
     "stamo": Card(
         question=("Which spatial domains does this section have from two "
@@ -394,6 +446,8 @@ CARDS: dict[str, Card] = {
             ("two modalities measured on the same spots", "invalid_data_type"),
             ("a guidance graph, or coordinates to build one", "missing_spatial"),
         ),
+        capabilities=("counts", "coords", "paired_modalities"),
+        min_instances=100,
     ),
 }
 

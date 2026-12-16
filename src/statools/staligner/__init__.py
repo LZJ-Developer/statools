@@ -14,7 +14,7 @@ from typing import Annotated, Any
 
 import numpy as np
 
-from statools import _clustering
+from statools import _clustering, _methods
 from statools import _runrecord as _record
 from statools._numeric import require_finite
 from statools._registry import tool
@@ -65,6 +65,19 @@ from statools.staligner._write import _write
 __doc__ = (_notes.__doc__ or "").strip() + "\n\n" + (__doc__ or "").strip()
 
 RESULT = StalignerResult
+
+METHOD = _methods.MethodSpec(
+    verb="align",
+    method="staligner",
+    link_inputs={"spatial": {"spatial_key": "source.key",
+                              "radius": "params.radius"}},
+    result_roles={
+        "domain": ("obs", "domain", False),
+        "embedding": ("obsm", "STAligner", False),
+        "summary": ("uns", "STAligner_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 __all__ = [
     "MARGIN",

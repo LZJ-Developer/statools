@@ -82,8 +82,8 @@ from typing import Annotated, Any
 
 import numpy as np
 
+from statools import _methods, _state
 from statools import _runrecord as _record
-from statools import _state
 from statools import prep as _prep
 from statools._registry import tool
 from statools._schema import Param
@@ -146,6 +146,19 @@ OPTIONAL_WRITES = {
 }
 
 RESULT = StavagResult
+
+METHOD = _methods.MethodSpec(
+    verb="dynamics",
+    method="stavag",
+    link_inputs={"spatial": {"spatial_key": "source.key"}},
+    result_roles={
+        "dvgs": ("uns", "STAVAG_dvgs", False),
+        "tvgs": ("uns", "STAVAG_tvgs", True),
+        "modules": ("uns", "STAVAG_modules", True),
+        "summary": ("uns", "STAVAG_summary", False),
+    },
+)
+_methods.register(METHOD, WRITES, OPTIONAL_WRITES, module=__name__)
 
 
 def _threshold_rule(threshold) -> str:

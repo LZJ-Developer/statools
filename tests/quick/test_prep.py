@@ -17,6 +17,8 @@ buys, and why it is a test rather than a convention:
 The answers here are hand-checkable: a 4 x 3 non-negative matrix with a known
 row sum, and a variance ordering nobody has to run a model to compute.
 """
+from typing import ClassVar
+
 import numpy as np
 
 from statools.errors import ToolError
@@ -188,3 +190,21 @@ def test_filter_genes_counts_cells_and_counts_never_spots():
         assert exc.code == "too_few_hvgs"
     else:
         raise AssertionError("a filter that keeps nothing should be refused")
+
+
+def test_the_object_input_form_keeps_three_coordinate_columns():
+    # The object and dict forms must agree about width: _unpack used to slice
+    # to :2, so a 3D section passed as an AnnData-like object silently became a
+    # flat one. A test here keeps the two forms in step.
+    from statools.prep import _unpack
+
+    class Fake:
+        X = np.ones((2, 3), dtype=np.float32)
+        layers: ClassVar[dict] = {}
+        obsm: ClassVar[dict] = {
+            "spatial": np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 5.0]])}
+        var_names: ClassVar[list[str]] = ["a", "b", "c"]
+
+    _, coords, _ = _unpack(Fake(), "spatial")
+    assert coords.shape == (2, 3), coords.shape
+    assert coords[1, 2] == 5.0
