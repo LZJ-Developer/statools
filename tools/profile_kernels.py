@@ -78,7 +78,7 @@ def profile(fn, dev, *, sync=True, **_):
                     totals["[all Conv2D]"] += share
                 if name in ("sd_convdw", "sd_convdb", "sd_convdb_colsum"):
                     totals["[Conv1D dW + db]"] += share
-                if name in ("gemm", "gemm_nn", "tn_reduce", "tn_ordered"):
+                if name in ("gemm", "gemm_nn", "gemm_metal", "tn_reduce", "tn_ordered"):
                     totals["[GEMM + TN]"] += share
             for name, share in totals.items():
                 samples[name].append(share)

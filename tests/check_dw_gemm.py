@@ -95,10 +95,48 @@ def _report_route(name, same, worst):
           flush=True)
 
 
+def check_wide_products(dev):
+    """Compare both dispatch paths, including tail packs and additive writes."""
+    from unittest.mock import patch
+
+    rng = np.random.default_rng(722)
+    # Aligned NN uses gemm_nn as the reference. Ragged M and K exercise
+    # partial rows and the zero-padded last K block. Odd N must fall back.
+    cases = [(256, 256, 128, True), (257, 260, 131, True),
+             (259, 259, 129, False), (512, 128, 127, False), (128, 128, 256, False)]
+    for m, n, k, eligible in cases:
+        x = rng.standard_normal((m, k), dtype=np.float32)
+        y = rng.standard_normal((k, n), dtype=np.float32)
+        z = rng.standard_normal((m, n), dtype=np.float32)
+        ref = x.astype(np.float64) @ y.astype(np.float64)
+        for a, sa in [(x, (k, 1)), (x.T.copy(), (1, m))]:
+            for b, sb in [(y, (n, 1)), (y.T.copy(), (1, k))]:
+                for acc in (0, 1):
+                    results = []
+                    for enabled in (False, True):
+                        scope = {"a": dev.up(a), "b": dev.up(b), "c": dev.up(z)}
+                        enc = dev.create_command_encoder()
+                        cp = dev.pass_(enc)
+                        with patch.object(dev, "_metal_wide", enabled), \
+                                patch.object(dev, "dispatch", wraps=dev.dispatch) as dispatch:
+                            dev.gemm(cp, "a", "b", "c", m, n, k, sa, sb, acc, scope)
+                            wide = dispatch.call_args.args[1] == "gemm_metal"
+                            assert wide == (enabled and eligible)
+                        cp.end()
+                        dev.submit(enc)
+                        results.append(dev.read("c", (m, n), scope))
+                    np.testing.assert_array_equal(results[0].view(np.uint32),
+                                                  results[1].view(np.uint32))
+                    want = ref + z if acc else ref
+                    assert np.linalg.norm(results[1] - want) < BAR * np.linalg.norm(want)
+    print("  wide GEMM: 40 layout, accumulation and routing checks passed")
+
+
 def main():
     dev = Device()
     worst = 0.0
     rng = np.random.RandomState(3)
+    check_wide_products(dev)
     print("dw_gemm vs float64")
 
     # --- the tiny shape: K under one block, chunks that are entirely empty
