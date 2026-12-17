@@ -17,6 +17,15 @@ pip install anndata    # 需要读写 .h5ad 时；statools 运行时不依赖它
 pip install '.[prep]'  # 需要 seurat_v3 的 HVG 时加 scanpy + scikit-misc
 ```
 
+要跑全部 14 个算法的 API 检查，可在仓库根目录一次安装首轮 Mac 验收用到的可选依赖。
+
+```bash
+pip install '.[cluster,knn,lgbm,prep,keras]'
+python -m pip check
+```
+
+`doctor` 检查基础运行环境。STASCAN 完整检查需要把 [VGG16 no-top 权重](https://storage.googleapis.com/tensorflow/keras-applications/vgg16/vgg16_weights_tf_dim_ordering_tf_kernels_notop.h5) 放在安装环境的 `.statools/cache/` 下。Mac 验收机已有 Homebrew libomp。详见 [Mac 验收记录](https://github.com/LZJ-Developer/statools/issues/5)。
+
 其余可选依赖按用途分组，见[依赖说明](https://github.com/LZJ-Developer/statools/blob/main/PORTING.md#依赖)。
 
 ## 怎么调用
