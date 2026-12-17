@@ -19,7 +19,7 @@ used as oracles:
   with a Gram product. Small ``n`` so this stays a few seconds, and a second,
   independently written reading of the same recurrence.
 
-Why the tie case is reported and not asserted. :func:`_init_delta` sums the
+Small cached trees must match even on ties. For the large-tree path: :func:`_init_delta` sums the
 same ``p`` terms in a different order (one BLAS product instead of ``p``
 factorisations), so the seed deltas differ by ~1e-13. On distinct distances
 that is invisible. On an input with **exact** duplicates it decides which of
@@ -203,6 +203,31 @@ def check_ties(V, hc):
                   or "no cut"))
 
 
+def check_small_cache(V, hc):
+    """Compare every linkage column, even when several merges tie."""
+    from statools._hcvvv import _cached_exact
+
+    rng = np.random.default_rng(19)
+    grid = np.indices((6, 6)).reshape(2, -1).T
+    cases = [
+        ("threshold", rng.normal(size=(200, 6)), None, 1.0),
+        ("one column", rng.normal(size=(27, 1)), 0.125, 0.75),
+        ("identical", np.zeros((12, 3)), None, 1.0),
+        ("duplicates", np.repeat(rng.normal(size=(18, 2)), 2, axis=0), None, 1.0),
+    ]
+    for seed in range(20):
+        perm = np.random.default_rng(seed).permutation(len(grid))
+        # Mclust whitens before calling the linkage. The resulting near-ties
+        # are precisely where the large-tree Gram shortcut changed the cut.
+        x = hc._whiten(grid[perm].astype(np.float64), "SVD")
+        cases.append((f"grid permutation {seed}", x, None, 1.0))
+    for tag, data, alpha, beta in cases:
+        x = np.asarray(data, dtype=np.float64)
+        ref = hc._hcvvv_linkage(x, alpha=alpha, beta=beta)
+        got = _cached_exact(x, _hcvvv_alpha(x) if alpha is None else alpha, beta)
+        V.true(f"cached exact tree: {tag}", np.array_equal(got, ref))
+
+
 def check_install(V, hc):
     """``install()`` must be the only switch, and it must be idempotent."""
     threshold = int(getattr(hc, "_HCVVV_FAST_THRESHOLD", 200))
@@ -214,8 +239,14 @@ def check_install(V, hc):
     V.true("install() is idempotent", install() is False)
     V.true("above the threshold the patch is the port",
            np.array_equal(hc._hcvvv_linkage(big), linkage_vvv(big)))
-    V.true("at or below the threshold the library's own routine still runs",
-           np.array_equal(hc._hcvvv_linkage(small), before_small))
+    from unittest.mock import patch
+
+    from statools import _hcvvv
+
+    with patch.object(_hcvvv, "_cached_exact", wraps=_hcvvv._cached_exact) as cached:
+        result = hc._hcvvv_linkage(small)
+    V.true("small trees use the pair cache", cached.call_count == 1)
+    V.true("the cache preserves the reference exactly", np.array_equal(result, before_small))
     patched = hc._hcvvv_linkage(big)
     V.true("the patch keeps the library's merges above the threshold",
            np.array_equal(patched[:, :2], before_big[:, :2]))
@@ -237,6 +268,7 @@ def main():
     check_exact_path(V, hc)
     check_single_column(V, hc)
     check_ties(V, hc)
+    check_small_cache(V, hc)
     check_install(V, hc)
     elapsed = time.perf_counter() - t0
     print(f"\n{V.n - V.failed}/{V.n} claims passed   ({elapsed:.2f} s)")
