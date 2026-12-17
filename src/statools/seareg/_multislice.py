@@ -245,7 +245,7 @@ def _train_multislice(x, adj, coords, codes, slice_names, spatial_base,
     shard_count = int(sum(shards_by_slice.values()))
     need_mb = int(_batch_bytes(groups, groups * pn_r) * shard_count * 1.5
                   / 2 ** 20) + 256
-    dev = Device(0)
+    dev = Device()
     model = LightGCN(dev, n_spot, n_peak, dim=latent_dim, seed=seed, n_kmer=0,
                      batch_budget_mb=need_mb)
 

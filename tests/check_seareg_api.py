@@ -329,10 +329,19 @@ def main() -> int:
     print("errors")
     check_errors(V)
     print("end to end")
-    check_end_to_end(V)
+    from unittest.mock import patch
+
+    from statools.kernels import core
+
+    # Exercise both training paths even on hosts that also have a discrete GPU.
+    with patch.object(core, "Device", wraps=core.Device) as device:
+        check_end_to_end(V)
+        device.assert_called_with()
+        device.reset_mock()
+        check_refresh(V)
+        device.assert_called_with()
     print("motifs")
     check_motifs(V)
-    check_refresh(V)
     print("in place")
     check_in_place(V)
     print(f"\n{V.n - V.failed}/{V.n} claims held")
