@@ -2671,6 +2671,80 @@ def _wgpu():
     return wgpu
 
 
+def _metal_gemm():
+    """64x64 tiles, 64 threads, four 4x4 quadrants per thread.
+
+    Keep accumulators in registers. Dynamic indexing can spill the 16
+    vec4s to thread-local memory. Only expand the independent outputs:
+    retain the original 16-wide K loop and its summation order.
+    """
+    init, update, store = [], [], []
+    for i in range(8):
+        for j in range(2):
+            name = f"acc{i}_{j}"
+            init.append(f"var {name} = vec4<f32>(0.0);")
+            update.append(f"{name} += x{i // 4}[{i % 4}] * y{j};")
+            row = (i // 4) * 32 + i % 4
+            store.append(f"save(row + {row}u, col4 + {8 * j}u, {name});")
+
+    return HDR + r"""
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> A: array<f32>;
+@group(0) @binding(2) var<storage, read> B: array<f32>;
+@group(0) @binding(3) var<storage, read_write> C: array<vec4<f32>>;
+var<workgroup> As: array<vec4<f32>, 256>;
+var<workgroup> Bs: array<vec4<f32>, 256>;
+
+fn save(row: u32, col4: u32, value: vec4<f32>) {
+  if (row < p.a && col4 < p.b / 4u) {
+    let i = row * (p.b / 4u) + col4;
+    C[i] = select(value, C[i] + value, p.d == 1u);
+  }
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(local_invocation_id) l: vec3<u32>,
+        @builtin(workgroup_id) g: vec3<u32>,
+        @builtin(local_invocation_index) lane: u32) {
+  let m = g.y * 64u;
+  let n = g.x * 64u;
+""" + "\n".join(init) + r"""
+  for (var t = 0u; t < p.c; t += 16u) {
+    for (var q = lane; q < 256u; q += 64u) {
+      let k = t + q / 16u;
+      let row = m + (q % 16u) * 4u;
+      let col = n + (q % 16u) * 4u;
+      var av = vec4<f32>(0.0);
+      var bv = vec4<f32>(0.0);
+      if (k < p.c && row < p.a) {
+        // Last partial row pack: duplicate valid reads, suppress extra stores.
+        av = vec4<f32>(A[row * p.e + k * p.f],
+                       A[min(row + 1u, p.a - 1u) * p.e + k * p.f],
+                       A[min(row + 2u, p.a - 1u) * p.e + k * p.f],
+                       A[min(row + 3u, p.a - 1u) * p.e + k * p.f]);
+      }
+      if (k < p.c && col < p.b) {
+        let pos = k * p.g + col * p.h;
+        bv = vec4<f32>(B[pos], B[pos+p.h], B[pos+2u*p.h], B[pos+3u*p.h]);
+      }
+      As[q] = av;
+      Bs[q] = bv;
+    }
+    workgroupBarrier();
+    for (var k = 0u; k < 16u; k++) {
+      let x0 = As[k * 16u + l.y];
+      let x1 = As[k * 16u + l.y + 8u];
+      let y0 = Bs[k * 16u + l.x];
+      let y1 = Bs[k * 16u + l.x + 8u];
+""" + "\n".join(update) + r"""
+    }
+    workgroupBarrier();
+  }
+  let row = m + l.y * 4u;
+  let col4 = n / 4u + l.x;
+""" + "\n".join(store) + "\n}"
+
+
 class Device:
     """Adapter, pipelines, and the dispatch path. One per process."""
 
@@ -2695,6 +2769,9 @@ class Device:
         else:
             self.adapter = [a for a in wgpu.gpu.enumerate_adapters_sync()
                             if a.info.get("adapter_type") == "DiscreteGPU"][index]
+        info = self.adapter.info
+        self._metal_wide = (info.get("backend_type") == "Metal"
+                            and info.get("device", "").startswith("Apple M"))
         top = self.adapter.limits
         self.dev = self.adapter.request_device_sync(required_limits={
             "max-storage-buffer-binding-size":
@@ -2908,11 +2985,23 @@ class Device:
         """C[M,N] = A@B. A and B are (row-stride, col-stride) for the operand as
         stored, so a transposed operand is the same call.
 
-        A row-major operand with K % 4 == 0 and N % 4 == 0 takes ``gemm_nn``,
+        Wide Apple Metal products use an 8x8 register block. Otherwise,
+        a row-major operand with K % 4 == 0 and N % 4 == 0 takes ``gemm_nn``,
         which loads the same tiles four floats at a time (1.5x on wide N). Every
         other layout stays on the generic kernel -- TN above all, which is every
         ``dW = X^T @ dH``, and which has its own kernel: :meth:`dw_gemm`.
         """
+        # Broad products on Apple Metal benefit from more output reuse per
+        # thread. Keep the narrow kernels and non-Apple routing unchanged.
+        if (self._metal_wide and min(M, N, K) >= 128 and M * N >= 65536
+                and N % 4 == 0 and self.get(c, scope).size % 16 == 0):
+            if "gemm_metal" not in self.pipe:
+                module = self.dev.create_shader_module(code=_metal_gemm())
+                self.pipe["gemm_metal"] = self.dev.create_compute_pipeline(
+                    layout="auto", compute={"module": module, "entry_point": "main"})
+            self.dispatch(cp, "gemm_metal", [a, b, c], U(M, N, K, acc, *A, *B),
+                          ((N + 63) // 64, (M + 63) // 64), scope=scope)
+            return
         if (A == (K, 1) and B == (N, 1) and K % 4 == 0 and N % 4 == 0
                 and self.get(a, scope).size % 16 == 0
                 and self.get(b, scope).size % 16 == 0
