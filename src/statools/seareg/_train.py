@@ -203,7 +203,7 @@ def _train(x, adj, spatial, dna, motif_deg, rs, rd, *, n_epochs, latent_dim, see
 
     groups = int(x["rows"].size) // shards + 1
     need_mb = int(_batch_bytes(groups, groups * pn_r) * shards * 1.3 / 2 ** 20) + 64
-    dev = Device(0)
+    dev = Device()
     model = LightGCN(dev, n_spot, n_peak, dim=latent_dim, seed=seed, n_kmer=n_motif,
                      batch_budget_mb=need_mb)
     if dna is not None:
