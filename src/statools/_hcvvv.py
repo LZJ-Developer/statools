@@ -376,6 +376,72 @@ def linkage_vvv(X: np.ndarray, alpha: float | None = None,
     return Z
 
 
+def _cached_exact(x, alpha, beta):
+    """Cache the reference small-tree costs without changing their arithmetic.
+
+    The reference scans surviving nodes in creation order, appending the
+    new node last. A heap keyed by (delta, left id, right id) therefore
+    preserves even exact ties. Each pair is scored once, plus a recomputation
+    for the winner so we need not store a scatter matrix per candidate.
+    Keep scalar reductions and subtraction order identical to pymclustR
+    0.2.1's hc._hcvvv_linkage_exact, including for singleton pairs.
+    """
+    from heapq import heappop, heappush
+
+    n, p = x.shape
+    zero = np.zeros((p, p), dtype=np.float64)
+    initial = np.log(beta * alpha)
+    active = {i: (row, zero, 1, initial) for i, row in enumerate(x)}
+    heap = []
+
+    def score(i, j):
+        a, wa, na, ca = active[i]
+        b, wb, nb, cb = active[j]
+        size = na + nb
+        diff = a - b
+        scatter = wa + wb + (na * nb / size) * np.outer(diff, diff)
+        rhs = beta * (float(np.trace(scatter)) + alpha) / size
+        det = np.linalg.slogdet(scatter / size)[1] if size > p else -np.inf
+        if not np.isfinite(det):
+            cost = size * np.log(rhs)
+        elif det <= 0:
+            cost = size * np.log(np.exp(det) + rhs)
+        else:
+            cost = size * (np.log(1.0 + np.exp(-det) * rhs) + det)
+        return cost - ca - cb, scatter, size, cost
+
+    def enqueue(i, j):
+        delta = score(i, j)[0]
+        if delta < np.inf:  # same strict comparison as the reference scan
+            heappush(heap, (delta, i, j))
+
+    for j in range(n):
+        for i in range(j):
+            enqueue(i, j)
+    tree = np.empty((n - 1, 4), dtype=np.float64)
+    for step in range(n - 1):
+        while heap:
+            delta, i, j = heappop(heap)
+            if i in active and j in active:
+                break
+        else:
+            raise ValueError("no finite merge candidate")
+        _, scatter, size, cost = score(i, j)
+        a, _, na, _ = active.pop(i)
+        b, _, nb, _ = active.pop(j)
+        tree[step] = i, j, delta, size
+        node = n + step
+        active[node] = ((na * a + nb * b) / size, scatter, size, cost)
+        for other in active:
+            if other != node:
+                enqueue(other, node)
+    heights = tree[:, 2]
+    np.maximum.accumulate(heights, out=heights)
+    if heights[0] < 0:
+        heights -= heights[0]
+    return tree
+
+
 def install() -> bool:
     """Route mclust's VVV initialisation through this module, in-process.
 
@@ -383,9 +449,8 @@ def install() -> bool:
     wrapper, for instance) cannot pass ``initialization=``; replacing the
     library's linkage function is the one place that covers them all.
 
-    Sizes at or below the library's own fast-path threshold are delegated
-    unchanged: there the library uses a separate O(n^3) routine, the two
-    paths agree only to ~3e-14, and no speed is to be gained.
+    Small trees use the library's scalar scoring order with cached pair
+    costs. Large trees retain the vectorised implementation.
 
     Returns True when this call installed the patch, False when it was
     already in place.
@@ -404,7 +469,10 @@ def install() -> bool:
 
     def patched(X, alpha=None, beta=1.0):
         if np.asarray(X).shape[0] <= threshold:
-            return original(X, alpha=alpha, beta=beta)
+            x = np.asarray(X, dtype=np.float64)
+            if x.ndim != 2 or min(x.shape) == 0 or len(x) < 2 or len(x) > 200:
+                return original(X, alpha=alpha, beta=beta)
+            return _cached_exact(x, _hcvvv_alpha(x) if alpha is None else alpha, beta)
         return linkage_vvv(X, alpha=alpha, beta=beta)
 
     hc._hcvvv_linkage = patched
