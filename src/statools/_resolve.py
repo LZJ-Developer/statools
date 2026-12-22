@@ -19,6 +19,9 @@ DEFAULT_LINK_KEYS = {
 
 
 def _missing(link_type, retry_with, *, message):
+    # A spatial repair can require a full nearest-neighbour search.
+    if callable(retry_with):
+        retry_with = retry_with()
     repair = dict(retry_with) if retry_with is not None else {"link_type": link_type}
     fix = f"call statools.link(data, link_type='{link_type}', ...)"
     return ToolError("missing_link", message, fix=fix, retry_with=repair)

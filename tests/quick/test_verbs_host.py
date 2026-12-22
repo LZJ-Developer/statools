@@ -285,3 +285,20 @@ def test_link_public_dispatch_covers_feature_and_explicit_types():
     exc = _raises(lambda: statools.link(a, radius=150, spatial_key="spatial",
                                         edges=[(0, 1)]))
     assert exc.code == "invalid_parameter"
+
+
+def test_link_suggestion_only_on_missing_link():
+    from unittest.mock import patch
+    from statools import _links, _methods
+    from statools._verb_inputs import resolve_links_for
+
+    data = _Obj()
+    statools.link(data, radius=150)
+    method = _methods.get("stagate")
+    with patch.object(_links, "suggest_link", wraps=_links.suggest_link) as suggest:
+        resolve_links_for({"data": data}, method, None)
+        resolve_links_for({"data": data}, method, "spatial")
+        suggest.assert_not_called()
+        exc = _raises(lambda: resolve_links_for({"data": data}, method, "absent"))
+        assert exc.code == "missing_link" and exc.retry_with["link_type"] == "spatial"
+        suggest.assert_called_once_with(data, "spatial")

@@ -234,7 +234,7 @@ def resolve_links_for(objs, spec, links, provided=None):
             for link_type in spec.link_inputs:
                 resolution = _resolve.resolve_link(
                     table, link_type, explicit=links,
-                    retry_with=_links.suggest_link(obj, link_type))
+                    retry_with=lambda obj=obj, kind=link_type: _links.suggest_link(obj, kind))
                 key = resolution["key"]
                 link = table[key]
                 _links.validate_link(obj, link, key=key)
@@ -247,7 +247,7 @@ def resolve_links_for(objs, spec, links, provided=None):
                 try:
                     resolution = _resolve.resolve_link(
                         table, link_type, explicit=explicit,
-                        retry_with=_links.suggest_link(obj, link_type))
+                        retry_with=lambda obj=obj, kind=link_type: _links.suggest_link(obj, kind))
                 except ToolError as exc:
                     if exc.code != "missing_link" or explicit is not None:
                         raise
