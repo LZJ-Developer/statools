@@ -29,19 +29,22 @@ EDGE_LIMIT = 64
 def pairwise_chunk(coords, start, stop):
     """Squared distances from ``coords[start:stop]`` to every spot.
 
-    The expanded form (|a|^2 + |b|^2 - 2 a.b) costs one chunk x n temporary
-    instead of the chunk x n x 2 a broadcast difference would allocate.
+    Subtract before squaring so a distant origin cannot erase local spacing.
+    Accumulate one axis at a time to keep the two-buffer chunk budget.
     """
-    sq = (coords * coords).sum(axis=1)
-    d2 = sq[start:stop, None] + sq[None, :] - 2.0 * (coords[start:stop] @ coords.T)
-    # the expansion can round a zero distance slightly negative
-    np.maximum(d2, 0.0, out=d2)
+    coords = np.asarray(coords, dtype=np.float64)
+    block = coords[start:stop]
+    d2 = np.zeros((len(block), len(coords)), dtype=np.float64)
+    delta = np.empty_like(d2)
+    for axis in range(coords.shape[1]):
+        np.subtract(block[:, axis, None], coords[None, :, axis], out=delta)
+        np.square(delta, out=delta)
+        d2 += delta
     return d2
 
 
 def chunk_rows(n):
-    # 16 bytes per element: the matmul result and the squared-distance array
-    # are both alive at once, so the budget is two float64 temporaries.
+    # Squared distances and a single axis of differences, both float64.
     return max(1, min(n, int(CHUNK_BYTES / (16 * max(n, 1)))))
 
 

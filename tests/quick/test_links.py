@@ -344,3 +344,38 @@ def test_multi_object_link_registration_is_atomic_on_conflict():
         {"a": a, "b": b}, {"human": ["g2"], "mouse": ["m2"]}),
         "link_key_exists")
     assert "species" not in _links.links_of(b)
+
+
+def test_radius_edges_follow_cell_ids_after_row_shuffle_and_translation():
+    import statools as st
+
+    xy = _Obj().obsm["spatial"]
+    expected = np.linalg.norm(xy[:, None] - xy[None, :], axis=-1) <= 150
+    rng = np.random.default_rng(2026)
+    for _ in range(5):
+        obj = _Obj()
+        ids = rng.permutation(len(xy))
+        obj.obsm["spatial"] = xy[ids] + rng.uniform(-10000, 10000, 2)
+        st.link(obj, radius=150, precompute=True)
+        edges = obj.uns["statools"]["links"]["spatial"]["edges"]
+        src = np.repeat(ids, np.diff(edges["indptr"]))
+        dst = ids[edges["indices"]]
+        actual = np.zeros_like(expected)
+        actual[src, dst] = True
+        assert actual.sum() == len(dst)
+        np.testing.assert_array_equal(actual, expected)
+
+
+def test_small_spacing_near_a_distant_origin():
+    import statools as st
+
+    grid = np.indices((3, 3)).reshape(2, -1).T
+    for step, origin in [(1., 1e8), (1 / 128, 1e6)]:
+        obj = _Obj(n_obs=9)
+        obj.obsm["spatial"] = grid * step + origin
+        st.link(obj, radius=1.1 * step, precompute=True)
+        edges = obj.uns["statools"]["links"]["spatial"]["edges"]
+        for i, point in enumerate(grid):
+            row = edges["indices"][edges["indptr"][i]:edges["indptr"][i + 1]]
+            expected = np.flatnonzero(np.abs(grid - point).sum(axis=1) <= 1)
+            np.testing.assert_array_equal(np.sort(row), expected)
